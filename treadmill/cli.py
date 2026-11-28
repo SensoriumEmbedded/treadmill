@@ -194,6 +194,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.c64.menu import MenuDriver
     from treadmill.c64.settings import KERNAL_REPLACE
     from treadmill.probes.cpuwatch import CpuWatchProbe
+    from treadmill.probes.dblsample import DblSampleProbe
     from treadmill.probes.game import GameProbe
     from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, SKOE, KrReadProbe, ksense_mode, probe_kernal
     from treadmill.probes.noise import NoiseProbe
@@ -247,6 +248,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         if names == ["noise"]:
             raise CommandError("the noise probe runs beside another: add --probe idread, zpattern, reuloop, "
                                "reuloop-sprites, cpuwatch or regread", EXIT_USAGE)
+        if not set(names) - {"noise", "dblsample"}:
+            raise CommandError("the dblsample probe runs beside another, whose program gives the bus its "
+                               "cycles: add --probe idread, vicrom, vicrom-high, game or regread", EXIT_USAGE)
 
         def program(name: str):
             try:
@@ -302,6 +306,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         if "noise" in names:
             screen = ns["screen"]
             probes.append(NoiseProbe(ns["video"], getattr(screen, "calib", None), probes[0], log=log))
+        if "dblsample" in names:
+            probes.append(DblSampleProbe(dbg, knob, log=log))
         with contextlib.ExitStack() as stack:
             settings = Settings(ns["screen"], ns["keys"], log=log)
             if any(isinstance(p, ReuLoopProbe) and not isinstance(p, CpuWatchProbe) or isinstance(p, RegReadProbe)
@@ -1042,7 +1048,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
     s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "cpuwatch",
                                        "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread", "regread",
-                                       "regread-jobs", "regread-menu"],
+                                       "regread-jobs", "regread-menu", "dblsample"],
                    action="append",
                    help="idread (default), menu, zpattern (z###, needs Dbg_SerDMA), reuloop or reuloop-sprites (the "
                         "C64's REU loop; Special IO is set to the REU for the sweep and put back), cpuwatch (the "
@@ -1057,7 +1063,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "a slower handler than idread's IO2 page; Special IO is set to the REU and put back), "
                         "regread-jobs (the same with the host's DMA write jobs beside it), regread-menu (the "
                         "TeensyROM menu's IO1 handler, read by code put in the menu's place by DMA; nS_PLAprop "
-                        "only); repeat it for several probes at each point")
+                        "only), dblsample (beside another probe: a DbgDoubleSample build's own count of the "
+                        "bus reads it took too early, read with tq); repeat it for several probes at each point")
     s.add_argument("--z-pages", type=int, default=100, help="zpattern and cpuwatch: z### pages a sample (default 100)")
     s.add_argument("--game", metavar="FILE|sd:/PATH",
                    help="game probe: the cartridge, a file here (pushed to the card) or one on the board's card or "

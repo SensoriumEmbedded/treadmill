@@ -96,11 +96,11 @@ is recorded that way too, rather than left out.
 | Variable | Down | Up | Probes | Test |
 |---|---|---|---|---|
 | `nS_MaxAdj` | below the cycle every cycle is pulled back; reads fail when the shift eats a margin | late interrupts go uncorrected; shows only under USB load | idread, and idread under USB load | `test_cpu_margins.py`, `test_minimalboot_margins.py` (both without load and under it) |
-| `nS_RWnReady` | address or R/W read before valid: a write taken as a read is dropped | stops at `nS_PLAprop` | idread; vicrom-high | the same two |
-| `nS_PLAprop` | selects sampled before asserted (IO first) | data leaves late (IO first; a handler with more code before its drive first of all) | idread; the menu at the floors; vicrom-high; regread, regread-jobs and regread-menu on a TR+ | the same two |
+| `nS_RWnReady` | address or R/W read before valid: a write taken as a read is dropped | stops at `nS_PLAprop` | idread; vicrom-high; dblsample beside either, for the lower edge | the same two |
+| `nS_PLAprop` | selects sampled before asserted (IO first) | data leaves late (IO first; a handler with more code before its drive first of all) | idread; the menu at the floors; vicrom-high; regread, regread-jobs and regread-menu on a TR+; dblsample beside any of them, for the lower edge | the same two |
 | `nS_DataSetup` | write latched before the data is valid | latched after the fall | idread (a wrong IO2 write is a wrong IO2 read; a wrong `$DE00` write a pass of wrong ROM reads) | the same two |
 | `nS_DataHold` | data released before the C64 latches | drive into the VIC's half (capped) | idread | the same two |
-| `nS_VICStart` | ROMH sampled before the VIC's address is valid | the VIC latches before the data arrives | vicrom | `test_vic_margins.py` |
+| `nS_VICStart` | ROMH sampled before the VIC's address is valid | the VIC latches before the data arrives | vicrom; dblsample beside it, for the lower edge | `test_vic_margins.py` |
 | `nS_VICDHold` | released before the VIC latches | drives into the CPU's half | vicrom; vicrom-cpu counts the CPU's wrong reads before the C64 hangs | `test_vic_margins.py` |
 | `nS_DMAAssert` | in the Phi2 interrupt nothing: the wait has run out before the code reaches it; in `DirectREU` and `KDS_Begin`, where it is live, /DMA too soon after the write that started the transfer | /DMA lands in the CPU's cycle | zpattern, cpuwatch, noise; reuloop and krread (a C128's DMA sense) for the lower edge | `test_dma_margins.py` |
 | `nS_DMABAWait` | wrong steal decision on badline and sprite cycles | the same | zpattern, reuloop-sprites, noise | `test_dma_margins.py` |
@@ -129,6 +129,7 @@ nothing resets the C64 (a C128 can hang on DMA right after a reset).
 | `regread` | `reureadback.a` with `HAMMER`: the REU's registers $DF02-$DF08 read back every 9 cycles, a CIA2 NMI storing to $D418 | wrong reads | Special IO at the REU (set and put back), a TR+ |
 | `regread-jobs` | the same, with the host's WriteC64Spans jobs at $6000 beside it, each slice started on the NMI's store | wrong reads; refused jobs; a last job that did not land | the same |
 | `regread-menu` | `menuread.a`, written by DMA and entered from the menu's interrupt: the menu's IO1 presence registers and version string | wrong reads | a TR+; `nS_PLAprop` only, nothing else set |
+| `dblsample` | beside another probe: the firmware's own counts of the cycles whose address and R/W, selects, or VIC-half address and /ROMH changed after it read them, taken with `tq` | the count the knob swept times (`nS_RWnReady` the address, `nS_PLAprop` the selects, `nS_VICStart` the VIC half; any other knob all three); no cycles compared | a build with `DbgDoubleSample` and `Dbg_SerTimChg`, main image; `nS_PLAprop` at its default for an `nS_RWnReady` sweep; an Ultimax cartridge for the VIC half |
 | `noise` | beside another probe: pixels that change by more than 48 levels between frames | three times the baseline and 100 pixels above it; no frame pairs | video, with contrast in it |
 | `vicrom` | `vicrom.a`, an Ultimax cartridge whose glyphs the VIC fetches from ROMH | the 95th-percentile frame's steady pixels off the reference, past the baseline by four times its spread and a quarter cell at least; no frames | video with contrast in it, any TR |
 | `vicrom-cpu` | the same, and the C64 reads two pages of ROMH from a loop in RAM, counting the wrong answers | the picture, or wrong CPU reads | video, any TR; the CPU's counts by DMA, on a TR+ |

@@ -32,6 +32,7 @@ DEBUG_MARKS: dict[str, str] = {
     "DbgIOTraceLog": "iot",
     "DbgCycAdjLog": "cyc",
     "DbgSpecial": "spc",
+    "DbgDoubleSample": "dbl",
     "DbgMsgs_IO": "msg",
     "DbgMsgs_SW": "msw",
     "DbgMsgs_M2S": "m2s",

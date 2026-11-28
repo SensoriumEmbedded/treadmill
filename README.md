@@ -17,7 +17,7 @@ treadmill/            the package: station model, link, observation, firmware, d
   driver.py           run, exec and shell as library calls
   knobs.py            the firmware's timing knobs: letters, defaults per standard, sweep limits
   sweeps.py           the timing-knob sweep engine: knob x probes x search, and the margins it reports
-  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, game, krread
+  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, game, krread, dblsample
   margins.py          margin records (margins.json), floors, the shrink check, PR #99's runs imported
   mfg.py              the manufacturing test of new TR+ boards, one after another
 tests/                the hardware tests, one concern per file, selected by markers and --station
@@ -470,6 +470,19 @@ and at least 100 pixels above it; the baseline is one sample of the other
 probe at the defaults, before the first point and again after the last. A
 capture with no contrast in it is refused, and a sample with no frame pairs
 fails, since a picture that shows nothing changes nothing.
+`dblsample` also runs beside another probe, on a build with `DbgDoubleSample`
+(`--define DbgDoubleSample`, with `Dbg_SerTimChg`). That firmware reads the bus
+a second time later in each half cycle and counts the cycles whose first read
+differed: the address and R/W read at `nS_RWnReady`, the selects read at
+`nS_PLAprop`, and the VIC half's address and /ROMH read at `nS_VICStart`. The
+probe clears the counts with `tq` as a sample begins and reads them as it ends,
+so it judges a knob's lower edge under whatever the other probe runs, with the
+lines that changed in the record. The knob swept picks the count that fails a
+point; the others are recorded. The address is read again right after the
+selects, so `nS_PLAprop` stays at its default while `nS_RWnReady` is swept, and
+the VIC half counts only under an Ultimax cartridge (`vicrom`, a game). With
+the define on, a handler's data is driven a little later than without it, so
+an edge that sets a value is confirmed on a build without the define.
 `--grid LO:HI` with `--scan LO:HI` maps `nS_DMASetup` (the rows) by
 `nS_DMADataHold` (the columns) with the latch held, rows running up and down
 in turn, as a map rather than edges (backlog 23).

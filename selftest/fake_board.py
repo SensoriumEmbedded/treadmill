@@ -61,6 +61,11 @@ HOT_KEYS = {2: "/Test+Diags/REU-Checker v1.0            +REU"}
 KERNAL_GETIN = (0xF13E).to_bytes(2, "little")     # IGETIN as RESTOR sets it
 LED_QUESTION_ROW = SCREEN_RAM_DEFAULT + LED_ROW * SCREEN_COLUMNS
 LED_QUESTION_MARK = codes_for_text("Y/N")
+# 'tq' on a DbgDoubleSample build: the bus cycles a second the fake compares, and the share of them it
+# reports as read early while a knob is under its ``dbl_edges`` value, with the lines it names (GPIO bits).
+DBL_CYCLES_PER_S = 985_000
+DBL_SHARE = 0.01
+DBL_ADDR_LINES, DBL_SEL_LINES, DBL_VIC_LINES = 0x03C00000, 0x00000100, 0x10000000
 # vicrom-high's sprites cover text rows 8-11 from column 2 to 27 (vicrom.py's SPRITE_BOX); these cells lie
 # wholly inside, where the fake draws a sprite fault.
 SPRITE_CELLS = tuple(row * SCREEN_COLUMNS + col for row in (9, 10) for col in range(3, 27))
@@ -381,6 +386,9 @@ class FakeBoard:
     snoop_ring: list = field(default_factory=list)     # DbgSnoopTap: the entries the next take sends
     snoop_pages: bytes = b""                           # DbgSnoopTap: the last armed page flags
     letters: list[str] = field(default_factory=list) # every letter command received
+    # DbgDoubleSample: the value under which each knob's first read counts as early, and the last 'tq'
+    dbl_edges: dict = field(default_factory=lambda: {"r": 105, "p": 125, "v": 195})
+    dbl_since: float = field(default_factory=time.monotonic)
     knobs: dict = field(default_factory=lambda: dict(KNOB_DEFAULTS))
 
     # -- the manufacturing test's programs and hands --------------------------
@@ -748,6 +756,9 @@ class FakeBoard:
                         else f"Defaults set ({banner.video or 'PAL'} {banner.machine or 'C64'})\n")
                 if not self.busy:
                     self.menu.render()
+            elif sub == "q" and "DbgDoubleSample" in self.debug_defines and self.image != "minimal":
+                self.letters.append("tq")
+                head = self._dbl_counts()
             else:
                 self.letters.append(f"t{sub}")
                 head = "No changes\n"
@@ -765,6 +776,25 @@ class FakeBoard:
             return
         self.letters.append(letter)
         end.write(f"ok {letter}\n".encode("latin-1"))
+
+    def _dbl_counts(self) -> str:
+        """'tq': the double-sample counts since the last one, as SerUSBIO.ino prints
+        them, then cleared. The VIC half is compared only while an Ultimax
+        cartridge runs; with vicrom-high it is the VIC's fetches (BA low) whose
+        address reads early."""
+        now = time.monotonic()
+        cycles = int((now - self.dbl_since) * DBL_CYCLES_PER_S)
+        self.dbl_since = now
+        ultimax = self.ultimax_since is not None
+        vic_cycles = cycles if ultimax else 0
+        addr, sel, vic = (int(n * DBL_SHARE) if self.knobs[letter] < self.dbl_edges[letter] else 0
+                          for letter, n in (("r", cycles), ("p", cycles), ("v", vic_cycles)))
+        low, high = (addr, 0) if ultimax and self.vicrom_high else (0, addr)
+        return (f"DblSample addr: changed {low} (BA low) {high} (BA high), "
+                f"lines {DBL_ADDR_LINES if addr else 0:08x}\n"
+                f"DblSample sel:  changed {sel} of {cycles} cycles, lines {DBL_SEL_LINES if sel else 0:08x}\n"
+                f"DblSample VIC:  changed {vic} of {vic_cycles} cycles, "
+                f"addr lines {DBL_VIC_LINES if vic else 0:08x}, sel lines {0:08x}\n")
 
     def _knob_letters(self) -> set[str]:
         """The letters this build's 't' takes: MinimalBoot's six, or main's

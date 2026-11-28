@@ -777,3 +777,21 @@ cost or a wart with a known, small fix.
    sample a point and the tip's at 2 ns with three; both builds' sweeps now
    bisect to `--fine` with three, and no run has timed that yet. Fix: set
    it from the first compare at the new grain.
+71. **low** A companion's last read can replace the workload probe's own
+   error. `Sweep.probe_at()` (`treadmill/sweeps.py`) ends each companion in
+   a `finally`, and `DblSampleProbe.end()` (`treadmill/probes/dblsample.py`)
+   sends `tq` there. When the workload probe raised because the board left
+   USB, the `tq` on the dead link raises a link error of its own, and the
+   caller sees that one, with the first only as its context: the run's
+   record and the recovery ladder go by the wrong error. No measurement is
+   taken either way. Fix: `probe_at()` keeps the first error, and a
+   companion's failure in the clean-up rides along as a note.
+72. **low** dblsample is not told which knobs a sweep holds. The firmware
+   reads the address a second time right after the selects, at
+   `nS_PLAprop`, so an `nS_RWnReady` sweep with `nS_PLAprop` set below its
+   default (`--set nS_PLAprop=100`) compares two reads that both come
+   before the address settles: nothing differs, and the sweep records a
+   clean edge. A sweep that leaves `nS_PLAprop` at its default is not
+   affected. Fix: the sweep hands its held knobs to its probes, and
+   dblsample refuses an `nS_RWnReady` sweep with `nS_PLAprop` held off its
+   default.

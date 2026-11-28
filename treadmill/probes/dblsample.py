@@ -17,7 +17,8 @@ too. The select read comes a fixed stretch of code after the address read, so
 once that lands past nS_PLAprop's wait it moves earlier with nS_RWnReady, and
 a select read too early is then nS_RWnReady's edge with the address count
 still at zero. Any other knob is judged on all three. The counts not judged
-go in the record all the same.
+go in the record all the same, and the record's ``probe_info`` names the ones
+that were.
 
 Three things the counts cannot say:
 
@@ -175,3 +176,6 @@ class DblSampleProbe:
 
     def teardown(self) -> None:
         pass
+
+    def info(self) -> dict:
+        return {"judged": list(self.judged)}

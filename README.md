@@ -478,10 +478,11 @@ differed: the address and R/W read at `nS_RWnReady`, the selects read at
 probe clears the counts with `tq` as a sample begins and reads them as it ends,
 so it judges a knob's lower edge under whatever the other probe runs, with the
 lines that changed in the record. The knob swept picks the counts that fail a
-point; the others are recorded. `nS_RWnReady` is judged on the selects as well
-as the address: the select read follows the address read by a fixed stretch of
-code, so a low `nS_RWnReady` reads a late select too early with the address
-already settled. The address is read again right after the
+point; the others are recorded, and the record names the ones that judged.
+`nS_RWnReady` is judged on the selects as well as the address: the select read
+follows the address read by a fixed stretch of code, so a low `nS_RWnReady`
+reads a late select too early with the address already settled. The address is
+read again right after the
 selects, so `nS_PLAprop` stays at its default while `nS_RWnReady` is swept, and
 the VIC half counts only under an Ultimax cartridge (`vicrom`, a game). With
 the define on, a handler's data is driven a little later than without it, so

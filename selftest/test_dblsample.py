@@ -102,7 +102,27 @@ def test_nS_RWnReady_is_judged_on_the_selects_too(counting):
     bad = next(p for p in margin.points if p.failed)
     assert bad.failed_by == ["dblsample"] and "a select changed" in bad.notes[0] and "/ROMH" in bad.notes[0]
     assert bad.measures["dblsample"][0]["addr"] == {"ba_low": 0, "ba_high": 0, "lines": []}
+    assert margin.probe_info["dblsample"] == {"judged": ["addr", "sel"]}
     assert fake.knobs == KNOB_DEFAULTS
+
+
+def test_an_nS_RWnReady_sample_fails_on_both_counts_together(counting):
+    fake, board, dbg = counting
+    fake.dbl_edges.update(r=130, p=170)
+    probe = DblSampleProbe(dbg, KNOBS["r"], **QUIET)
+    probe.setup()
+    dbg.set_knob("r", 120)                 # under its own edge, and the select read follows it to 155
+    try:
+        probe.begin("120")
+        time.sleep(0.2)
+        got = probe.end()
+    finally:
+        dbg.restore_defaults()
+    seen = got.measure
+    early = seen["addr"]["ba_low"] + seen["addr"]["ba_high"]
+    assert early > 0 and seen["sel"]["count"] > 0
+    assert got.failures == early + seen["sel"]["count"] and got.samples == seen["cycles"]
+    assert got.note.index("address or R/W changed") < got.note.index("a select changed")
 
 
 def test_nS_PLAprop_is_judged_on_the_selects_alone(counting):
@@ -118,6 +138,7 @@ def test_nS_PLAprop_is_judged_on_the_selects_alone(counting):
     assert not default.failed and default.measures["dblsample"][0]["addr"]["ba_high"] > 0
     bad = next(p for p in margin.points if p.failed)
     assert "a select changed" in bad.notes[0] and "/ROMH" in bad.notes[0]
+    assert margin.probe_info["dblsample"] == {"judged": ["sel"]}
 
 
 def test_nS_VICStart_needs_vic_cycles_and_is_judged_on_them(counting, tmp_path: Path):

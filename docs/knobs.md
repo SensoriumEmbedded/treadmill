@@ -56,7 +56,7 @@ knob's value; the cycle is 1015 ns on PAL and 978 ns on NTSC.
 | Variable | Lowest | Highest | Why |
 |---|---|---|---|
 | `nS_MaxAdj` | the cycle less 120 | 1200 | far below the cycle every wait collapses into contention |
-| `nS_RWnReady` | 0 | `nS_PLAprop` | past it, it is `nS_PLAprop` that sets the sample point; every machine swept was clean down to 60, the floor until then |
+| `nS_RWnReady` | 0 | `nS_PLAprop` | past it, it is `nS_PLAprop` that sets the sample point; idread was clean down to 60, the floor until then, on every machine swept, and a game cartridge has since put a PAL C64C's edge at 123 (a select read too early, in the edges table) |
 | `nS_PLAprop` | `nS_RWnReady` | its default plus 180 | below `nS_RWnReady` the wait returns at once; at plus 120 the up side of several machines ended at the limit, clean |
 | `nS_DataSetup` | 0 | 480 | no lower edge is expected: the wait has run out by the time a handler reads the data |
 | `nS_DataHold` | 250 | 520 | a Phi2 check caps the drive near fall plus 50 anyway |
@@ -96,7 +96,7 @@ is recorded that way too, rather than left out.
 | Variable | Down | Up | Probes | Test |
 |---|---|---|---|---|
 | `nS_MaxAdj` | below the cycle every cycle is pulled back; reads fail when the shift eats a margin | late interrupts go uncorrected; shows only under USB load | idread, and idread under USB load | `test_cpu_margins.py`, `test_minimalboot_margins.py` (both without load and under it) |
-| `nS_RWnReady` | address or R/W read before valid: a write taken as a read is dropped; the select read follows it and moves earlier with it, so a late select is missed (/ROMH under a game cartridge) | stops at `nS_PLAprop` | idread; vicrom-high; dblsample beside either, for the lower edge | the same two |
+| `nS_RWnReady` | address or R/W read before valid: a write taken as a read is dropped; the select read follows it and moves earlier with it, so a late select is missed (/ROMH under a game cartridge) | stops at `nS_PLAprop` | idread; vicrom-high; dblsample beside either, or beside a game cartridge under `launch`, for the lower edge (only the cartridge has shown the missed select) | the same two |
 | `nS_PLAprop` | selects sampled before asserted (IO first) | data leaves late (IO first; a handler with more code before its drive first of all) | idread; the menu at the floors; vicrom-high; regread, regread-jobs and regread-menu on a TR+; dblsample beside any of them, for the lower edge | the same two |
 | `nS_DataSetup` | write latched before the data is valid | latched after the fall | idread (a wrong IO2 write is a wrong IO2 read; a wrong `$DE00` write a pass of wrong ROM reads) | the same two |
 | `nS_DataHold` | data released before the C64 latches | drive into the VIC's half (capped) | idread | the same two |

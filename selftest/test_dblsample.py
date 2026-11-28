@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import treadmill.link.dbgcmds as dbgcmds
-from selftest.fake_board import KNOB_DEFAULTS, start_fake_board
+from selftest.fake_board import DBL_READ_GAP, KNOB_DEFAULTS, start_fake_board
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from selftest.test_probes import _error_json, _vicrom, _Workload
 from treadmill.board import Board
@@ -86,6 +86,22 @@ def test_the_address_count_finds_nS_RWnReady_s_edge_beside_any_workload(counting
     clean = next(p for p in margin.points if not p.failed)
     assert clean.measures["dblsample"][0]["addr"] == {"ba_low": 0, "ba_high": 0, "lines": []}
     assert fake.letters.count("tq") >= 2 * len(margin.points), "a clear and a read for every sample"
+    assert fake.knobs == KNOB_DEFAULTS
+
+
+def test_nS_RWnReady_is_judged_on_the_selects_too(counting):
+    """The select read follows the address read, so a low nS_RWnReady reads a
+    late select too early with the address already settled: the sweep finds
+    that edge, where the address count alone would call every point clean."""
+    fake, board, dbg = counting
+    fake.dbl_edges.update(r=0, p=160)      # the address never reads early; the selects settle after nS_PLAprop
+    probe = DblSampleProbe(dbg, KNOBS["r"], **QUIET)
+    margin = Sweep(dbg, KNOBS["r"], [probe, _Workload()], SearchSpec(stop=60, step=20, fine=5), **QUIET).run()
+    edge = fake.dbl_edges["p"] - DBL_READ_GAP
+    assert margin.first_fail < edge <= margin.last_clean and margin.last_clean - margin.first_fail <= 5
+    bad = next(p for p in margin.points if p.failed)
+    assert bad.failed_by == ["dblsample"] and "a select changed" in bad.notes[0] and "/ROMH" in bad.notes[0]
+    assert bad.measures["dblsample"][0]["addr"] == {"ba_low": 0, "ba_high": 0, "lines": []}
     assert fake.knobs == KNOB_DEFAULTS
 
 

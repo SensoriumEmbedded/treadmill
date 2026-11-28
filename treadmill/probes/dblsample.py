@@ -11,9 +11,13 @@ below its edge, whatever the C64 is running, so this probe has no program of
 its own: it runs beside the workload probe (``companion``), clearing the
 counts as a sample begins and reading them as it ends.
 
-The knob swept picks the count that judges a point: nS_RWnReady the address
-and R/W, nS_PLAprop the selects, nS_VICStart the VIC half. Any other knob is
-judged on all three. The counts not judged go in the record all the same.
+The knob swept picks the counts that judge a point: nS_PLAprop the selects,
+nS_VICStart the VIC half, and nS_RWnReady the address and R/W and the selects
+too. The select read comes a fixed stretch of code after the address read, so
+once that lands past nS_PLAprop's wait it moves earlier with nS_RWnReady, and
+a select read too early is then nS_RWnReady's edge with the address count
+still at zero. Any other knob is judged on all three. The counts not judged
+go in the record all the same.
 
 Three things the counts cannot say:
 
@@ -43,8 +47,9 @@ from treadmill.link import DebugCommands
 from treadmill.sweeps import Sample, SweepError, usage_error
 
 DEFINE = "DbgDoubleSample"
-# The count that judges a point, by the knob swept; any other knob is judged on all three.
-JUDGED = {"r": ("addr",), "p": ("sel",), "v": ("vic",)}
+# The counts that judge a point, by the knob swept; any other knob is judged on all three. nS_RWnReady
+# moves the select read as well as the address read, so it is judged on both.
+JUDGED = {"r": ("addr", "sel"), "p": ("sel",), "v": ("vic",)}
 EVERY = ("addr", "sel", "vic")
 # The firmware prints each mask as the Teensy's port bits: GPIO6 for the address and R/W, GPIO9 for the selects.
 GPIO6_ADDRESS_BIT, GPIO6_RW = 16, 1 << 3

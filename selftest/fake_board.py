@@ -65,6 +65,7 @@ LED_QUESTION_MARK = codes_for_text("Y/N")
 # reports as read early while a knob is under its ``dbl_edges`` value, with the lines it names (GPIO bits).
 DBL_CYCLES_PER_S = 985_000
 DBL_SHARE = 0.01
+DBL_READ_GAP = 35        # ns of code between isrPHI2's address read and its select read
 DBL_ADDR_LINES, DBL_SEL_LINES, DBL_VIC_LINES = 0x03C00000, 0x00000100, 0x10000000
 # vicrom-high's sprites cover text rows 8-11 from column 2 to 27 (vicrom.py's SPRITE_BOX); these cells lie
 # wholly inside, where the fake draws a sprite fault.
@@ -781,13 +782,16 @@ class FakeBoard:
         """'tq': the double-sample counts since the last one, as SerUSBIO.ino prints
         them, then cleared. The VIC half is compared only while an Ultimax
         cartridge runs; with vicrom-high it is the VIC's fetches (BA low) whose
-        address reads early."""
+        address reads early. The selects are read at nS_PLAprop, or
+        ``DBL_READ_GAP`` after the address read when that is later."""
         now = time.monotonic()
         cycles = int((now - self.dbl_since) * DBL_CYCLES_PER_S)
         self.dbl_since = now
         ultimax = self.ultimax_since is not None
         vic_cycles = cycles if ultimax else 0
-        addr, sel, vic = (int(n * DBL_SHARE) if self.knobs[letter] < self.dbl_edges[letter] else 0
+        read_at = {"r": self.knobs["r"], "p": max(self.knobs["p"], self.knobs["r"] + DBL_READ_GAP),
+                   "v": self.knobs["v"]}
+        addr, sel, vic = (int(n * DBL_SHARE) if read_at[letter] < self.dbl_edges[letter] else 0
                           for letter, n in (("r", cycles), ("p", cycles), ("v", vic_cycles)))
         low, high = (addr, 0) if ultimax and self.vicrom_high else (0, addr)
         return (f"DblSample addr: changed {low} (BA low) {high} (BA high), "

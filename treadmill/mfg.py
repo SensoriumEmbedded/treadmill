@@ -475,8 +475,8 @@ INSTRUCTIONS = {
           "Y or N on its keyboard.",
     RESET_BUTTON: "Press the C64's reset button.",
     POWER_OFF: "Power off the C64 and remove the board.",
-    SET_STANDARD: "Power off the C64, set its Kawari to the station's video standard, then power it on "
-                  "with the same board in. The board starts over.",
+    SET_STANDARD: "Power off the C64, set it to NTSC or switch to an NTSC machine, "
+                  "then power it on with the same board in. The board starts over.",
 }
 
 

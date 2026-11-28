@@ -702,9 +702,9 @@ and with it the REU's size):
    with the value to set. It gets one try a board: a C64 still in the wrong
    standard after it, or a keyboard board that does not answer (with a
    warning saying why), goes to the operator, who is asked to power off,
-   set the Kawari and power on. A `V` setting does not outlast a power
-   cycle: the keyboard board powers down with the C64, and J1 goes back to
-   open.
+   set the C64 to NTSC or switch to an NTSC machine, and power on. A `V`
+   setting does not outlast a power cycle: the keyboard board powers down
+   with the C64, and J1 goes back to open.
 2. Firmware: the version and build stamp equal the factory hex's, with no
    tag and no `*`.
 3. External Ports: first the TR+ must have the USB thumb drive mounted

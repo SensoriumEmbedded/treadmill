@@ -17,7 +17,7 @@ treadmill/            the package: station model, link, observation, firmware, d
   driver.py           run, exec and shell as library calls
   knobs.py            the firmware's timing knobs: letters, defaults per standard, sweep limits
   sweeps.py           the timing-knob sweep engine: knob x probes x search, and the margins it reports
-  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, game, krread, dblsample
+  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, game, krread, dblsample, launch
   margins.py          margin records (margins.json), floors, the shrink check, PR #99's runs imported
   mfg.py              the manufacturing test of new TR+ boards, one after another
 tests/                the hardware tests, one concern per file, selected by markers and --station
@@ -483,6 +483,12 @@ selects, so `nS_PLAprop` stays at its default while `nS_RWnReady` is swept, and
 the VIC half counts only under an Ultimax cartridge (`vicrom`, a game). With
 the define on, a handler's data is driven a little later than without it, so
 an edge that sets a value is confirmed on a build without the define.
+`launch` is the load for it when the software that matters is a cartridge or
+program of its own (`--game`, with `--game-keys` and `--game-settle` as the
+game probe takes them): it launches the file and judges nothing, so a sweep
+gives it with a probe that judges. A value past an edge can crash the
+program unseen, so every point starts from a fresh launch at the defaults,
+before the count begins.
 `--grid LO:HI` with `--scan LO:HI` maps `nS_DMASetup` (the rows) by
 `nS_DMADataHold` (the columns) with the latch held, rows running up and down
 in turn, as a map rather than edges (backlog 23).

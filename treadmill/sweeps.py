@@ -533,6 +533,9 @@ class Sweep:
         # A probe whose failures can leave the TeensyROM's own state bad has the default checked before
         # each point that follows a failure, so no value is judged on a board a failure left wrong.
         self.leaves_state = any(getattr(p, "leaves_state", False) for p in self.probes)
+        if not any(getattr(p, "judges", True) for p in self.probes):
+            raise usage_error(f"the {', '.join(p.name for p in self.probes)} probe judges nothing: add one "
+                              f"that does, such as dblsample")
         if self.hold and knob.letter != "e":
             raise usage_error(f"only nS_DMASetup moves with sums held, not {knob.name}")
         if spec.grid is not None and knob.letter != "e":
@@ -739,6 +742,11 @@ class Sweep:
             if note and note not in notes:
                 notes.append(note)
 
+        for probe in main:
+            # A probe that relaunches its program for a point does it here, before any companion's count.
+            prepare = getattr(probe, "prepare", None)
+            if prepare is not None:
+                prepare(label, handle)
         for _ in range(self.spec.repeat):
             for c in companions:
                 c.begin(label)

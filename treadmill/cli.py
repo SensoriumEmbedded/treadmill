@@ -196,6 +196,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.probes.cpuwatch import CpuWatchProbe
     from treadmill.probes.dblsample import DblSampleProbe
     from treadmill.probes.game import GameProbe
+    from treadmill.probes.launch import LaunchProbe
     from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, SKOE, KrReadProbe, ksense_mode, probe_kernal
     from treadmill.probes.noise import NoiseProbe
     from treadmill.probes.regread import MenuReadProbe, RegReadProbe
@@ -243,14 +244,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         if args.image == "minimal" and names != ["idread"]:
             raise CommandError("under MinimalBoot the probe is idread, read by video: leave out --probe or give "
                                "only --probe idread", EXIT_USAGE)
-        if "game" in names and not args.game:
-            raise CommandError("the game probe needs --game: the cartridge to launch", EXIT_USAGE)
+        for name in ("game", "launch"):
+            if name in names and not args.game:
+                raise CommandError(f"the {name} probe needs --game: the file to launch", EXIT_USAGE)
         if names == ["noise"]:
             raise CommandError("the noise probe runs beside another: add --probe idread, zpattern, reuloop, "
                                "reuloop-sprites, cpuwatch or regread", EXIT_USAGE)
         if not set(names) - {"noise", "dblsample"}:
             raise CommandError("the dblsample probe runs beside another, whose program gives the bus its "
-                               "cycles: add --probe idread, vicrom, vicrom-high, game or regread", EXIT_USAGE)
+                               "cycles: add --probe idread, vicrom, vicrom-high, launch or regread", EXIT_USAGE)
 
         def program(name: str):
             try:
@@ -290,6 +292,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 probes.append(GameProbe(board, ns["video"], getattr(ns["screen"], "calib", None), args.game,
                                         kbd=ns.get("kbd"), keys=args.game_keys, settle=args.game_settle,
                                         learn=args.game_learn, dwell=args.dwell, log=log))
+            elif name == "launch":
+                probes.append(LaunchProbe(board, args.game, kbd=ns.get("kbd"), keys=args.game_keys,
+                                          settle=args.game_settle, dwell=args.dwell, log=log))
             elif name in ("regread", "regread-jobs"):
                 probes.append(RegReadProbe(board, program("reureadback_hammer"), dwell=args.dwell,
                                            jobs=name == "regread-jobs", log=log))
@@ -1048,7 +1053,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
     s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "cpuwatch",
                                        "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread", "regread",
-                                       "regread-jobs", "regread-menu", "dblsample"],
+                                       "regread-jobs", "regread-menu", "dblsample", "launch"],
                    action="append",
                    help="idread (default), menu, zpattern (z###, needs Dbg_SerDMA), reuloop or reuloop-sprites (the "
                         "C64's REU loop; Special IO is set to the REU for the sweep and put back), cpuwatch (the "
@@ -1064,16 +1069,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "regread-jobs (the same with the host's DMA write jobs beside it), regread-menu (the "
                         "TeensyROM menu's IO1 handler, read by code put in the menu's place by DMA; nS_PLAprop "
                         "only), dblsample (beside another probe: a DbgDoubleSample build's own count of the "
-                        "bus reads it took too early, read with tq); repeat it for several probes at each point")
+                        "bus reads it took too early, read with tq), launch (the --game file as the load, "
+                        "launched fresh for every point and judged on nothing, for dblsample to count under); "
+                        "repeat it for several probes at each point")
     s.add_argument("--z-pages", type=int, default=100, help="zpattern and cpuwatch: z### pages a sample (default 100)")
     s.add_argument("--game", metavar="FILE|sd:/PATH",
-                   help="game probe: the cartridge, a file here (pushed to the card) or one on the board's card or "
-                        "stick (sd:/Games/x.crt, usb:/...)")
+                   help="game and launch probes: the cartridge, a file here (pushed to the card) or one on "
+                        "the board's card or stick (sd:/Games/x.crt, usb:/...)")
     s.add_argument("--game-keys", metavar="TEXT",
-                   help="game probe: keys the keyboard board types once the game is up, for a game whose sprites "
-                        "appear only in play (its S syntax: {f1}, {return})")
+                   help="game and launch probes: keys the keyboard board types once the game is up, for a "
+                        "game whose sprites appear only in play (its S syntax: {f1}, {return})")
     s.add_argument("--game-settle", type=float, default=8.0,
-                   help="game probe: seconds from the launch to its title or attract screen (default 8)")
+                   help="game and launch probes: seconds from the launch to its title or attract screen (default 8)")
     s.add_argument("--game-learn", type=float, default=5.0,
                    help="game probe: seconds at the defaults to learn what moves on its own (default 5)")
     s.add_argument("--image", choices=["main", "minimal"], default="main",

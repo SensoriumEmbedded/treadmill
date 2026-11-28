@@ -795,3 +795,24 @@ cost or a wart with a known, small fix.
    affected. Fix: the sweep hands its held knobs to its probes, and
    dblsample refuses an `nS_RWnReady` sweep with `nS_PLAprop` held off its
    default.
+73. **low** dblsample's failures can exceed its samples. For `nS_RWnReady`
+   `DblSampleProbe.end()` (`treadmill/probes/dblsample.py`) adds the address
+   count and the select count over one denominator, the select compare's
+   cycles, and the firmware compares the address on more cycles than that:
+   under a game cartridge the select compare runs on about 6 % of them. A
+   point past an address edge then records a rate above 1. Nothing acts on
+   the rate. Fix: the firmware prints the cycles its address compare ran
+   on, and each count is taken over its own.
+74. **low** The fake board has no floor under its address read.
+   `FakeBoard._dbl_counts()` (`selftest/fake_board.py`) puts the select
+   read `DBL_READ_GAP` after `nS_RWnReady` all the way to 0, where the
+   firmware's address read cannot land before `isrPHI2`'s entry code has
+   run, about 55 ns. A fake `nS_PLAprop` sweep with `nS_RWnReady` held at 0
+   can find an edge between 35 and 90 that no board has. No self-test sets
+   one there. Fix: the fake's address read lands at 55 at the earliest.
+75. **low** `nS_PLAprop`'s lower limit ignores the code between the reads.
+   `limits()` (`treadmill/knobs.py`) lets `nS_PLAprop` walk down to
+   `nS_RWnReady`, but the select read lands about 35 ns after the address
+   read at the earliest, so every value below that reads at the same
+   moment and a down sweep spends its last points on one. Fix: the floor
+   is `nS_RWnReady` plus the gap, once the gap is measured on a build.

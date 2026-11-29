@@ -816,3 +816,15 @@ cost or a wart with a known, small fix.
    read at the earliest, so every value below that reads at the same
    moment and a down sweep spends its last points on one. Fix: the floor
    is `nS_RWnReady` plus the gap, once the gap is measured on a build.
+76. **medium** reuloop-ff00's read-back has never failed on hardware. The
+   probe (`treadmill/probes/reuloop.py`) reads back the $FF00 write that
+   starts each transfer, the one write an early `/DMA` can spoil, but the
+   first machine tried was clean at every `nS_DMAAssert` down to 0, and the
+   only failing case is the fake board's. Until a spoiled write is seen,
+   "clean to 0" under it says no failure was seen, not that one would be.
+   Fix: a debug firmware build that asserts `/DMA` before Phi2 falls, to
+   show the count moves.
+77. **low** reuloop-ff00 reads its two counters apart. `ReuFf00Probe._take()`
+   takes the rounds and the wrong $FF00 writes in two DMA reads, a few
+   starts apart at about 600 a second, so a sample's wrong writes can
+   include one whose round it did not count. Fix: one read of $C110-$C117.

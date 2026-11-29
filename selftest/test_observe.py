@@ -65,6 +65,20 @@ def test_calibration_basic_layout_and_other_geometry():
         find_text_area(frame_of(codes, LIGHT_GREY, geometry=g), "nope")
 
 
+def test_calibration_and_tracking_leave_out_black_strips_at_the_frame_edge(calib):
+    """An HDMI capture's frame with a column of black at the left and four at
+    the right: the background's color, at the frame's edge."""
+    codes, colors = menu_like_screen(1)
+    frame = frame_of(codes, colors, seed=1)             # the frame `calib` was found on
+    frame[:, :1] = 0
+    frame[:, -4:] = 0
+    cal = find_text_area(frame, LAYOUT_MENU)
+    assert abs(cal.x0 - calib.x0) < 0.1 and abs(cal.y0 - calib.y0) < 0.1
+    assert abs(cal.cell_w - calib.cell_w) < 0.01 and abs(cal.cell_h - calib.cell_h) < 0.01
+    tracked = track(frame, calib)
+    assert tracked.method.endswith("+tracked") and abs(tracked.x0 - calib.x0) < 0.1
+
+
 def test_calibration_round_trips_through_json(calib, tmp_path: Path):
     p = calib.save(tmp_path / "c.json")
     back = Calibration.load(p)

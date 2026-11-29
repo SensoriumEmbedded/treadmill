@@ -106,11 +106,23 @@ def calibration_path(data_dir: Path, capture_class: str, machine_id: str, standa
     return Path(data_dir) / "calib" / f"{name}.json"
 
 
-def _edge(profile: np.ndarray, level: float) -> tuple[float, float]:
-    """Sub-pixel first and last crossings of ``level`` in a 1-D profile."""
+def _edge(profile: np.ndarray) -> tuple[float, float]:
+    """Sub-pixel first and last crossings of half its peak in a 1-D profile.
+    One capture chain delivers a few black columns at the frame's edge, the
+    background's color and not the text area: the peak is taken inside the
+    band sampled as border, and a run that touches an end of the profile and
+    is no wider than that band is left out when there is more inside it."""
+    band = max(2, int(profile.size * EDGE_BAND))
+    level = FILL * profile[band:-band].max()
     above = np.flatnonzero(profile >= level)
     if above.size == 0:
         raise CalibrationError("no run of background found")
+    gaps = np.flatnonzero(np.diff(above) > 1)
+    if gaps.size and above[0] == 0 and above[gaps[0]] < band:
+        above = above[gaps[0] + 1:]
+        gaps = gaps[1:] - (gaps[0] + 1)
+    if gaps.size and above[-1] == profile.size - 1 and profile.size - above[gaps[-1] + 1] <= band:
+        above = above[:gaps[-1] + 1]
     first, last = int(above[0]), int(above[-1])
     lo = float(first)
     if first > 0 and profile[first] > profile[first - 1]:
@@ -126,13 +138,13 @@ def _extents(is_bg: np.ndarray) -> tuple[float, float, float, float]:
     thresholded at half their own peak, so the border's share of the frame
     does not matter, and each axis is refined within the other's extents."""
     rows = is_bg.mean(axis=1)
-    top, bottom = _edge(rows, FILL * rows.max())
+    top, bottom = _edge(rows)
     r0, r1 = int(np.floor(top)), int(np.ceil(bottom))
     cols = is_bg[r0:r1].mean(axis=0)
-    left, right = _edge(cols, FILL * cols.max())
+    left, right = _edge(cols)
     c0, c1 = int(np.floor(left)), int(np.ceil(right))
     rows = is_bg[:, c0:c1].mean(axis=1)
-    top, bottom = _edge(rows, FILL * rows.max())
+    top, bottom = _edge(rows)
     return left, right, top, bottom
 
 

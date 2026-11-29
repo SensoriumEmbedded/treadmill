@@ -102,7 +102,7 @@ is recorded that way too, rather than left out.
 | `nS_DataHold` | data released before the C64 latches | drive into the VIC's half (capped) | idread | the same two |
 | `nS_VICStart` | ROMH sampled before the VIC's address is valid | the VIC latches before the data arrives | vicrom; dblsample beside it, for the lower edge | `test_vic_margins.py` |
 | `nS_VICDHold` | released before the VIC latches | drives into the CPU's half | vicrom; vicrom-cpu counts the CPU's wrong reads before the C64 hangs | `test_vic_margins.py` |
-| `nS_DMAAssert` | in the Phi2 interrupt nothing: the wait has run out before the code reaches it; in `DirectREU` and `KDS_Begin`, where it is live, /DMA too soon after the write that started the transfer | /DMA lands in the CPU's cycle | zpattern, cpuwatch, noise; reuloop and krread (a C128's DMA sense) for the lower edge | `test_dma_margins.py` |
+| `nS_DMAAssert` | in the Phi2 interrupt nothing: the wait has run out before the code reaches it; in `DirectREU` and `KDS_Begin`, where it is live, /DMA too soon after the write that started the transfer | /DMA lands in the CPU's cycle | zpattern, cpuwatch, noise; for the lower edge reuloop-ff00 (the write that starts the transfer goes to RAM, so an early assert can spoil it), reuloop and krread (a C128's DMA sense) | `test_dma_margins.py` |
 | `nS_DMABAWait` | wrong steal decision on badline and sprite cycles | the same | zpattern, reuloop-sprites, noise | `test_dma_margins.py` |
 | `nS_DMASetup` | the drive lands in the VIC's half: noise first, 30-50 ns before data errors | R/W and address late: write errors | zpattern, reuloop, noise | `test_dma_margins.py` |
 | `nS_DMADataHold` | write data released too early | the release reaches the next fall: collapse | zpattern, reuloop, noise | `test_dma_margins.py` |
@@ -125,6 +125,7 @@ nothing resets the C64 (a C128 can hang on DMA right after a reset).
 | `menu` | reset, boot, compare the root listing with its golden | cells that differ; no boot | video or DMA; not for a DMA knob |
 | `zpattern` | the firmware's `z###`: host DMA writes and reads at $C000, five patterns | bad bytes, pre-fill included; a stall is a hang | `Dbg_SerDMA`, a TR+ |
 | `reuloop`, `reuloop-sprites` | `reuclient.a`: REU stash, fetch and compare, the C64's own DMA; all eight sprites on for the second | bad rounds | Special IO at the REU (set and put back), a TR+ |
+| `reuloop-ff00` | the same loop with each transfer started by a write to $FF00, which the program reads back with the Kernal switched out | bad rounds; $FF00 writes that read back wrong | the same |
 | `cpuwatch` | `cpuwatch.a` checks its own writes while `z###` runs beside it | passes with a wrong byte | `Dbg_SerDMA`, a TR+ |
 | `regread` | `reureadback.a` with `HAMMER`: the REU's registers $DF02-$DF08 read back every 9 cycles, a CIA2 NMI storing to $D418 | wrong reads | Special IO at the REU (set and put back), a TR+ |
 | `regread-jobs` | the same, with the host's WriteC64Spans jobs at $6000 beside it, each slice started on the NMI's store | wrong reads; refused jobs; a last job that did not land | the same |

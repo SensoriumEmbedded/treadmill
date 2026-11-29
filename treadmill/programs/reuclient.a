@@ -4,9 +4,14 @@
 ; tuned nS_DMASetup for. With -DSPRITES=1 all eight sprites are on, double height,
 ; so their fetches take BA low on most display lines and the DMA has to wait for
 ; them (nS_DMABAWait's edges). A CIA2 timer NMI, if a host starts it, stores to
-; $D418 for slices to lock to.
+; $D418 for slices to lock to. With -DFF00=1 every transfer is started the REU's
+; other way, by a write to $FF00 after the command is armed: that write goes to
+; the C64's RAM, and /DMA is asserted in the half cycle after it, so an assert
+; that comes too soon (nS_DMAAssert) can spoil it. Each transfer writes a new
+; value, reads it back with the Kernal switched out and counts the wrong ones.
 ;
-; Copied from TeensyROM's tools/bench/reuclient.a so the probe stays the same
+; The FF00 build is this suite's own. The rest is copied from TeensyROM's
+; tools/bench/reuclient.a so the probe stays the same
 ; whatever firmware is under test. MIT License, Copyright (c) 2023 Travis Smith.
 * = $0801
 !word next, 10
@@ -19,6 +24,8 @@ ready  = $c104          ; $5A once set up
 rounds = $c110          ; 16 bits
 errors = $c112          ; 16 bits
 seed   = $c114
+trig   = $c116          ; 16 bits, FF00 only: $FF00 writes that read back wrong
+value  = $c118          ; FF00 only: the last value written to $FF00
 source = $4000
 dest   = $5000
 
@@ -26,8 +33,13 @@ reu_cmd  = $df01
 reu_c64  = $df02
 reu_reu  = $df04
 reu_len  = $df07
+!ifdef FF00 {
+stash    = $80          ; execute on the $FF00 write, C64 to REU
+fetch    = $81          ; execute on the $FF00 write, REU to C64
+} else {
 stash    = $90          ; execute now, C64 to REU
 fetch    = $91          ; execute now, REU to C64
+}
 
 * = $0810
         sei
@@ -47,6 +59,16 @@ fetch    = $91          ; execute now, REU to C64
         sta $0318
         lda #>nmi
         sta $0319
+!ifdef FF00 {
+        lda #0
+        sta trig
+        sta trig+1
+        sta value
+        lda #<nmi               ; the NMI's vector in the RAM under the Kernal, for while it is out
+        sta $fffa
+        lda #>nmi
+        sta $fffb
+}
 !ifdef SPRITES {
         ldx #7
 -       txa
@@ -110,6 +132,20 @@ transfer
         inx
         stx reu_len+1
         sty reu_cmd
+!ifdef FF00 {
+        inc value
+        lda value
+        sta $ff00               ; RAM: the transfer starts here
+        ldx #$35
+        stx $01                 ; Kernal out, to read that RAM back
+        cmp $ff00
+        beq +
+        inc trig
+        bne +
+        inc trig+1
++       ldx #$37
+        stx $01
+}
         rts
 
 !ifdef SPRITES {

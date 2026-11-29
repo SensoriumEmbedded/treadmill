@@ -15,6 +15,14 @@ NTSC C128 (2026-11-22) ``nS_DMASetup`` 490 left the loop counting every
 round bad at twice its rate, and every value after it failed, the default
 included (BACKLOG 49). Such a sample is taken again after a relaunch at the
 defaults, and the second one stands.
+
+``reuloop-ff00`` is the same loop with every transfer started the REU's
+other way, by a write to $FF00 once the command is armed. That write goes
+to the C64's RAM and /DMA is asserted in the half cycle after it, so it is
+the one write an assert that comes too soon (nS_DMAAssert) can spoil: the
+write that starts a transfer at $DF01 goes to the TeensyROM, which has
+latched it by then. The program reads $FF00 back after each transfer and
+counts the wrong ones, and a sample fails on those as well as on bad rounds.
 """
 
 from __future__ import annotations
@@ -27,6 +35,8 @@ from treadmill.sweeps import Sample, Setting, SweepError, at_defaults, relaunch_
 
 READY, READY_VALUE = 0xC104, 0x5A
 COUNTERS = 0xC110                 # rounds (16-bit), then bad rounds (16-bit)
+TRIGGERS = 0xC116                 # reuloop-ff00: $FF00 writes that read back wrong (16-bit)
+STARTS_A_ROUND = 2                # a round is a stash and a fetch, each started by its own $FF00 write
 START_S = 15.0
 CHECK_S = 1.0
 RACING = 1.5                      # rounds a second past this many times the defaults' rate: a broken loop
@@ -139,3 +149,35 @@ class ReuLoopProbe:
     def teardown(self) -> None:
         self.board.reset()
         self.board.wait_for_menu()
+
+
+class ReuFf00Probe(ReuLoopProbe):
+    """The loop with its transfers started by the $FF00 write. A sample's
+    checks are a compare and two $FF00 read-backs a round; it fails on a bad
+    round or a wrong read-back."""
+
+    bad_at_defaults = "is Special IO set to an REU, and does this firmware start a transfer on the $FF00 write?"
+
+    def __init__(self, board: Board, program: Path, *, dwell: float = 10.0, log=print):
+        super().__init__(board, program, dwell=dwell, log=log)
+        self.name = "reuloop-ff00"
+        self.remote = f"/treadmill/{self.name}.prg"
+
+    def _wrong(self) -> int:
+        b = self.board.link.read_memory(TRIGGERS, 2)
+        return b[0] | b[1] << 8
+
+    def _take(self, setting: Setting | None) -> tuple[Sample, str | None]:
+        with at_defaults(setting):
+            before, wrong_before = self.counters(), self._wrong()
+        self.workload()
+        with at_defaults(setting):
+            after, wrong_after = self.counters(), self._wrong()
+        got = self.delta(before, after)
+        rounds = ((after[0] - before[0]) & 0xFFFF) + ((after[1] - before[1]) & 0xFFFF)
+        wrong = (wrong_after - wrong_before) & 0xFFFF
+        note = "; ".join(n for n in (got.note, f"{wrong} of {STARTS_A_ROUND * rounds} $FF00 writes read back wrong"
+                                     if wrong else None) if n)
+        got = Sample(got.failures + wrong, got.samples + STARTS_A_ROUND * rounds, note or None, got.hung,
+                     {"rounds": rounds, "bad_rounds": (after[1] - before[1]) & 0xFFFF, "wrong_ff00": wrong})
+        return got, self.broken(before, after)

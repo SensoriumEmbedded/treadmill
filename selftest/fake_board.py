@@ -89,8 +89,9 @@ class C64Loop:
     crashed: bool = False
     breaks_ns: int | None = None      # this far outside, every round goes bad until a relaunch (BACKLOG 49)
     broken: bool = False
+    wrong_ff00: float = 0.0           # reuclient.a built with FF00: $FF00 writes that read back wrong, at $C116
 
-    def advance(self, now: float, reu: bool, dma_outside_ns: int) -> None:
+    def advance(self, now: float, reu: bool, dma_outside_ns: int, ff00_share: float = 0.0) -> None:
         reu = reu or not self.needs_reu
         dt = max(0.0, now - self.last)
         self.last = now
@@ -104,6 +105,7 @@ class C64Loop:
         share = 1.0 if not reu or self.broken else min(1.0, dma_outside_ns * IDREAD_WRONG_PER_NS)
         self.bad += n * share
         self.rounds += n * (1.0 - share)
+        self.wrong_ff00 += 2 * n * ff00_share
 
     def bytes(self) -> bytes:
         good, bad = int(self.rounds) & 0xFFFF, int(self.bad) & 0xFFFF
@@ -371,6 +373,7 @@ class FakeBoard:
                                    collapse_ns=self.faults.get("reu_collapse_ns"),
                                    breaks_ns=self.faults.get("reu_breaks_ns"))
             self.memory[0xC104] = 0x5A
+            self.c64loop_ff00 = "ff00" in name
         if name.startswith("regread"):
             self.reghammer = RegHammer(time.monotonic(), self.special_io in REU_NAMES)
             self.memory[0xC104] = 0x5A
@@ -389,6 +392,8 @@ class FakeBoard:
     letters: list[str] = field(default_factory=list) # every letter command received
     # DbgDoubleSample: the value under which each knob's first read counts as early, and the last 'tq'
     dbl_edges: dict = field(default_factory=lambda: {"r": 105, "p": 125, "v": 195})
+    ff00_edge: int = 0                # nS_DMAAssert under this spoils the $FF00 write that starts a transfer
+    c64loop_ff00: bool = False        # the REU client running is the one built with FF00
     dbl_since: float = field(default_factory=time.monotonic)
     knobs: dict = field(default_factory=lambda: dict(KNOB_DEFAULTS))
 
@@ -663,7 +668,9 @@ class FakeBoard:
             slow = any(self.knobs[k] > v for k, v in (self.faults.get("idread_slow_above") or {}).items())
             self.idread.advance(time.monotonic(), self.outside("rom"), self.outside("io"), 0.3 if slow else 1.0)
         if self.c64loop is not None:
-            self.c64loop.advance(time.monotonic(), self.special_io in REU_NAMES, self.dma_outside())
+            early = self.c64loop_ff00 and self.knobs["a"] < self.ff00_edge
+            self.c64loop.advance(time.monotonic(), self.special_io in REU_NAMES, self.dma_outside(),
+                                 DBL_SHARE if early else 0.0)
         if self.reghammer is not None:
             self.reghammer.advance(self.until(self.reghammer), self.outside("reu"))
         if self.menuread is not None:
@@ -943,6 +950,7 @@ class FakeBoard:
             self.memory[IDREAD_RESULTS:IDREAD_RESULTS + 8] = self.idread.bytes()
         if self.c64loop is not None:
             self.memory[0xC110:0xC114] = self.c64loop.bytes()
+            self.memory[0xC116:0xC118] = (int(self.c64loop.wrong_ff00) & 0xFFFF).to_bytes(2, "little")
         if self.reghammer is not None:
             self.memory[0xC110:0xC147] = self.reghammer.bytes()
         if self.menuread is not None:

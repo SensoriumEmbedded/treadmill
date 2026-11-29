@@ -34,7 +34,7 @@ from treadmill.knobs import KNOBS
 from treadmill.probes.cpuwatch import CpuWatchProbe
 from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, KrReadProbe, ksense_mode, probe_kernal
 from treadmill.probes.noise import NoiseProbe
-from treadmill.probes.reuloop import ReuLoopProbe
+from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
 from treadmill.probes.zpattern import ZPatternProbe
 from treadmill.sweeps import SearchSpec, Sweep
 
@@ -49,7 +49,8 @@ ALIKE = {"w", "y"}
 CASES = [pytest.param(letter, id=KNOBS[letter].name, marks=[pytest.mark.alike] if letter in ALIKE else [])
          for letter in DMA_KNOBS]
 PROBE_KERNAL = "/treadmill/krprobe.bin"
-ASSERT_LIVE = [pytest.param("reuloop", id="nS_DMAAssert-reuloop"),
+ASSERT_LIVE = [pytest.param("reuloop-ff00", id="nS_DMAAssert-reuloop-ff00"),
+               pytest.param("reuloop", id="nS_DMAAssert-reuloop"),
                pytest.param("krread", id="nS_DMAAssert-krread", marks=pytest.mark.needs("video"))]
 
 
@@ -85,8 +86,10 @@ def test_dma_assert_where_its_wait_is_live(probe_name, at_menu, dbg, screen, key
     knob = KNOBS["a"]
     spec = SearchSpec(stop=0, step=pace.slow_step, fine=pace.slow_fine, repeat=pace.slow_repeat)
     settings = Settings(screen, keys, log=print)
-    if probe_name == "reuloop":
-        probe = ReuLoopProbe(board, programs("reuclient"), dwell=pace.loop_dwell, log=print)
+    if probe_name.startswith("reuloop"):
+        probe = (ReuFf00Probe(board, programs("reuclient_ff00"), dwell=pace.loop_dwell, log=print)
+                 if probe_name == "reuloop-ff00"
+                 else ReuLoopProbe(board, programs("reuclient"), dwell=pace.loop_dwell, log=print))
         with settings.special_io(REU):
             margin = Sweep(dbg, knob, probe, spec, restart=restart, log=print).run()
     else:

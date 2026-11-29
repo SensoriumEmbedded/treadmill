@@ -27,6 +27,7 @@ PROGRAMS = {
     "hello": ("hello.a", {}),
     "reuclient": ("reuclient.a", {}),
     "reuclient_sprites": ("reuclient.a", {"SPRITES": 1}),
+    "reuclient_ff00": ("reuclient.a", {"FF00": 1}),
     "reureadback": ("reureadback.a", {}),
     "reureadback_sprites": ("reureadback.a", {"SPRITES": 1}),
     "reureadback_hammer": ("reureadback.a", {"HAMMER": 1}),

@@ -21,7 +21,7 @@ from treadmill.observe.channels import ScreenChannel
 from treadmill.probes.cpuwatch import CpuWatchProbe
 from treadmill.probes.krread import KrReadProbe, ksense_mode, probe_kernal
 from treadmill.probes.noise import NoiseProbe
-from treadmill.probes.reuloop import ReuLoopProbe
+from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
 from treadmill.probes.vicrom import VicRomProbe
 from treadmill.probes.zpattern import ZPatternProbe
 from treadmill.station import load_station
@@ -113,6 +113,26 @@ def test_reuloop_finds_the_dmasetup_window_reading_back_at_the_defaults(fake_sta
     bad = next(p for p in margin.points if p.failed)
     assert bad.samples > 20 and "bad of" in bad.notes[0]
     assert fake.c64loop is None and margin.restored, "the C64 is reset to the menu after the sweep"
+
+
+def test_reuloop_ff00_finds_the_assert_that_spoils_the_write_that_starts_a_transfer(fake_station, tmp_path: Path):
+    """The rounds stay good: only the $FF00 write's read-back says the assert came too soon."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.ff00_edge = 22
+    prg = tmp_path / "reuloop-ff00.prg"
+    prg.write_bytes(bytes([0x01, 0x08]) + bytes(16))
+    probe = ReuFf00Probe(board, prg, dwell=0.5, log=lambda m: None)
+    margin = Sweep(dbg, KNOBS["a"], probe, SearchSpec(stop=0, step=10, fine=2), log=lambda m: None).run()
+    down = margin.edges["down"]
+    assert down.first_fail < fake.ff00_edge <= down.clean_to and down.clean_to - down.first_fail <= 2
+    bad = next(p for p in margin.points if p.failed)
+    seen = bad.measures["reuloop-ff00"][0]
+    assert seen["bad_rounds"] == 0 and seen["wrong_ff00"] > 0 and "$FF00 writes read back wrong" in bad.notes[0]
+    assert bad.samples == sum(3 * m["rounds"] for m in bad.measures["reuloop-ff00"]), "a compare and two starts a round"
+    clean = next(p for p in margin.points if not p.failed)
+    assert clean.measures["reuloop-ff00"][0]["wrong_ff00"] == 0 and clean.notes == []
+    assert fake.c64loop is None and margin.restored
 
 
 def test_reuloop_wants_an_reu_at_special_io(fake_station, tmp_path: Path):

@@ -200,7 +200,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, SKOE, KrReadProbe, ksense_mode, probe_kernal
     from treadmill.probes.noise import NoiseProbe
     from treadmill.probes.regread import MenuReadProbe, RegReadProbe
-    from treadmill.probes.reuloop import ReuLoopProbe
+    from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
     from treadmill.probes.vicrom import VicRomProbe
     from treadmill.probes.zpattern import ZPatternProbe
     from treadmill.programs.build import AssembleError, assemble
@@ -283,6 +283,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 sprites = name == "reuloop-sprites"
                 probes.append(ReuLoopProbe(board, program("reuclient_sprites" if sprites else "reuclient"),
                                            dwell=args.dwell, sprites=sprites, log=log))
+            elif name == "reuloop-ff00":
+                probes.append(ReuFf00Probe(board, program("reuclient_ff00"), dwell=args.dwell, log=log))
             elif name == "cpuwatch":
                 probes.append(CpuWatchProbe(board, dbg, program("cpuwatch"), pages=args.z_pages, log=log))
             elif name in ("vicrom", "vicrom-cpu", "vicrom-high"):
@@ -1051,12 +1053,14 @@ def build_parser() -> argparse.ArgumentParser:
     _harness_args(s)
     _warmup_args(s)
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
-    s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "cpuwatch",
-                                       "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread", "regread",
-                                       "regread-jobs", "regread-menu", "dblsample", "launch"],
+    s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "reuloop-ff00",
+                                       "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread",
+                                       "regread", "regread-jobs", "regread-menu", "dblsample", "launch"],
                    action="append",
                    help="idread (default), menu, zpattern (z###, needs Dbg_SerDMA), reuloop or reuloop-sprites (the "
-                        "C64's REU loop; Special IO is set to the REU for the sweep and put back), cpuwatch (the "
+                        "C64's REU loop; Special IO is set to the REU for the sweep and put back), reuloop-ff00 (that "
+                        "loop with each transfer started by a write to $FF00, read back and counted: "
+                        "nS_DMAAssert's lower edge), cpuwatch (the "
                         "C64's writes beside z###), noise (screen noise beside the first of the others), vicrom "
                         "(an Ultimax cartridge's glyphs fetched in VIC cycles, by video), vicrom-cpu (the same, "
                         "and the C64 counts its own reads of ROMH, by DMA on a TR+), vicrom-high (vicrom-cpu with "

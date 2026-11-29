@@ -459,7 +459,10 @@ the REU and fetches it back in a loop, counting bad rounds: the C64's own
 transfers. It needs Special IO at the REU, so the sweep sets it through the
 Settings page by keys and puts it back after (`treadmill/c64/settings.py`).
 `reuloop-sprites` turns all eight sprites on as well, so the DMA has to wait
-for BA (`nS_DMABAWait`'s edges). `cpuwatch` launches `cpuwatch.a`, which
+for BA (`nS_DMABAWait`'s edges). `reuloop-ff00` starts every transfer the
+REU's other way, by a write to $FF00 once the command is armed, and reads that
+byte back: it is a write to the C64's RAM in the cycle before `/DMA`, the one
+an assert that comes too soon (`nS_DMAAssert`'s lower edge) can spoil. `cpuwatch` launches `cpuwatch.a`, which
 writes and checks a page of its own while `z###` starts and stops DMA beside
 it: a `/DMA` asserted late (`nS_DMAAssert`) spoils the CPU's own write.
 `noise` runs beside the first of the others and counts the pixels inside the

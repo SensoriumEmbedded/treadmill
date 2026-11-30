@@ -480,6 +480,7 @@ class Console:
 
 CONNECT, BUTTONS, LEDS, RESET_BUTTON, POWER_OFF = "connect", "buttons", "leds", "reset", "power_off"
 SET_STANDARD = "standard"
+SNAPSHOT_BOARD = "snapshot_board"
 INSTRUCTIONS = {
     CONNECT: "Plug in the next TR+. Connect USB to this PC, Ethernet, the USB thumb drive and the "
              "SD card, then power on the C64.",
@@ -491,6 +492,8 @@ INSTRUCTIONS = {
     POWER_OFF: "Power off the C64 and remove the board.",
     SET_STANDARD: "Power off the C64, set it to NTSC or switch to an NTSC machine, "
                   "then power it on with the same board in. The board starts over.",
+    SNAPSHOT_BOARD: "Plug in a TR+ that passed the manufacturing test, with an SD card made from the new "
+                    "image. Connect USB to this PC, then power on the C64.",
 }
 
 
@@ -1375,6 +1378,74 @@ def step_host(c: Ctx) -> str:
         raise StepFailed(f"the /VMS package list's row {rows[0]} reads {have!r}, expected {want!r}{more}")
     listed = sum(1 for r in package_rows(page.rows) if r.strip())
     return f"{page.host}; {listed} package row{'s' * (listed != 1)} as the golden"
+
+
+class SnapshotRefused(TreadmillError):
+    """The board on USB cannot give the package golden: its firmware or host
+    is not the factory hex's, or its card has no package the firmware takes."""
+
+
+def snapshot_vms(template: Station, profile: MfgProfile, bench: Bench, console: Console,
+                 log: Callable[[str], None] = print) -> dict:
+    """The /VMS package golden for a new SD card image, taken from a board
+    with a card made from it: the Installed Extension page read as step 3
+    reads it, its rows shown with what changed from the golden, the old
+    golden kept beside it as ``.bak``. A board whose firmware or host is not
+    the factory hex's, or whose page shows a package the firmware refuses
+    (``!``) or none at all, is refused, so neither a wrong board nor a broken
+    card becomes what the next boards are held to."""
+    expected = expected_firmware(profile)
+    bench.do(SNAPSHOT_BOARD)
+    console.say("Waiting for a TeensyROM on USB (Ctrl+C ends) ...")
+    port, uid = bench.wait_for_board()
+    console.say(f"Chip id {uid} on {port}")
+    board = bench.open_board(board_station(template, uid, port), profile.boot_timeout_s)
+    try:
+        board.wait_for_menu(profile.boot_timeout_s)
+        board.probe()
+        problems = firmware_problems(board.image, board.banner, expected, profile.require_release)
+        if problems:
+            raise SnapshotRefused("not the factory hex's firmware: " + "; ".join(problems))
+        screen = ScreenChannel(board.link, None, None, None, dma_allowed=board.dma_allowed)
+        page = Settings(screen, KernalKeys(board), timeout=EXT_PAGE_S, log=log).installed_extension()
+    finally:
+        board.close()
+    if not same_host(page.host, expected.host):
+        raise SnapshotRefused(f"the Installed Extension page shows {page.host!r}, expected {expected.host!r}")
+    kept = package_rows(page.rows)
+    listed = [kept[i].strip() for i in PACKAGE_ROWS if kept[i].strip()]
+    console.say(f"Extension host: {page.host}")
+    console.say("Package rows:" if listed else "Package rows: none")
+    for row in listed:
+        console.say(f"  {row}")
+    if not listed:
+        raise SnapshotRefused("the page lists no /VMS package: is the card in, and made from the new image?")
+    refused = [r for r in listed if r.startswith("!")]
+    if refused:
+        raise SnapshotRefused(f"the firmware refuses a package on this card ({refused[0]!r}"
+                              f"{f' and {len(refused) - 1} more' if len(refused) > 1 else ''}); nothing written")
+    path = profile.vms_golden
+    result = {"chip_id": uid, "host": page.host, "rows": listed, "golden": str(path), "changes": [],
+              "written": False, "backup": None}
+    if path.is_file():
+        golden = Golden.load(path)
+        rows = sorted({m.row for m in compare(kept, golden)})
+        result["changes"] = [{"row": r, "was": (golden.rows[r] or "").strip(), "now": kept[r].strip()}
+                             for r in rows]
+        if not rows:
+            console.say(f"Same as {path}: left as it was.")
+            return result
+        console.say(f"Changed from {path}:")
+        for ch in result["changes"]:
+            console.say(f"  row {ch['row']}: {ch['was'] or '(blank)'}  ->  {ch['now'] or '(blank)'}")
+        backup = path.with_name(path.name + ".bak")
+        os.replace(path, backup)
+        result["backup"] = str(backup)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(package_golden_text(page.rows), encoding="utf-8", newline="\n")
+    result["written"] = True
+    console.say(f"Written: {path}" + (f" (the old one is {result['backup']})" if result["backup"] else ""))
+    return result
 
 
 def launch_from_menu(c: Ctx, path: str) -> None:

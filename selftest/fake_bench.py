@@ -22,7 +22,8 @@ from treadmill.link import Link
 from treadmill.link.banner import parse_banner
 from treadmill.link.transport import open_pipe
 from treadmill.mfg import (
-    BUTTONS, CONNECT, INSTRUCTIONS, LEDS, POWER_OFF, RESET_BUTTON, SET_STANDARD, Console, VideoKit,
+    BUTTONS, CONNECT, INSTRUCTIONS, LEDS, POWER_OFF, RESET_BUTTON, SET_STANDARD, SNAPSHOT_BOARD, Console,
+    VideoKit,
 )
 from treadmill.station.kawari import OTHER
 from treadmill.station.kbd import KeyboardBoard
@@ -68,7 +69,7 @@ class FakeBench:
 
     def do(self, action: str) -> None:
         self.console.instruct(INSTRUCTIONS[action])
-        if action == CONNECT:
+        if action in (CONNECT, SNAPSHOT_BOARD):
             self._power_on()
         elif action == BUTTONS:
             self.fake.press_buttons()

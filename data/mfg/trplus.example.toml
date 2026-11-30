@@ -9,8 +9,9 @@ factory_hex = "TeensyROM+_factory.hex"
 #   treadmill mfg --snapshot-sd <master image folder>
 sd_golden = "sd_root.json"
 sd_ignore = ["System Volume Information"]     # names a card may carry that the image does not
-# The Installed Extension page's /VMS package rows on a good board. With none here, the first
-# board fails at step 3 and leaves its rows in its evidence folder to check and copy here.
+# The Installed Extension page's /VMS package rows on a good board, with a card of the image:
+#   treadmill mfg --station <id> --snapshot-vms
+# With none here, the first board fails at step 3 and leaves its rows in its evidence folder.
 vms_golden = "vms_packages.screen.txt"
 
 # The REU the firmware sets up and the checker must find, every bank of it OK (README).

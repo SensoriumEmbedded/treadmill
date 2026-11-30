@@ -483,6 +483,46 @@ def test_without_a_package_golden_the_first_board_leaves_one_to_check(lab: Path)
     assert compare(package_rows(_page()), Golden.load(profile.vms_golden)) == []
 
 
+def test_a_new_images_package_golden_taken_from_one_board_through_the_cli(lab: Path, capsys):  # noqa: F811
+    """A card of a new image adds a package: its rows replace the golden,
+    the changed row shown and the old golden kept as .bak. The same rows
+    again leave the golden as it is."""
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    old = package_golden_text(_page(FAKE_PACKAGES[:4]))
+    profile.vms_golden.write_text(old, encoding="utf-8")
+    args = ["mfg", "--station", "s1", "--profile", str(lab / "mfg" / "trplus.toml"), "--snapshot-vms"]
+    assert main(args) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "  TRITARI    a26,a52,a78" in out and "row 16: (blank)  ->  TRITARI    a26,a52,a78" in out
+    assert profile.vms_golden.with_name("vms_packages.screen.txt.bak").read_text(encoding="utf-8") == old
+    from treadmill.observe.golden import Golden, compare
+    assert compare(package_rows(_page()), Golden.load(profile.vms_golden)) == []
+    assert main(args) == EXIT_OK
+    assert "left as it was" in capsys.readouterr().out
+    assert not profile.log.exists()                           # a snapshot is not a tested board
+
+
+def test_the_package_golden_is_never_taken_from_a_wrong_board_or_a_broken_card(lab: Path):  # noqa: F811
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    before = profile.vms_golden.read_text(encoding="utf-8")
+    broken = FAKE_PACKAGES[:2] + (" !MPE        mpe",) + FAKE_PACKAGES[3:] + (" !MPE: module file bad or missing",)
+    cases = [({"banner": FAKE_BANNER.replace("Oct 30", "Oct 31")}, "not the factory hex's firmware: built Oct 31"),
+             ({"extension_host": "MHS MPE  ABI 2  services $0020"},
+              "the Installed Extension page shows 'MHS MPE  ABI 2  services $0020', expected 'None installed.'"),
+             ({"extension_packages": broken},
+              "the firmware refuses a package on this card ('!MPE        mpe' and 1 more); nothing written"),
+             ({"extension_packages": ()}, "the page lists no /VMS package")]
+    for plan, reason in cases:
+        console, _ = _console()
+        bench = FakeBench(console, boards=[plan])
+        with pytest.raises(mfg.SnapshotRefused) as e:
+            mfg.snapshot_vms(load_station("s1"), profile, bench, console, log=lambda m: None)
+        assert str(e.value).startswith(reason), (plan, str(e.value))
+        assert bench.fake.menu.settings_page is None or "banner" in plan       # the page closed again
+    assert profile.vms_golden.read_text(encoding="utf-8") == before
+    assert not profile.vms_golden.with_name("vms_packages.screen.txt.bak").exists()
+
+
 def test_the_reu_checker_read_by_its_colors():
     cal = calibrated()
 

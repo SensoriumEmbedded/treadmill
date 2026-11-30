@@ -477,9 +477,11 @@ def cmd_margins(args: argparse.Namespace) -> int:
 
 def cmd_mfg(args: argparse.Namespace) -> int:
     """New TR+ boards one after another: wait for one on USB, test it, log it,
-    wait for it to leave, repeat. ``--snapshot-sd`` writes the SD golden instead."""
+    wait for it to leave, repeat. ``--snapshot-sd`` writes the SD golden
+    instead, and ``--snapshot-vms`` the /VMS package golden from one board."""
     from treadmill.mfg import (
         FAIL, Console, MfgProfile, RealBench, default_profile_path, open_video_kit, run_session, sd_snapshot,
+        snapshot_vms,
     )
     from treadmill.report.artifacts import RunDir
     from treadmill.session import fake_requested
@@ -504,6 +506,15 @@ def cmd_mfg(args: argparse.Namespace) -> int:
     template = load_station(args.station)
     console = Console()
     log = _log_for(args)
+    if args.snapshot_vms:
+        with RigLock(template.rig.id, wait=5.0):
+            if fake_requested():
+                from selftest.fake_bench import FakeBench
+                bench = FakeBench(console)
+            else:
+                bench = RealBench(console, template.keyboard.chip if template.keyboard else None)
+            snapshot_vms(template, profile, bench, console, log=log)
+        return EXIT_OK
     with RigLock(template.rig.id, wait=5.0):
         if fake_requested():
             from selftest.fake_bench import FakeBench
@@ -1186,6 +1197,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--snapshot-sd", metavar="FOLDER",
                    help="write the SD golden from the master card image's folder, then exit")
     s.add_argument("--out", help="with --snapshot-sd: where to write it (default: the profile's sd_golden)")
+    s.add_argument("--snapshot-vms", action="store_true",
+                   help="with --station: write the /VMS package golden from the Installed Extension page of the "
+                        "next board on USB (one with a card of the new image), keeping the old one as .bak, "
+                        "then exit")
     s.set_defaults(func=cmd_mfg, json=False)
 
     s = sub.add_parser("power", help="the station's power control: check it, or run one timed power cycle",

@@ -726,7 +726,7 @@ and with it the REU's size):
    profile), taken from a good board; the last-launch row (` Msg: ...`) is
    the board's own history and is left out. With no golden the board fails
    here and leaves its rows in its evidence folder, to check and copy into
-   place.
+   place; `--snapshot-vms` (setup step 2) writes it from one board instead.
 4. External Ports: first the TR+ must have the USB thumb drive mounted
    (its root lists), within 10 s: the test itself gives the drive 1.5 s,
    which a stick still coming up after power-on misses. Then the built-in
@@ -825,9 +825,15 @@ Setting it up, once:
 1. Copy `data/mfg/trplus.example.toml` to `data/mfg/trplus.toml` and point
    `factory_hex` at the factory hex.
 2. Run `treadmill mfg --snapshot-sd <master image folder>`, which writes
-   `sd_root.json` beside the profile. The `/VMS` package golden comes from
-   the first good board with a card of that image (step 3 above); take
-   both again for each new SD card image.
+   `sd_root.json` beside the profile. Then, with the test C64 off, run
+   `treadmill mfg --station <id> --snapshot-vms` and power on a board that
+   passed the test, with a card made from that image: it reads the
+   Installed Extension page as step 3 does, lists the package rows and
+   what changed from the golden, and writes `vms_packages.screen.txt`, the
+   old one kept as `.bak`. It refuses a board whose firmware or host is not
+   the factory hex's, and a page that lists no package or one the firmware
+   refuses (`!`), and writes nothing then. Take both again for each new SD
+   card image, and read the rows it lists before the next session.
 3. If the test machine has a keyboard board, name it in the station's
    `[keyboard]` table ("The keyboard board" above); without one the
    operator presses reset and sets the standard.

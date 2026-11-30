@@ -18,6 +18,7 @@ import numpy as np
 
 from selftest.fake_bench import SD_ROOT, FakeBench
 from selftest.fake_board import BANNER as FAKE_BANNER
+from selftest.fake_board import FAKE_PACKAGES
 from selftest.fake_programs import DARK_GREY, GREEN, LIGHT_GREEN, YELLOW, ExpPort, ExtPorts, checker_screen
 from selftest.fake_programs import RED as REU_RED
 from selftest.synth import calibrated, frame_of
@@ -38,7 +39,7 @@ from treadmill.mfg import (
     SID, BoardLog, BoardRecord, Console, Ctx, MfgProfile, RealBench, StepFailed, hold_epc_prompt,
     _ntp_stamp, arrival, clock_delta, clock_problem, ntp_offset, pc_clock_offset, utc_at,
     ReuView, compare_sd, epc_reason, firmware_problems, reu_verdict, reu_view, run_session, sd_snapshot,
-    same_host, sout_cause, xpt_reason, xpt_serial,
+    package_golden_text, package_rows, same_host, sout_cause, xpt_reason, xpt_serial,
 )
 from treadmill.observe.capture import CaptureTimeout
 from treadmill.observe.channels import ScreenChannel
@@ -58,9 +59,17 @@ def _hex(path: Path, version: str = "TeensyROM+ v0.9", date: str = "Oct 30 2026"
     return path
 
 
+def _page(packages=FAKE_PACKAGES) -> list[str]:
+    """The Installed Extension page's rows as far as the package golden looks: rows 12 on."""
+    rows = [""] * 25
+    rows[12:12 + len(packages)] = packages
+    return rows
+
+
 def _profile(folder: Path, extra: str = "") -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     _hex(folder / "factory.hex")
+    (folder / "vms_packages.screen.txt").write_text(package_golden_text(_page()), encoding="utf-8")
     (folder / "sd_root.json").write_text(json.dumps({"entries": SD_ROOT}), encoding="utf-8")
     path = folder / "trplus.toml"
     path.write_text('factory_hex = "factory.hex"\nepc_timeout_s = 30\nxpt_pass_timeout_s = 30\n'
@@ -302,6 +311,19 @@ def test_a_board_log_from_before_a_new_column_is_rewritten_under_the_new_header(
     assert len(_rows(path)) == 3
 
 
+def test_the_package_rows_kept_for_the_golden():
+    rows = _page(FAKE_PACKAGES + (" Msg: extension exited",))
+    rows[5], rows[21] = "   MHS MPE  ABI 2  services $0020", "----"
+    kept = package_rows(rows)
+    assert kept[12:17] == list(FAKE_PACKAGES) and kept[17] == "" and kept[5] == "" and kept[21] == ""
+    text = package_golden_text(rows)
+    body = [ln for ln in text.splitlines() if ln.startswith("|")]
+    assert text.startswith("% ") and len(body) == 25 and body[0] == "|*|" and body[21] == "|*|"
+    assert "|  MPE        mpe" in body[14] and body[17].strip("| ") == ""
+    from treadmill.observe.golden import Golden, compare
+    assert compare(package_rows(_page()), Golden.parse(text)) == []
+
+
 def test_the_host_line_compare():
     assert same_host("MHS MPE  ABI 2  services $0020", "MHS MPE  ABI 2  services $0020")
     assert same_host("mhs mpe abi 2 services $0020", "MHS MPE  ABI 2  services $0020")
@@ -403,7 +425,10 @@ def test_the_extension_host_is_held_to_the_factory_hex(lab: Path):  # noqa: F811
     _hex(lab / "mfg" / "factory.hex", host=host_slot())
     profile = MfgProfile.load(profile_path)
     console, out = _console()
-    bench = FakeBench(console, boards=[{}, {"extension_host": "MHS MPE  ABI 2  services $0020"}])
+    mpe = "MHS MPE  ABI 2  services $0020"
+    broken = FAKE_PACKAGES[:2] + (" !MPE        mpe",) + FAKE_PACKAGES[3:] + (" !MPE: module file bad or missing",)
+    bench = FakeBench(console, boards=[{}, {"extension_host": mpe},
+                                       {"extension_host": mpe, "extension_packages": broken}])
     seen = []
     power_on = bench._power_on
 
@@ -414,12 +439,15 @@ def test_the_extension_host_is_held_to_the_factory_hex(lab: Path):  # noqa: F811
     video = bench.video_kit()
     try:
         summary = run_session(load_station("s1"), profile, bench, console, video, RunDir(lab / "reports"),
-                              boards=2, log=lambda m: None)
+                              boards=3, log=lambda m: None)
     finally:
         video.close()
-    assert summary["counts"] == {PASS: 1, FAIL: 1, "ABORTED": 0}
+    assert summary["counts"] == {PASS: 1, FAIL: 2, "ABORTED": 0}
     assert summary["expected"]["host"] == "MHS MPE  ABI 2  services $0020"
-    failed, passed = _rows(profile.log)
+    failed, passed, bad_card = _rows(profile.log)
+    assert bad_card["failed_step"] == "Extension host" and bad_card["reason"] == (
+        "the /VMS package list's row 14 reads '!MPE        mpe', expected 'MPE        mpe' (and 1 more row)")
+    assert (Path(bad_card["evidence"]) / "installed_extension.screen.txt").is_file()
     assert failed["failed_step"] == "Extension host" and failed["firmware"] == PASS and failed["host"] == FAIL
     assert failed["reason"] == ("the Installed Extension page shows 'None installed.', "
                                 "expected 'MHS MPE  ABI 2  services $0020'")
@@ -430,6 +458,29 @@ def test_the_extension_host_is_held_to_the_factory_hex(lab: Path):  # noqa: F811
     assert seen[1].menu.settings_page is None                         # back at the menu after the page
     assert "Extension host: MHS MPE  ABI 2  services $0020" in out.getvalue()
     assert "[3] Extension host" in out.getvalue()
+
+
+def test_without_a_package_golden_the_first_board_leaves_one_to_check(lab: Path):  # noqa: F811
+    """A board whose last extension launch shows (` Msg:`) still matches;
+    with no golden the board fails at step 3 and its rows wait in its
+    evidence folder, the last-launch row left out."""
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    profile.vms_golden.unlink()
+    console, _ = _console()
+    bench = FakeBench(console, boards=[{"extension_packages": FAKE_PACKAGES + (" Msg: extension exited",)}])
+    video = bench.video_kit()
+    try:
+        run_session(load_station("s1"), profile, bench, console, video, RunDir(lab / "reports"), boards=1,
+                    log=lambda m: None)
+    finally:
+        video.close()
+    row = _rows(profile.log)[0]
+    candidate = Path(row["evidence"]) / "vms_packages.screen.txt"
+    assert row["failed_step"] == "Extension host" and row["reason"] == (
+        f"no package-list golden at {profile.vms_golden}; this board's is {candidate}: check it, then copy it there")
+    candidate.replace(profile.vms_golden)
+    from treadmill.observe.golden import Golden, compare
+    assert compare(package_rows(_page()), Golden.load(profile.vms_golden)) == []
 
 
 def test_the_reu_checker_read_by_its_colors():

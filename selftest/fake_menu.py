@@ -147,9 +147,12 @@ class FakeMenu:
             # Pg_TRSettings.asm's page 2 in miniature: Special IO's name at row 5 from column 19.
             rows = [banner.center(SCREEN_COLUMNS), "", f" Settings page {self.settings_page}", "", ""]
             if self.settings_page == 0:
-                # Pg_InstalledExt.asm: the title on row 1, the host line at row 5 from column 3.
-                rows = [banner.center(SCREEN_COLUMNS), " Installed Extension", "", " Currently installed:", "",
-                        "   " + self.board.extension_host, "  u Uninstall Extension Host"]
+                # Pg_InstalledExt.asm as a TR+ draws it: the clock on row 1 from column 29, the title on
+                # row 2, the host line at row 5 from column 3, the /VMS package rows from row 12.
+                rows = [banner.center(SCREEN_COLUMNS), " " * 29 + " " + CLOCK, " Installed Extension", "",
+                        " Currently installed:", "   " + self.board.extension_host, "",
+                        "  u Uninstall Extension Host", "", " Uninstall before loading older FW.", "",
+                        " File types registered on SD (/VMS):", *self.board.extension_packages]
             elif self.settings_page == 2:
                 # Special IO's name at row 5 from column 19; the Kernal file's path on row 8.
                 rows += [f" a/A {SPECIAL_IO_LABEL}".ljust(19) + self.board.special_io, "",

@@ -716,7 +716,17 @@ and with it the REU's size):
    It reads no host version and no bytes, so an older build of the same
    host with the same ABI and services passes. A profile whose hex fills
    no slot expects `None installed.`. The session's first lines name the
-   host expected.
+   host expected. The same page then lists the SD card's `/VMS` packages as
+   the firmware finds them against that host: a row per folder with the
+   file types it registers, then whatever would refuse a launch (a module
+   or client file bad or missing, a service the host lacks, a code base it
+   cannot take, a file type two packages claim). The SD root step sees only
+   the card's top level, so this is the check that the packages load. The
+   rows are held to `vms_golden` (`vms_packages.screen.txt` beside the
+   profile), taken from a good board; the last-launch row (` Msg: ...`) is
+   the board's own history and is left out. With no golden the board fails
+   here and leaves its rows in its evidence folder, to check and copy into
+   place.
 4. External Ports: first the TR+ must have the USB thumb drive mounted
    (its root lists), within 10 s: the test itself gives the drive 1.5 s,
    which a stick still coming up after power-on misses. Then the built-in
@@ -815,7 +825,9 @@ Setting it up, once:
 1. Copy `data/mfg/trplus.example.toml` to `data/mfg/trplus.toml` and point
    `factory_hex` at the factory hex.
 2. Run `treadmill mfg --snapshot-sd <master image folder>`, which writes
-   `sd_root.json` beside the profile.
+   `sd_root.json` beside the profile. The `/VMS` package golden comes from
+   the first good board with a card of that image (step 3 above); take
+   both again for each new SD card image.
 3. If the test machine has a keyboard board, name it in the station's
    `[keyboard]` table ("The keyboard board" above); without one the
    operator presses reset and sets the standard.

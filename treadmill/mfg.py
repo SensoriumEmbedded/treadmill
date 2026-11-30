@@ -10,7 +10,8 @@ and runs the checks a board gets before it ships, in order:
    logged);
 2. firmware: version and build stamp equal the factory hex's, no tag, not dirty;
 3. extension host: the Settings menu's Installed Extension page names the
-   host the factory hex puts in the slot (or none, for a hex without one);
+   host the factory hex puts in the slot (or none, for a hex without one),
+   and its list of the SD card's /VMS packages matches a good board's;
 4. External Ports: the built-in test passes, its clock line on serial and on
    screen agree and are within a tolerance of UTC (which proves the time
    fetch over Ethernet and the RTC), and the operator answers Y on the C64's
@@ -58,7 +59,7 @@ import numpy as np
 from treadmill.board import Board
 from treadmill.c64.keys import RETURN, KernalKeys
 from treadmill.c64.menu import MenuDriver, parse_listing
-from treadmill.c64.settings import Settings
+from treadmill.c64.settings import PACKAGE_ROWS, Settings
 from treadmill.c64.screen import (
     CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, COLOR_RAM, KEYBUF, KEYCOUNT, REVERSE_VIDEO, SCREEN_BYTES,
     SCREEN_COLUMNS, SCREEN_ROWS, VIC_BORDER, codes_for_text,
@@ -127,6 +128,11 @@ XPT_FAILED = "Expansion Port Test Failed!"
 XPT_PROMPT = "o:Once"
 XPT_FAULTS = ("Fail", "Miscompare", "not detected", "No read", "No write", "no clock", "timed out")
 PATTERNS_PER_PASS = 5                                              # ExpPortDMA's bit-transition patterns
+LAST_LAUNCH = "Msg:"     # VMPackageList.h: how the board's last extension launch went, the list's last row
+PACKAGE_GOLDEN_HEADER = (
+    "% The Installed Extension page's /VMS package rows (12-20) on a good board, as the manufacturing",
+    "% test holds every board's to them. The last-launch row (' Msg: ...') is left blank: it is the",
+    "% board's history, not the card's. Take a new one for each SD card image.")
 
 # 12-hour BCD as ExtPortCheck formats it: hour 00 is twelve o'clock, the pm flag is the hour's bit 7.
 HELLO = re.compile(r"Hello from TR at: (\d\d):(\d\d):(\d\d) ([ap])m", re.I)
@@ -196,6 +202,9 @@ BLIND_INSTRUCT_S = 8.0
 USB_READY_S = 10.0
 USB_POLL_S = 0.5
 RESET_FOLLOW_S = 5.0      # 'Button detected' to 'Resetting C64': the same serial chunk every time
+# The Installed Extension page drawn, the /VMS scan included, and the menu back after it. Not measured
+# yet with the package rows (result.json's waits `host`); the host line alone took 6.0 s with the return.
+EXT_PAGE_S = 20.0
 RESET_SENSE_S = 2.0       # the C64's screen gone after a reset to 'Button detected': the same moment
 SCREEN_CHANGE_READS = 3
 MENU_BACK_S = 10.0        # the menu ready after a reset or a test's return: 2.33 s at most
@@ -320,6 +329,7 @@ class MfgProfile:
     factory_hex: Path
     sd_golden: Path
     log: Path
+    vms_golden: Path = Path("vms_packages.screen.txt")   # the /VMS package rows a good board shows
     sd_ignore: tuple[str, ...] = ("System Volume Information",)
     reu_kb: int = 512
     xpt_passes: int = 3
@@ -335,7 +345,7 @@ class MfgProfile:
     led_timeout_s: float = 120.0
     require_release: bool = True
 
-    PATHS = ("factory_hex", "sd_golden", "log")
+    PATHS = ("factory_hex", "sd_golden", "log", "vms_golden")
 
     @classmethod
     def load(cls, path: Path | str) -> "MfgProfile":
@@ -350,7 +360,7 @@ class MfgProfile:
         unknown = sorted(set(table) - names)
         if unknown:
             raise ConfigError(f"{path}: unknown key(s) {', '.join(unknown)}; known: {', '.join(sorted(names))}")
-        defaults = {"sd_golden": "sd_root.json", "log": "boards.csv"}
+        defaults = {"sd_golden": "sd_root.json", "log": "boards.csv", "vms_golden": "vms_packages.screen.txt"}
         values = {**defaults, **table}
         if "factory_hex" not in values:
             raise ConfigError(f"{path}: needs factory_hex, the hex every board must run")
@@ -1316,18 +1326,55 @@ def same_host(shown: str, expected: str) -> bool:
     return " ".join(shown.split()).casefold() == " ".join(expected.split()).casefold()
 
 
+def package_rows(rows: list[str] | tuple[str, ...]) -> list[str]:
+    """The page with only its package rows kept, and of those not the last
+    launch's (` Msg:`), which is the board's own history, not the card's."""
+    return [(r if i in PACKAGE_ROWS and not r.strip().startswith(LAST_LAUNCH) else "")
+            for i, r in enumerate(rows)]
+
+
+def package_golden_text(rows: list[str] | tuple[str, ...]) -> str:
+    kept = package_rows(rows)
+    body = [f"|{kept[i].ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS]}|" if i in PACKAGE_ROWS else "|*|"
+            for i in range(SCREEN_ROWS)]
+    return "\n".join([*PACKAGE_GOLDEN_HEADER, *body]) + "\n"
+
+
 def step_host(c: Ctx) -> str:
     """The host in the extension slot, as the Settings menu's Installed
     Extension page names it, read by DMA. The factory hex's firmware is the
     release's, version and build stamp alike, so only the slot tells a
     factory board from one flashed with the release hex. The page gives the
-    host's name, ABI and services, not its version or its bytes."""
+    host's name, ABI and services, not its version or its bytes.
+
+    The same page then lists the packages in the SD card's /VMS as the
+    firmware finds them against that host: a row per folder with the file
+    types it registers, then what would refuse a launch (a module or client
+    file bad or missing, a service the host lacks, a code base it cannot
+    take, a type two packages claim). The SD root step sees only the card's
+    top level, so this is the check that the packages load. The rows are
+    held to the profile's ``vms_golden``, taken from a good board."""
     screen = ScreenChannel(c.link, None, None, None, dma_allowed=c.board.dma_allowed)
     with c.timed("host"):
-        shown = Settings(screen, c.keys, timeout=MENU_BACK_S, log=c.log).installed_host()
-    if not same_host(shown, c.expected.host):
-        raise StepFailed(f"the Installed Extension page shows {shown!r}, expected {c.expected.host!r}")
-    return shown
+        page = Settings(screen, c.keys, timeout=EXT_PAGE_S, log=c.log).installed_extension()
+    save_golden(list(page.rows), c.folder / "installed_extension.screen.txt", ("% dma read",))
+    if not same_host(page.host, c.expected.host):
+        raise StepFailed(f"the Installed Extension page shows {page.host!r}, expected {c.expected.host!r}")
+    golden_path = c.profile.vms_golden
+    if not golden_path.is_file():
+        candidate = c.folder / golden_path.name
+        candidate.write_text(package_golden_text(page.rows), encoding="utf-8", newline="\n")
+        raise StepFailed(f"no package-list golden at {golden_path}; this board's is {candidate}: check it, "
+                         "then copy it there")
+    wrong = compare(package_rows(page.rows), Golden.load(golden_path))
+    if wrong:
+        golden = Golden.load(golden_path)
+        rows = sorted({m.row for m in wrong})
+        have, want = package_rows(page.rows)[rows[0]].strip(), (golden.rows[rows[0]] or "").strip()
+        more = f" (and {len(rows) - 1} more row{'s' * (len(rows) > 2)})" if len(rows) > 1 else ""
+        raise StepFailed(f"the /VMS package list's row {rows[0]} reads {have!r}, expected {want!r}{more}")
+    listed = sum(1 for r in package_rows(page.rows) if r.strip())
+    return f"{page.host}; {listed} package row{'s' * (listed != 1)} as the golden"
 
 
 def launch_from_menu(c: Ctx, path: str) -> None:

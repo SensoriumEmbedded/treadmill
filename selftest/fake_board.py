@@ -59,6 +59,9 @@ PROGRAMS = {"TeensyROM External Ports Test": ExtPorts, "TR+ C64 Expansion Port T
 # Hot keys at the EEPROM defaults on a TR+ (Teensy.ino): 2 is the REU checker.
 HOT_KEYS = {2: "/Test+Diags/REU-Checker v1.0            +REU"}
 KERNAL_GETIN = (0xF13E).to_bytes(2, "little")     # IGETIN as RESTOR sets it
+# The Installed Extension page's package rows as a TR+ showed them for the master image's card.
+FAKE_PACKAGES = ("  GBVM       gb,gbc", "  GGVM       gg", "  MPE        mpe", "  NESVM      nes",
+                 "  TRITARI    a26,a52,a78")
 LED_QUESTION_ROW = SCREEN_RAM_DEFAULT + LED_ROW * SCREEN_COLUMNS
 LED_QUESTION_MARK = codes_for_text("Y/N")
 # vicrom-high's sprites cover text rows 8-11 from column 2 to 27 (vicrom.py's SPRITE_BOX); these cells lie
@@ -295,6 +298,8 @@ class FakeBoard:
     special_io: str = "None"             # the Settings page's Special IO: what a launched PRG runs beside
     kernal_file: str | None = None       # the Kernal Replace file the menu's K chose ("SD:/path")
     extension_host: str = "None installed."   # the Installed Extension page's host line (MakeExtHostStr)
+    # Its /VMS package rows from row 12 (VMPackageList.h's layout), last launch included.
+    extension_packages: tuple[str, ...] = FAKE_PACKAGES
     krloop: KrLoop | None = field(default=None, repr=False)
     # Kernal Replace's HIRAM sense: the knob each method times, and its window.
     sense_windows: dict = field(default_factory=lambda: {"k": (20, 60), "n": (150, 330)})

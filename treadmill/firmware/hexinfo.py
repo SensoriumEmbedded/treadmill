@@ -1,16 +1,21 @@
 """Read a TeensyROM firmware hex: which cartridge it is for, its version
 string and its build stamp, so the board can be checked against the file
-written to it. Ported from the bench library's ``hexfile.py``.
+written to it, and what its extension host slot holds, as the Settings
+menu's Installed Extension page names it. Ported from the bench library's
+``hexfile.py``.
 
 One hex holds two images at fixed flash addresses. The build pins
 ``SOURCE_DATE_EPOCH`` (the commit time for a clean tree, the build's own
 time for a dirty one), so every image in one build carries one
 ``__DATE__``/``__TIME__`` pair, and that pair is the banner's second line.
+A manufacturing hex also fills the extension host slot, so a board leaves
+the bench with a host installed.
 """
 
 from __future__ import annotations
 
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +25,18 @@ from treadmill.errors import TreadmillError
 MINIMAL_BASE = 0x60000000
 MAIN_BASE, MAIN_BYTES = 0x60060000, 7552 * 1024
 MAIN_LIMIT = MAIN_BASE + MAIN_BYTES
+
+# The extension host's slot and its descriptor (the firmware's VMHostABI.h): the slot is valid when
+# the five boot words vm_host_slot_valid checks are, and the 32-byte VmHostId at +0x800 names it.
+HOST_SLOT_BASE, HOST_SLOT_LIMIT = 0x60760000, 0x607C0000
+HOST_SLOT_BYTES = HOST_SLOT_LIMIT - HOST_SLOT_BASE
+HOST_ID_OFFSET, HOST_ID_MAGIC = 0x800, 0x3248564D             # 'MVH2'
+HOST_FLASH_MAGIC, HOST_VECTOR_MAGIC = 0x42464346, 0x432000D1
+HOST_NAME_BYTES = 12
+# MakeExtHostStr's lines (StatusFunctions.c), the row the Installed Extension page draws.
+HOST_NONE = "None installed."
+HOST_NONE_NOT_BLANK = "None installed; slot not blank."
+HOST_NO_DESCRIPTOR = "Installed, no descriptor."
 
 _DATA, _END_OF_FILE, _EXTENDED_ADDRESS = 0, 1, 4
 _ENTRY_POINT = (3, 5)
@@ -46,6 +63,7 @@ class HexInfo:
     stamp: str | None           # "Oct 30 2026, 10:00:00", as the banner prints it
     date: str | None
     time: str | None
+    host: str = HOST_NONE       # the Installed Extension page's line for a board flashed with it (host_line)
 
     @property
     def tag(self) -> str | None:
@@ -103,9 +121,47 @@ def region(blocks: list[tuple[int, bytes]], base: int, limit: int) -> bytes:
     return bytes(block)
 
 
+def _host_name(raw: bytes) -> str:
+    """VmBootImage::displayName: up to the first NUL, a byte that would not
+    draw on the C64 (or the quote, which toggles quote mode) as '?', and a
+    name of blanks alone as ``(unnamed)``."""
+    name = raw.split(b"\x00", 1)[0]
+    if all(c in (0x20, 0xA0) for c in name):
+        return "(unnamed)"
+    return "".join("?" if c < 0x20 or 0x80 <= c <= 0x9F or c == 0x22 else chr(c) for c in name)
+
+
+def host_line(slot: bytes) -> str:
+    """What the Installed Extension page says of a slot holding ``slot``
+    (erased past its end), as MakeExtHostStr writes it."""
+    slot = slot.ljust(HOST_SLOT_BYTES, bytes([_ERASED]))
+
+    def word(offset: int) -> int:
+        return struct.unpack_from("<I", slot, offset)[0]
+
+    entry = word(0x1004)
+    valid = (word(0) == HOST_FLASH_MAGIC and word(0x1000) == HOST_VECTOR_MAGIC and entry & 1
+             and HOST_SLOT_BASE + 0x1000 <= (entry & ~1) <= HOST_SLOT_BASE + 0x3000
+             and word(0x1020) == HOST_SLOT_BASE and 0x1000 < word(0x1024) <= HOST_SLOT_BYTES)
+    if not valid:
+        return HOST_NONE if slot.count(_ERASED) == len(slot) else HOST_NONE_NOT_BLANK
+    magic, abi, services, _bytes = struct.unpack_from("<4I", slot, HOST_ID_OFFSET)
+    if magic != HOST_ID_MAGIC:
+        return HOST_NO_DESCRIPTOR
+    name = _host_name(slot[HOST_ID_OFFSET + 16:HOST_ID_OFFSET + 16 + HOST_NAME_BYTES])
+    return f"{name}  ABI {abi}  services ${services:04x}"
+
+
 def inspect_hex(path: str | Path) -> HexInfo:
     path = Path(path)
-    main = region(decode(path.read_text(encoding="ascii")), MAIN_BASE, MAIN_LIMIT)
+    blocks = decode(path.read_text(encoding="ascii"))
+    main = region(blocks, MAIN_BASE, HOST_SLOT_BASE)
+    slot = bytearray([_ERASED]) * HOST_SLOT_BYTES
+    for a, d in blocks:
+        if a < HOST_SLOT_LIMIT and a + len(d) > HOST_SLOT_BASE:
+            start, stop = max(a, HOST_SLOT_BASE), min(a + len(d), HOST_SLOT_LIMIT)
+            slot[start - HOST_SLOT_BASE:stop - HOST_SLOT_BASE] = d[start - a:stop - a]
+    host = host_line(bytes(slot))
     dates = {m.group(1).decode() for m in _DATE.finditer(main)}
     times = {m.group(1).decode() for m in _TIME.finditer(main)}
     versions = {m.group(1).decode("latin-1") for m in _VERSION.finditer(main)}
@@ -116,7 +172,7 @@ def inspect_hex(path: str | Path) -> HexInfo:
     if version:
         kind = "tr-plus" if version.startswith("TeensyROM+") else "tr"
     stamp = f"{date}, {time_}" if date and time_ else None
-    return HexInfo(path=path, kind=kind, version=version, stamp=stamp, date=date, time=time_)
+    return HexInfo(path=path, kind=kind, version=version, stamp=stamp, date=date, time=time_, host=host)
 
 
 def encode_hex(address: int, data: bytes) -> str:

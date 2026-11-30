@@ -146,7 +146,11 @@ class FakeMenu:
         if self.settings_page is not None:
             # Pg_TRSettings.asm's page 2 in miniature: Special IO's name at row 5 from column 19.
             rows = [banner.center(SCREEN_COLUMNS), "", f" Settings page {self.settings_page}", "", ""]
-            if self.settings_page == 2:
+            if self.settings_page == 0:
+                # Pg_InstalledExt.asm: the title on row 1, the host line at row 5 from column 3.
+                rows = [banner.center(SCREEN_COLUMNS), " Installed Extension", "", " Currently installed:", "",
+                        "   " + self.board.extension_host, "  u Uninstall Extension Host"]
+            elif self.settings_page == 2:
                 # Special IO's name at row 5 from column 19; the Kernal file's path on row 8.
                 rows += [f" a/A {SPECIAL_IO_LABEL}".ljust(19) + self.board.special_io, "",
                          f"  {KERNAL_FILE_LABEL} ('K' to sel)", "  " + (self.board.kernal_file or "")]
@@ -212,7 +216,7 @@ class FakeMenu:
         if self.settings_page is not None:
             if code == SPACE:
                 self.settings_page = None
-            elif ord("1") <= code <= ord("4"):
+            elif ord("0") <= code <= ord("4"):
                 self.settings_page = code - ord("0")
             elif code == SPECIAL_IO_KEY and self.settings_page == 2:
                 i = SPECIAL_IO.index(self.board.special_io)

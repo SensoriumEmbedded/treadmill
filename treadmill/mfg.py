@@ -9,16 +9,18 @@ and runs the checks a board gets before it ships, in order:
    or else the operator, and the board starts over: not its fault, so not
    logged);
 2. firmware: version and build stamp equal the factory hex's, no tag, not dirty;
-3. External Ports: the built-in test passes, its clock line on serial and on
+3. extension host: the Settings menu's Installed Extension page names the
+   host the factory hex puts in the slot (or none, for a hex without one);
+4. External Ports: the built-in test passes, its clock line on serial and on
    screen agree and are within a tolerance of UTC (which proves the time
    fetch over Ethernet and the RTC), and the operator answers Y on the C64's
    keyboard for each of its two LEDs;
-4. external reset: the TR+ senses a reset it did not make (the keyboard
+5. external reset: the TR+ senses a reset it did not make (the keyboard
    board's, or else the operator's, asked for on the C64's bottom row) and
    returns to the menu;
-5. Expansion Port: the built-in test passes three times;
-6. SD root: the card's root matches a snapshot of the master image;
-7. REU: hot key 2 launches the REU checker with a 512K REU and it passes.
+6. Expansion Port: the built-in test passes three times;
+7. SD root: the card's root matches a snapshot of the master image;
+8. REU: hot key 2 launches the REU checker with a 512K REU and it passes.
 
 The first failure halts the board where it is. Its screen is marked (red,
 inverted, the reason on the bottom row) and the C64 is paused so nothing
@@ -56,6 +58,7 @@ import numpy as np
 from treadmill.board import Board
 from treadmill.c64.keys import RETURN, KernalKeys
 from treadmill.c64.menu import MenuDriver, parse_listing
+from treadmill.c64.settings import Settings
 from treadmill.c64.screen import (
     CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, COLOR_RAM, KEYBUF, KEYCOUNT, REVERSE_VIDEO, SCREEN_BYTES,
     SCREEN_COLUMNS, SCREEN_ROWS, VIC_BORDER, codes_for_text,
@@ -239,8 +242,9 @@ INK_SHARE = 0.1
 
 # -- the steps and the log -------------------------------------------------------------------
 
-STEPS = ("power_up", "firmware", "external_ports", "external_reset", "expansion_port", "sd_root", "reu")
-TITLES = {"power_up": "Power-up", "firmware": "Firmware", "external_ports": "External Ports",
+STEPS = ("power_up", "firmware", "host", "external_ports", "external_reset", "expansion_port", "sd_root", "reu")
+TITLES = {"power_up": "Power-up", "firmware": "Firmware", "host": "Extension host",
+          "external_ports": "External Ports",
           "external_reset": "External reset", "expansion_port": "Expansion Port", "sd_root": "SD root",
           "reu": "REU"}
 PASS, FAIL, NOT_RUN, ABORTED = "PASS", "FAIL", "NOT RUN", "ABORTED"
@@ -823,12 +827,38 @@ class BoardLog:
     def _write(path: Path, row: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         new = not path.exists() or path.stat().st_size == 0
+        if not new:
+            BoardLog._upgrade(path)
         # A byte-order mark makes Excel read the file as UTF-8; only a new file starts with one.
         with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
             writer = csv.DictWriter(f, CSV_FIELDS)
             if new:
                 writer.writeheader()
             writer.writerow(row)
+
+    @staticmethod
+    def _upgrade(path: Path) -> None:
+        """A log started under an older column list, rewritten under this one
+        so the new row lines up with its header: a column the old rows lack
+        is blank in them, and one this list no longer has is kept at the end.
+        Written beside the log and moved over it, so a failure leaves the old
+        file whole."""
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            header = list(reader.fieldnames or [])
+            if tuple(header[:len(CSV_FIELDS)]) == CSV_FIELDS:
+                return
+            rows = list(reader)
+        fields = list(CSV_FIELDS) + [h for h in header if h not in CSV_FIELDS]
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            with tmp.open("w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fields)
+                writer.writeheader()
+                writer.writerows({k: v for k, v in r.items() if k is not None} for r in rows)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 # -- checks that need no board -------------------------------------------------------------------------
@@ -1277,6 +1307,27 @@ def step_firmware(c: Ctx) -> str:
     if problems:
         raise StepFailed("; ".join(problems))
     return f"{b.version}, built {b.built}"
+
+
+def same_host(shown: str, expected: str) -> bool:
+    """The page's line against the factory hex's, blind to case and to runs
+    of spaces: the line reaches the screen through PETSCII, and the name,
+    ABI and services are what tell hosts apart."""
+    return " ".join(shown.split()).casefold() == " ".join(expected.split()).casefold()
+
+
+def step_host(c: Ctx) -> str:
+    """The host in the extension slot, as the Settings menu's Installed
+    Extension page names it, read by DMA. The factory hex's firmware is the
+    release's, version and build stamp alike, so only the slot tells a
+    factory board from one flashed with the release hex. The page gives the
+    host's name, ABI and services, not its version or its bytes."""
+    screen = ScreenChannel(c.link, None, None, None, dma_allowed=c.board.dma_allowed)
+    with c.timed("host"):
+        shown = Settings(screen, c.keys, timeout=MENU_BACK_S, log=c.log).installed_host()
+    if not same_host(shown, c.expected.host):
+        raise StepFailed(f"the Installed Extension page shows {shown!r}, expected {c.expected.host!r}")
+    return shown
 
 
 def launch_from_menu(c: Ctx, path: str) -> None:
@@ -1783,7 +1834,7 @@ def watch_reu_checker(c: Ctx, banks: int, timeout: float) -> None:
 
 
 STEP_FUNCS: dict[str, Callable[[Ctx], str]] = {
-    "power_up": step_power_up, "firmware": step_firmware, "external_ports": step_external_ports,
+    "power_up": step_power_up, "firmware": step_firmware, "host": step_host, "external_ports": step_external_ports,
     "external_reset": step_external_reset, "expansion_port": step_expansion_port, "sd_root": step_sd_root,
     "reu": step_reu,
 }
@@ -2028,6 +2079,7 @@ def run_session(template: Station, profile: MfgProfile, bench: Bench, console: C
     standard = standard or standard_switch(template, bench, console)
     records: list[BoardRecord] = []
     console.heading(f"TR+ manufacturing test: {expected.version}, built {expected.stamp}")
+    console.say(f"Extension host: {expected.host}")
     console.say(f"Log: {board_log.path}")
     pc_offset = pc_clock_offset(profile.ntp_server, console)
     run_dir.meta["pc_clock"] = {"ntp_server": profile.ntp_server,
@@ -2074,7 +2126,7 @@ def run_session(template: Station, profile: MfgProfile, bench: Bench, console: C
     console.heading(f"{len(records)} board(s): {counts[PASS]} passed, {counts[FAIL]} failed"
                     + (f", {counts[ABORTED]} stopped" if counts[ABORTED] else ""))
     summary = {"boards": [r.to_dict() for r in records], "counts": counts, "log": str(board_log.path),
-               "expected": {"version": expected.version, "built": expected.stamp}}
+               "expected": {"version": expected.version, "built": expected.stamp, "host": expected.host}}
     run_dir.meta.update({"mode": "mfg", "station": template.id, "profile": asdict(profile), **summary})
     run_dir.write_json("run.json", run_dir.meta)
     return summary

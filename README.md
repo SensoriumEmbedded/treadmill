@@ -157,7 +157,7 @@ What the suite does with it:
 - **TOD.** When a station opens with its TeensyROM, the TOD line is set to
   the station's rate. `exec --no-link` leaves it as it is.
 - **Manufacturing test.** It resets the C64 and switches the standard in
-  place of the operator (steps 1 and 4 below).
+  place of the operator (steps 1 and 5 below).
 
 The board's own features (every protocol command and every fitted output)
 are checked by a script, not by the suite: `treadmill exec
@@ -707,7 +707,17 @@ and with it the REU's size):
    with the C64, and J1 goes back to open.
 2. Firmware: the version and build stamp equal the factory hex's, with no
    tag and no `*`.
-3. External Ports: first the TR+ must have the USB thumb drive mounted
+3. Extension host: the Settings menu's Installed Extension page, read by
+   DMA, names the host the factory hex puts in the extension slot: its
+   name, ABI and services, as `MHS MPE  ABI 2  services $0020` (case and
+   runs of spaces aside). A factory hex is the release firmware plus a host
+   in the slot, with the release's version and build stamp, so this is the
+   step that tells a factory board from one flashed with the release hex.
+   It reads no host version and no bytes, so an older build of the same
+   host with the same ABI and services passes. A profile whose hex fills
+   no slot expects `None installed.`. The session's first lines name the
+   host expected.
+4. External Ports: first the TR+ must have the USB thumb drive mounted
    (its root lists), within 10 s: the test itself gives the drive 1.5 s,
    which a stick still coming up after power-on misses. Then the built-in
    test passes after the operator presses MENU
@@ -742,7 +752,7 @@ and with it the REU's size):
    every frame lost, `epc_timeout_s` is added. `epc_timeout_s` (180 s)
    starts when video shows the prompt. A C64 whose jiffy clock stands
    still for 1 s under the LED questions fails then.
-4. External reset: the station's keyboard board pulses the C64's /RESET
+5. External reset: the station's keyboard board pulses the C64's /RESET
    when its reset output is fitted; otherwise, or when it does not answer
    (with a warning saying why), the operator presses the C64's reset
    button, asked on the C64's bottom row as well as on the console. The
@@ -750,7 +760,7 @@ and with it the REU's size):
    C64 resets whether the TR+ senses it or not: its screen changing with
    no `Button detected` 2 s later fails the step then, not at
    `reset_timeout_s`.
-5. Expansion Port: the built-in test passes `xpt_passes` times. A pass that
+6. Expansion Port: the built-in test passes `xpt_passes` times. A pass that
    stops at its address tests, which report on screen only, fails on the
    screen's reason as soon as its prompt shows. A C64 that stops mid-test
    fails the pass as serial shows it: the TR+'s `Sout Timeout!` (a message
@@ -764,8 +774,8 @@ and with it the REU's size):
    second DMA read and video say whether it is in the C64's screen memory
    (the C64 read the TR+'s message text wrong) or in the TR+'s first read
    only. Either way the bus dropped a bit, so it is never retried.
-6. SD root: the card's root matches the master image's snapshot.
-7. REU: hot key 2 launches the REU checker with a 512K REU. Its text is
+7. SD root: the card's root matches the master image's snapshot.
+8. REU: hot key 2 launches the REU checker with a 512K REU. Its text is
    yellow and green on grey, which video cannot read reliably, so the
    verdict is its colors. Once it is up (its border green) a red cell in its
    bank map (one cell per 64 KB) fails at once; otherwise, when the map has
@@ -788,7 +798,9 @@ board adds:
 
 - a row to the profile's `log` (`data/mfg/boards.csv`): start time, chip id,
   firmware, result, the failed step and reason, every step's result and the
-  LED answers;
+  LED answers. A log started under an older column list is rewritten under
+  the current one before the row goes in, its rows kept and the new
+  columns blank in them;
 - a folder under `reports/<run>/boards/` with its serial log, every screen
   read, on a failure the capture's last 3 s before it was found
   (`frames.png`), and `result.json`, whose `waits` holds the seconds each

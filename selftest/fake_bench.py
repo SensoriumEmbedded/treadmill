@@ -2,8 +2,10 @@
 new fake TR+ with its own chip id, the operator's hands act on it, and the
 capture shows whichever board is on. ``boards`` lists each board's faults
 (``fake_programs.py``) in the order they are plugged in; a board past the end
-of the list has none. The C64 has a fake keyboard board, powered with it
-like the real one: its resets are external resets of the TR+, and its ``V``
+of the list has none; ``extension_host`` sets the line its Installed
+Extension page shows (none installed by default). The C64 has a fake
+keyboard board, powered with it like the real one: its resets are external
+resets of the TR+, and its ``V``
 switches the Kawari, whose J1 open gives the standard the board powered on
 in. A station that names no keyboard board never opens it."""
 
@@ -87,8 +89,9 @@ class FakeBench:
         banner = faults.pop("banner", BANNER).replace("19277260", self.uid)
         listing = faults.pop("sd_root", SD_ROOT)
         by_item = faults.pop("menu_draws_by_item", False)
+        host = faults.pop("extension_host", "None installed.")
         self.fake, self.stream = start_fake_board(banner=banner, faults=faults, listing=list(listing),
-                                                  menu_draws_by_item=by_item)
+                                                  menu_draws_by_item=by_item, extension_host=host)
         self.port = f"FAKE{self.count}"
         self.saved = parse_banner(banner).video or "NTSC"
         self.kbd = FakeKeyboard(fitted=set(self.kbd_fitted), on_reset=self.fake.external_reset,

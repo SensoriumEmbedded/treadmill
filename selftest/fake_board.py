@@ -294,6 +294,7 @@ class FakeBoard:
     menuread: MenuRead | None = field(default=None, repr=False)   # menuread.a in the menu's place
     special_io: str = "None"             # the Settings page's Special IO: what a launched PRG runs beside
     kernal_file: str | None = None       # the Kernal Replace file the menu's K chose ("SD:/path")
+    extension_host: str = "None installed."   # the Installed Extension page's host line (MakeExtHostStr)
     krloop: KrLoop | None = field(default=None, repr=False)
     # Kernal Replace's HIRAM sense: the knob each method times, and its window.
     sense_windows: dict = field(default_factory=lambda: {"k": (20, 60), "n": (150, 330)})

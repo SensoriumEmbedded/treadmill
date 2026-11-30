@@ -21,6 +21,7 @@ from selftest.fake_board import BANNER as FAKE_BANNER
 from selftest.fake_programs import DARK_GREY, GREEN, LIGHT_GREEN, YELLOW, ExpPort, ExtPorts, checker_screen
 from selftest.fake_programs import RED as REU_RED
 from selftest.synth import calibrated, frame_of
+from selftest.test_firmware import host_slot, with_host
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from treadmill.c64.screen import (
     CHARSET_LOWER_UPPER, COLOR_RAM, SCREEN_BYTES, SCREEN_RAM_DEFAULT, VIC_BORDER, screen_rows,
@@ -32,12 +33,12 @@ from treadmill.link.banner import parse_banner
 from treadmill.link.transport import ByteStream
 from treadmill.link.trlink import DRAIN_S, Link
 from treadmill.mfg import (
-    CIA1_ICR, EPC_EARLY_PRESS, EPC_ENDED, FAIL, HELLO, IGETIN, INSTRUCTIONS, LAUNCHED, NO_KEY, NOT_RUN, PASS, RED, RESET_BUTTON,
+    CSV_FIELDS, CIA1_ICR, EPC_EARLY_PRESS, EPC_ENDED, FAIL, HELLO, IGETIN, INSTRUCTIONS, LAUNCHED, NO_KEY, NOT_RUN, PASS, RED, RESET_BUTTON,
     SET_STANDARD,
     SID, BoardLog, BoardRecord, Console, Ctx, MfgProfile, RealBench, StepFailed, hold_epc_prompt,
     _ntp_stamp, arrival, clock_delta, clock_problem, ntp_offset, pc_clock_offset, utc_at,
     ReuView, compare_sd, epc_reason, firmware_problems, reu_verdict, reu_view, run_session, sd_snapshot,
-    sout_cause, xpt_reason, xpt_serial,
+    same_host, sout_cause, xpt_reason, xpt_serial,
 )
 from treadmill.observe.capture import CaptureTimeout
 from treadmill.observe.channels import ScreenChannel
@@ -48,10 +49,12 @@ from treadmill.station.kbd import KbdNotFound
 BANNER = "  FW: {v}\r\n      {d}, {t}\r\n  Teensy: 816MHz 50.0C  UID: 1\r\n  C64  NTSC Vid  60 Hz\n  Boot: complete\n"
 
 
-def _hex(path: Path, version: str = "TeensyROM+ v0.9", date: str = "Oct 30 2026", time_: str = "10:00:00") -> Path:
+def _hex(path: Path, version: str = "TeensyROM+ v0.9", date: str = "Oct 30 2026", time_: str = "10:00:00",
+         host: bytes | None = None) -> Path:
     pad = b"\x00" * 8
     image = (pad + version.encode() + b"\x00" + pad + date.encode() + b"\x00" + pad + time_.encode() + b"\x00" + pad)
-    path.write_text(encode_hex(MAIN_BASE, image))
+    text = encode_hex(MAIN_BASE, image)
+    path.write_text(with_host(text, host) if host is not None else text)
     return path
 
 
@@ -272,6 +275,40 @@ def test_board_log_header_once_and_a_fallback_when_refused(tmp_path: Path):
     assert "could not be written" in out.getvalue()
 
 
+def test_a_board_log_from_before_a_new_column_is_rewritten_under_the_new_header(tmp_path: Path):
+    """The log of the first sessions has no host column: its rows keep their
+    values under the new header, the column blank in them, and the new row
+    lines up with it."""
+    console, _ = _console()
+    old_fields = [f for f in CSV_FIELDS if f != "host"] + ["retired"]
+    path = tmp_path / "boards.csv"
+    with path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, old_fields)
+        writer.writeheader()
+        writer.writerow({f: "" for f in old_fields} | {"chip_id": "21135440", "result": FAIL, "reu": FAIL,
+                                                       "evidence": "old", "retired": "kept"})
+    record = BoardRecord(1, "COM9", "19300001", datetime(2026, 11, 30, 9, 0, 0), result=PASS)
+    record.steps["host"].status = PASS
+    BoardLog(path, "20261130-090000", console).append(record)
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == list(CSV_FIELDS) + ["retired"]
+        rows = list(reader)
+    assert rows[0]["chip_id"] == "21135440" and rows[0]["reu"] == FAIL and rows[0]["host"] == ""
+    assert rows[0]["evidence"] == "old" and rows[0]["retired"] == "kept"
+    assert rows[1]["chip_id"] == "19300001" and rows[1]["host"] == PASS and rows[1]["retired"] in ("", None)
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf") and not list(tmp_path.glob("*.tmp"))
+    BoardLog(path, "20261130-090000", console).append(record)           # now current: appended as is
+    assert len(_rows(path)) == 3
+
+
+def test_the_host_line_compare():
+    assert same_host("MHS MPE  ABI 2  services $0020", "MHS MPE  ABI 2  services $0020")
+    assert same_host("mhs mpe abi 2 services $0020", "MHS MPE  ABI 2  services $0020")
+    assert not same_host("None installed.", "MHS MPE  ABI 2  services $0020")
+    assert not same_host("MHS MPE  ABI 1  services $0020", "MHS MPE  ABI 2  services $0020")
+
+
 def _bench_on(monkeypatch, states: list[list[tuple[str, str]]],
               keyboard: str | None = None) -> tuple[RealBench, io.StringIO]:
     """A RealBench whose USB shows ``states`` in turn, one per look, the
@@ -338,13 +375,13 @@ def test_a_passing_board_through_the_cli(lab: Path, capsys):  # noqa: F811
     assert len(rows) == 1
     row = rows[0]
     assert row["result"] == PASS and row["chip_id"] == "19300001" and row["c64_marked"] == "yes", row
-    assert all(row[s] == PASS for s in ("power_up", "firmware", "external_ports", "external_reset",
+    assert all(row[s] == PASS for s in ("power_up", "firmware", "host", "external_ports", "external_reset",
                                         "expansion_port", "sd_root", "reu"))
     assert row["led_ethernet"] == "y" and row["led_tr"] == "y" and abs(float(row["epc_time_delta_s"])) < 5
     folder = Path(row["evidence"])
     result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
     assert result["fw_version"] == "TeensyROM+ v0.9" and result["fresh_eeprom"] is False
-    assert {"open", "menu", "epc_launch", "epc_prompt", "epc_hello", "epc_verdict", "led_ethernet", "led_tr",
+    assert {"open", "menu", "host", "epc_launch", "epc_prompt", "epc_hello", "epc_verdict", "led_ethernet", "led_tr",
             "reset_press", "reset_follow", "reset_menu", "reset_listing", "xpt_launch", "xpt1_lines",
             "xpt1_prompt", "xpt1_verdict", "xpt3_key", "xpt_menu", "sd_list", "reu_launch", "reu_up",
             "reu_last_change", "reu_checker", "reu_menu", "finish"} <= set(result["waits"])
@@ -355,6 +392,44 @@ def test_a_passing_board_through_the_cli(lab: Path, capsys):  # noqa: F811
     run = json.loads((folder.parent.parent / "run.json").read_text(encoding="utf-8"))
     assert run["mode"] == "mfg" and run["counts"]["PASS"] == 1
     assert run["pc_clock"] == {"ntp_server": "", "offset_s": None}
+
+
+def test_the_extension_host_is_held_to_the_factory_hex(lab: Path):  # noqa: F811
+    """The factory hex puts MHS MPE in the slot. A board flashed with the
+    release hex has the same version and build stamp and an empty slot: it
+    fails at step 3, the later steps not run and its screen marked. A board
+    whose Installed Extension page names the host passes."""
+    profile_path = _profile(lab / "mfg")
+    _hex(lab / "mfg" / "factory.hex", host=host_slot())
+    profile = MfgProfile.load(profile_path)
+    console, out = _console()
+    bench = FakeBench(console, boards=[{}, {"extension_host": "MHS MPE  ABI 2  services $0020"}])
+    seen = []
+    power_on = bench._power_on
+
+    def keep():
+        power_on()
+        seen.append(bench.fake)
+    bench._power_on = keep
+    video = bench.video_kit()
+    try:
+        summary = run_session(load_station("s1"), profile, bench, console, video, RunDir(lab / "reports"),
+                              boards=2, log=lambda m: None)
+    finally:
+        video.close()
+    assert summary["counts"] == {PASS: 1, FAIL: 1, "ABORTED": 0}
+    assert summary["expected"]["host"] == "MHS MPE  ABI 2  services $0020"
+    failed, passed = _rows(profile.log)
+    assert failed["failed_step"] == "Extension host" and failed["firmware"] == PASS and failed["host"] == FAIL
+    assert failed["reason"] == ("the Installed Extension page shows 'None installed.', "
+                                "expected 'MHS MPE  ABI 2  services $0020'")
+    assert failed["external_ports"] == NOT_RUN and failed["c64_marked"] == "yes"
+    screen = bytes(seen[0].memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES])
+    assert screen_rows(screen)[24].startswith("FAIL 3 Extension host")
+    assert passed["result"] == PASS and passed["host"] == PASS
+    assert seen[1].menu.settings_page is None                         # back at the menu after the page
+    assert "Extension host: MHS MPE  ABI 2  services $0020" in out.getvalue()
+    assert "[3] Extension host" in out.getvalue()
 
 
 def test_the_reu_checker_read_by_its_colors():
@@ -418,8 +493,8 @@ def test_failures_halt_and_mark_the_screen(lab: Path):  # noqa: F811
     assert rows[0]["external_ports"] == PASS and rows[1]["external_reset"] == NOT_RUN
     bank_map = (Path(rows[3]["evidence"]) / "reu.colors.txt").read_text(encoding="utf-8").splitlines()[1]
     assert bank_map[3] == "R" and "R" not in bank_map[4:]
-    for fake, step in zip(seen, ("FAIL 5 Expansion Port", "FAIL 3 External Ports", "FAIL 3 External Ports",
-                                 "FAIL 7 REU")):
+    for fake, step in zip(seen, ("FAIL 6 Expansion Port", "FAIL 4 External Ports", "FAIL 4 External Ports",
+                                 "FAIL 8 REU")):
         assert fake.memory[VIC_BORDER] == RED and fake.memory[VIC_BORDER + 1] == RED
         assert fake.memory[CIA1_ICR] == 0x01 and not any(fake.memory[SID:SID + 0x19])   # chords played, silent
         screen = bytes(fake.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES])
@@ -929,7 +1004,7 @@ def test_a_board_whose_tr_loops_is_marked_on_the_menu_after_a_reset(lab: Path): 
     fake = seen[0]
     assert fake.memory[VIC_BORDER] == RED and not fake.flooding
     assert screen_rows(bytes(fake.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES]))[24].startswith(
-        "FAIL 5 Expansion Port")
+        "FAIL 6 Expansion Port")
 
 
 def test_a_board_that_stops_answering_says_what_it_is_doing(lab: Path, monkeypatch):  # noqa: F811

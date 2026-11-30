@@ -8,7 +8,10 @@ menu. Special IO is a saved setting: it applies from the next launch and
 survives a power cycle, so a test that changes it restores it in a finally
 (``special_io``). The Kernal Replace file is chosen on the main menu, with
 ``K`` on a file of the SD card or the USB drive, and the TeensyROM page
-shows it on the row after its label (``kernal_file``). Keys are typed through whatever the station has: the
+shows it on the row after its label (``kernal_file``). ``0`` opens the
+Installed Extension page, whose row 5 from column 3 names the extension host
+in the slot (``Pg_InstalledExt.asm``; its ``u`` uninstalls, so it is never
+typed here). Keys are typed through whatever the station has: the
 KERNAL key buffer by DMA on a TR+, else the keyboard board; the page is
 read by DMA where the board has it, the names being exact text.
 """
@@ -32,6 +35,9 @@ KERNAL_FILE_SET = "KERNAL Binary selection updated"
 CUT_PATH = "<.>"                  # MakeFilenameStr: a path too long for the row is its drive, this, and its tail
 DRIVE_PREFIXES = {"SD:": "sd", "USB:": "usb"}
 TR_PAGE = b"2"
+INSTALLED_EXT_PAGE = b"0"
+INSTALLED_EXT_TITLE = "Installed Extension"
+HOST_ROW, HOST_COL = 5, 3          # MakeExtHostStr's line, printed there once the firmware answers
 NEXT_IO = 0x41                    # PETSCII 'a' (unshifted): Special IO increment
 # The manually selectable IO handlers in enumIOHandlers order (Menu_Regs.h) on a TR+ build, as
 # the page names them: 'a' steps through these and wraps.
@@ -82,6 +88,35 @@ class Settings:
     def close(self) -> None:
         self._press(bytes([SPACE]))
         self.screen.wait_text(LEGEND_ROW1.strip(), timeout=self.timeout, exact=True)
+
+    def installed_host(self) -> str:
+        """The extension host line of the Installed Extension page (``MHS
+        MPE  ABI 2  services $0020``, ``None installed.``), the menu left as
+        it was. The line is printed character by character, so it is taken
+        once two reads in a row agree."""
+        self._press(bytes([F8]))
+        time.sleep(0.5)
+        try:
+            self._press(INSTALLED_EXT_PAGE)
+
+            def line(rows: list[str]) -> str:
+                on_page = any(INSTALLED_EXT_TITLE in r for r in rows[:HOST_ROW])
+                return rows[HOST_ROW][HOST_COL:].strip() if on_page else ""
+
+            deadline = time.monotonic() + self.timeout
+            last = None
+            while True:
+                left = max(deadline - time.monotonic(), 0.1)
+                now = line(self.screen.wait(lambda r: bool(line(r.rows())), left, exact=True,
+                                            what="the Installed Extension page's host line").rows())
+                if now == last:
+                    return now
+                if time.monotonic() >= deadline:
+                    raise SettingsError(f"the Installed Extension page's host line did not hold still; last {now!r}")
+                last = now
+                time.sleep(0.1)
+        finally:
+            self.close()
 
     def special_io_now(self) -> str:
         """Special IO as the TeensyROM page shows it, the menu left as it was."""

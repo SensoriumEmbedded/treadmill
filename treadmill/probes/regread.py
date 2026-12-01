@@ -103,6 +103,11 @@ class RegReadProbe:
         self.rng = random.Random(1)
         self._jobs = Jobs()
         self._stalled = False
+        # After a sample with wrong reads the loop can stay in step with the host's DMA slices and miss
+        # on every pass, or a register can stay changed: on 002b in NTSC every value after a scan's first
+        # failure read wrong, a value that read clean elsewhere included. Each sample after one with wrong
+        # reads starts from a fresh launch, so it measures its own value.
+        self._relaunch = False
 
     def counters(self) -> tuple:
         """(rounds, each register's late misses, each one's misses wrong twice, when they were read)."""
@@ -138,7 +143,7 @@ class RegReadProbe:
         if got.hung or got.failures * 2 > got.samples:
             raise SweepError(f"{self.name}: {got.note or 'the C64 program is not reading'} at the defaults: "
                              "is Special IO set to an REU?")
-        self._stalled = False
+        self._stalled = self._relaunch = False
         self.rate = got.samples / max(after[-1] - before[-1], 1e-6)
         self.log(f"[sweep] {self.name} at the defaults: {got.samples} register reads in {CHECK_S:.0f} s"
                  + (f", {got.failures} wrong" if got.failures else ""))
@@ -153,8 +158,9 @@ class RegReadProbe:
             time.sleep(seconds)
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
-        if self._stalled:
-            self.log(f"[sweep] {self.name} stopped at the last value; resetting and relaunching for {label}")
+        if self._stalled or self._relaunch:
+            self.log(f"[sweep] {self.name} " + ("stopped at the last value" if self._stalled else
+                     "read wrong in the last sample") + f"; resetting and relaunching for {label}")
             with at_defaults(setting, always=True):
                 relaunch_reset(self.board, self.name, self.log)
                 self.setup()
@@ -165,8 +171,10 @@ class RegReadProbe:
             after = self.counters()
             jobs_landed = landed(self.board.link, self._jobs)
         got = self.delta(before, after, reread(self, setting))
+        self._relaunch = got.failures > 0
         if got.hung or jobs_landed:
             return got
+        self._relaunch = True
         return Sample(got.failures + 1, got.samples + 1, "; ".join(
             n for n in (got.note, "the last host job's bytes are not in the C64's memory") if n))
 

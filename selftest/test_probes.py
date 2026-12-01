@@ -281,8 +281,9 @@ def _at(dbg, probe, letter: str, value: int, label: str) -> Sample:
 def test_a_regread_sample_slowed_by_its_wrong_reads_is_no_collapse(fake_station, tmp_path: Path):
     """A wrong read costs the REU loop time of its own, so far past the edge
     it reads at a sixth of its rate without having stopped: the sample fails
-    on its count, and the probe does not relaunch. One whose counters stand
-    still after it as well stopped partway, and fails as a collapse."""
+    on its count, not as a collapse, and the next sample starts from a fresh
+    launch. One whose counters stand still after it as well stopped partway,
+    and fails as a collapse."""
     fake, board, dbg = fake_station
     fake.special_io = REU
     probe = _regread(board, tmp_path)
@@ -290,6 +291,8 @@ def test_a_regread_sample_slowed_by_its_wrong_reads_is_no_collapse(fake_station,
     try:
         slow = _at(dbg, probe, "p", 260, "p260")
         assert slow.failures > 0 and not slow.hung and not probe._stalled, slow
+        assert probe._relaunch, "a sample after one with wrong reads relaunches"
+        probe._relaunch = False              # _at sets the knob with no Setting, so a relaunch would run at it
         fake.faults["hangs_partway_above"] = {"p": 250}
         stopped = _at(dbg, probe, "p", 260, "p260")
         assert stopped.hung and probe._stalled and "stopped or slowed partway" in stopped.note, stopped

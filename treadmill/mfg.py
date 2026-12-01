@@ -80,6 +80,7 @@ from treadmill.station.config import ConfigError, data_dir, repo_root
 from treadmill.station.kawari import OTHER
 from treadmill.station.kbd import KbdError, KeyboardBoard, keyboard_chip
 from treadmill.station.model import Station
+from treadmill.station.u64 import U64Error
 
 T = TypeVar("T")
 
@@ -611,11 +612,12 @@ class OperatorReset:
 
 class KeyboardReset:
     """A pulse on the C64's /RESET line from the keyboard board the board
-    under test opened. The keyboard board is powered by the C64, so it comes
-    and goes with each board: one that is missing, has no reset fitted, or
-    stops answering leaves the reset to ``fallback``, with the reason on the
-    console. A station that names no keyboard board goes to ``fallback``
-    without a word."""
+    under test opened, or a C64 Ultimate's REST reset. The keyboard board is
+    powered by the C64, so it comes and goes with each board: one that is
+    missing, has no reset fitted, or stops answering leaves the reset to
+    ``fallback``, with the reason on the console, as does an Ultimate whose
+    REST fails. A station with neither goes to ``fallback`` without a
+    word."""
 
     def __init__(self, fallback: ExternalReset, console: Console):
         self.fallback = fallback
@@ -626,12 +628,14 @@ class KeyboardReset:
             try:
                 board.ext_reset()
                 return
-            except KbdError as e:
+            except (KbdError, U64Error) as e:
                 why = str(e)
         else:
-            why = board.kbd_problem or "it has no reset output fitted"
+            why = board.kbd_problem or board.u64_problem or "it has no reset output fitted"
         if board.station.keyboard is not None:
             self.console.warn(f"The keyboard board did not reset the C64: {why}.")
+        elif board.station.rig.u64_url:
+            self.console.warn(f"The C64 Ultimate did not reset the C64: {why}.")
         self.fallback.apply(board)
 
 

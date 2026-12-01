@@ -46,6 +46,7 @@ from treadmill.observe.channels import ScreenChannel
 from treadmill.report.artifacts import RunDir
 from treadmill.station import load_station
 from treadmill.station.kbd import KbdNotFound
+from treadmill.station.u64 import U64Error
 
 BANNER = "  FW: {v}\r\n      {d}, {t}\r\n  Teensy: 816MHz 50.0C  UID: 1\r\n  C64  NTSC Vid  60 Hz\n  Boot: complete\n"
 
@@ -1013,6 +1014,45 @@ def test_a_keyboard_board_that_is_not_on_usb_leaves_the_reset_to_the_operator(la
     text = out.getvalue()
     assert "The keyboard board did not reset the C64: no keyboard board with chip id" in text
     assert INSTRUCTIONS[RESET_BUTTON] in text and bench.kbd.resets == []
+
+
+class _UltimateBoard:
+    """A board in a C64 Ultimate: ext_reset is its REST reset, which ``error`` makes fail."""
+
+    def __init__(self, error: Exception | None = None):
+        self.error, self.resets = error, 0
+        self.kbd_problem = self.u64_problem = None
+        self.station = SimpleNamespace(has=lambda *caps: True, keyboard=None,
+                                       rig=SimpleNamespace(u64_url="http://u64.invalid"))
+
+    def ext_reset(self) -> None:
+        self.resets += 1
+        if self.error is not None:
+            raise self.error
+
+
+class _Operator:
+    def __init__(self):
+        self.asked = 0
+
+    def apply(self, board) -> None:
+        self.asked += 1
+
+
+def test_a_c64_ultimate_resets_by_rest_without_the_operator():
+    console, out = _console()
+    board, operator = _UltimateBoard(), _Operator()
+    mfg.KeyboardReset(operator, console).apply(board)
+    assert board.resets == 1 and operator.asked == 0 and out.getvalue() == ""
+
+
+def test_a_rest_reset_that_fails_goes_to_the_operator():
+    console, out = _console()
+    board = _UltimateBoard(U64Error("the C64 Ultimate does not answer PUT /v1/machine:reset (timed out)"))
+    operator = _Operator()
+    mfg.KeyboardReset(operator, console).apply(board)
+    assert board.resets == 1 and operator.asked == 1
+    assert "The C64 Ultimate did not reset the C64: the C64 Ultimate does not answer" in out.getvalue()
 
 
 def test_a_failed_time_fetch_is_named_in_the_clock_failure(lab: Path):  # noqa: F811

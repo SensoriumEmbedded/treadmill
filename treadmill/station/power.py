@@ -4,8 +4,9 @@
 ``serial-relay`` drives the mains relay: a Teensy that switches the bench
 supply's mains through a solid-state relay, with the supply's own switch as
 its bypass (the mains-relay repository; its contract is
-``docs/Host_Protocol.md``, proto 1). The LAN smart plug and the Ultimate's
-own power control would go behind the same calls.
+``docs/Host_Protocol.md``, proto 1). ``u64`` is a C64 Ultimate's own power
+control, over the network (``U64Power``). The LAN smart plug would go behind
+the same calls.
 
 The mains relay is found by its USB serial string, ``MainsRelay_<chip id>``,
 without opening any port, and is opened for each call and closed after it,
@@ -28,7 +29,8 @@ from typing import Callable
 from treadmill.errors import EXIT_NO_STATION, TreadmillError
 from treadmill.link.transport import ByteStream, TransportError, open_serial
 from treadmill.station.kbd import Reply, parse_reply
-from treadmill.station.model import PowerSpec
+from treadmill.station.model import PowerSpec, Rig
+from treadmill.station.u64 import POWER_CYCLE, U64, U64Error
 
 RELAY_PROTO = 1
 RELAY_PREFIX = "MAINSRELAY_"     # as Windows reports it; the relay says MainsRelay_
@@ -327,13 +329,106 @@ class SerialRelayPower(Power):
             stream.close()
 
 
-def make_power(spec: PowerSpec | None, attended: bool = False) -> Power:
+# -- a C64 Ultimate -----------------------------------------------------------------
+
+# Power Cycle took the Ultimate's REST down within 2.1 s and brought it back at 10.8 s (a C64 Ultimate,
+# firmware 1.1.0, 2026-11-30); the TR+ in it left USB at 1.1 s and was back at 4.5 s.
+U64_DOWN_S = 10.0
+U64_UP_S = 30.0
+U64_ON_BY_HAND = ("the C64 Ultimate is off, or off the network, and nothing here can switch it on: it does not "
+                  "power up when its supply comes on. A person presses its power button")
+U64_STAYED_ON = ("the board stayed on USB through the C64 Ultimate's Power Cycle: it is not in this machine, or "
+                 "its USB cable powers it")
+
+
+class U64Power(Power):
+    """A C64 Ultimate's own power control. A cycle is the "Power Cycle" in
+    its menu, through the telnet menu: the Ultimate times its own off
+    period, so ``off_seconds`` doesn't apply, and ``cycle`` returns once
+    the Ultimate has stopped answering, leaving the ladder's reconnect to
+    wait for the TeensyROM, which is back on USB well before the Ultimate's
+    network. ``off_latched`` is REST's ``machine:poweroff``; nothing switches
+    the machine on again but a person, so ``on`` only checks that someone
+    did. There is no held off."""
+
+    backend = "u64"
+    stayed_on = U64_STAYED_ON
+
+    def __init__(self, client: U64):
+        self.client = client
+        self.identity: dict[str, str] = {}
+        self.cut_at: float | None = None     # when the last cycle's Enter went: a cycle's timings count from it
+
+    def _identify(self) -> None:
+        """``identity`` from ``/v1/info``; U64Error when it doesn't answer."""
+        info = self.client.info()
+        self.identity = {"fw": str(info.get("firmware_version") or ""), "product": str(info.get("product") or "")}
+
+    def check(self) -> str | None:
+        """REST answers, and so does the telnet menu a cycle goes through,
+        whose service the Ultimate's Network Settings can turn off."""
+        try:
+            self._identify()
+        except U64Error as e:
+            raise PowerUnavailable(str(e)) from None
+        if not self.client.telnet_answers():
+            raise PowerUnavailable("the C64 Ultimate's telnet menu does not answer, and a power cycle goes "
+                                   "through it: turn its Telnet Service on in Network Settings")
+        return "on"
+
+    def cycle(self, off_seconds: float) -> None:
+        self.cut_at = None
+        try:
+            with self.client.menu() as menu:
+                menu.choose(POWER_CYCLE)
+                self.cut_at = menu.entered_at
+        except U64Error as e:
+            raise PowerUnavailable(f"Power Cycle not chosen: {e}") from None
+        if not self.client.wait(up=False, timeout=U64_DOWN_S):
+            raise PowerUnavailable(f"the C64 Ultimate still answered {U64_DOWN_S:g} s after its Power Cycle "
+                                   "was chosen: it never went down")
+
+    def wait_up(self, timeout: float = U64_UP_S) -> bool:
+        return self.client.wait(up=True, timeout=timeout)
+
+    def off(self) -> None:
+        raise PowerUnavailable("a C64 Ultimate has no held power off: use a power cycle, or power off --latch")
+
+    def off_latched(self) -> None:
+        """Off until a person switches it on. ``machine:poweroff`` may take
+        the machine down before it answers, so the call's own failure to
+        answer is not a failure: the Ultimate going quiet is the check."""
+        try:
+            self._identify()
+        except U64Error as e:
+            raise PowerUnavailable(f"{e}: it is off already, or off the network") from None
+        try:
+            self.client.poweroff()
+        except U64Error as e:
+            if e.answered:
+                raise PowerUnavailable(str(e)) from None
+        if not self.client.wait(up=False, timeout=U64_DOWN_S):
+            raise PowerUnavailable(f"the C64 Ultimate still answered {U64_DOWN_S:g} s after machine:poweroff")
+
+    def on(self) -> None:
+        try:
+            self._identify()
+        except U64Error as e:
+            raise PowerUnavailable(str(e) if e.answered else U64_ON_BY_HAND) from None
+
+
+def make_power(spec: PowerSpec | None, attended: bool = False, rig: Rig | None = None) -> Power:
+    """The rig's power backend; ``rig`` gives ``u64`` its Ultimate."""
     if spec is None or spec.backend == "none":
         return NullPower()
     if spec.backend == "manual":
         return ManualPower() if attended else NullPower("manual power control asks a person: run with --attended")
     if spec.backend == "serial-relay":
         return SerialRelayPower(spec)
-    if spec.backend in {"http-plug", "u64"}:
+    if spec.backend == "u64":
+        if rig is None or not rig.u64_url:
+            raise PowerUnavailable("power backend 'u64' needs the rig's u64_url")
+        return U64Power(U64(rig.u64_url, rig.u64_password))
+    if spec.backend == "http-plug":
         raise PowerUnavailable(f"power backend {spec.backend!r} is not built yet")
     raise PowerUnavailable(f"unknown power backend {spec.backend!r}")

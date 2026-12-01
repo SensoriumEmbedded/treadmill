@@ -1,5 +1,6 @@
-"""A reset the TR did not make: the keyboard board pulls the C64's /RESET,
-and a TR+ senses it, says 'Button detected', and brings the menu back. From
+"""A reset the TR did not make: the keyboard board pulls the C64's /RESET
+(a C64 Ultimate's REST reset does the same), and a TR+ senses it, says
+'Button detected', and brings the menu back. From
 the menu, and from TR BASIC, whose handler ignores every host command: the
 case the recovery ladder's ext-reset rung exists for, which before the
 keyboard board took a USB reboot."""

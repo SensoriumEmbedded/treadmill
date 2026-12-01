@@ -33,7 +33,7 @@ CAPS = frozenset({
     "tr_button",      # the keyboard board pulses the TeensyROM button
     "tr_alt",         # the keyboard board pulses the TeensyROM's second button
     "tod_select",     # the keyboard board drives the 50/60 Hz TOD line
-    "ext_reset",      # the keyboard board drives the C64's /RESET, with no help from the TR
+    "ext_reset",      # the C64 is reset with no help from the TR: the keyboard board's /RESET, or a C64U's REST
     "power",          # the rig can cut and restore the machine's mains
     "region_switch",  # the machine's video standard can be switched (a Kawari by the keyboard board, or a U64)
     "c128",           # the machine is a C128
@@ -99,6 +99,9 @@ class Rig:
     region_switch: str | None = None   # u64: the Ultimate switches its own standard (a Kawari's is the keyboard board's)
     scope: bool = False
     u64_url: str | None = None         # the Ultimate's REST base URL, when the machine is one
+    # Its Network Password, when one is set (REST's X-Password, telnet's prompt). Out of the repr, which a failing
+    # test prints into its report.
+    u64_password: str | None = field(default=None, repr=False)
     firmware_checkout: str | None = None   # the TeensyROM checkout whose tools build and flash
     mcp_checkout: str | None = None        # a checkout that has tools/mcp (test 24)
     trom_path: str | None = None           # the trom CLI, for client-path tests
@@ -207,6 +210,8 @@ def capabilities(station: Station, *, listener_on: bool = False,
         caps.add("c64u")
     if rig.u64_url:
         caps.add("u64_api")
+        if machine.is_c64u:
+            caps.add("ext_reset")       # REST's machine:reset resets the cartridge port too, and a TR+ senses it
     if rig.scope:
         caps.add("scope")
     if rig.mcp_checkout:

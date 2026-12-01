@@ -247,25 +247,52 @@ def fake_relay(station: Station, tr=None):
     return lambda: SerialRelayPower(spec, connect=relay.connect)
 
 
+def fake_ultimate(station: Station, tr=None):
+    """For the self-tests: a fake C64 Ultimate, started, for a station whose
+    rig names one (``u64_url``, wherever it points), or None. Given the fake
+    TeensyROM, its REST reset is that fake's external reset, and its Power
+    Cycle and power off take that fake off USB."""
+    if not station.rig.u64_url:
+        return None
+    from selftest.fake_u64 import FakeUltimate
+
+    return FakeUltimate(tr=tr, password=station.rig.u64_password).start()
+
+
+def fake_power(station: Station, tr=None, ultimate=None):
+    """For the self-tests: the rig's power control over a fake, the mains
+    relay or the fake Ultimate's own, or None when the rig has neither."""
+    spec = station.rig.power
+    if spec is not None and spec.backend == "u64" and ultimate is not None:
+        from treadmill.station.power import U64Power
+
+        return lambda: U64Power(ultimate.client())
+    return fake_relay(station, tr)
+
+
 def latch_power(station_id: str, off: bool, power_factory=None) -> dict:
     """``treadmill power off --latch`` and ``power on``: the station's mains
     relay channel latched off (it stays off with no host attached, until
     ``on`` or a relay reset) or switched on, with the rig held while it
-    switches and nothing held after. The TeensyROM need not be on USB.
-    ``power_factory`` replaces the relay (the self-tests)."""
+    switches and nothing held after. A C64 Ultimate's is REST's
+    ``machine:poweroff``, and ``on`` only checks that a person switched it
+    on again. The TeensyROM need not be on USB. ``power_factory`` replaces
+    the backend (the self-tests)."""
     from treadmill.errors import EXIT_USAGE, TreadmillError
-    from treadmill.station.power import SerialRelayPower
+    from treadmill.station.power import U64Power, make_power
 
     station = load_station(station_id)
     spec = station.rig.power
-    if spec is None or spec.backend != "serial-relay":
-        err = TreadmillError(f"station {station_id}: latching power off needs a serial-relay [power]; its rig has "
-                             f"{spec.backend if spec else 'none'}")
+    if spec is None or spec.backend not in ("serial-relay", "u64"):
+        err = TreadmillError(f"station {station_id}: latching power off needs a serial-relay or u64 [power]; its "
+                             f"rig has {spec.backend if spec else 'none'}")
         err.code = EXIT_USAGE
         raise err
+    ultimate = None
     if power_factory is None and fake_requested():
-        power_factory = fake_relay(station)
-    power = power_factory() if power_factory is not None else SerialRelayPower(spec)
+        ultimate = fake_ultimate(station)
+        power_factory = fake_power(station, ultimate=ultimate)
+    power = power_factory() if power_factory is not None else make_power(spec, rig=station.rig)
     lock = RigLock(station.rig.id, wait=5.0).acquire()
     try:
         if off:
@@ -275,8 +302,14 @@ def latch_power(station_id: str, off: bool, power_factory=None) -> dict:
     finally:
         power.close()
         lock.release()
-    return {"station": station_id, "channel": power.channel, "unit": power.identity.get("chip"),
-            "fw": power.identity.get("fw"), "power": "off" if off else "on", "latched": off}
+        if ultimate is not None:
+            ultimate.stop()
+    if isinstance(power, U64Power):
+        return {"station": station_id, "backend": "u64", "fw": power.identity.get("fw"),
+                "power": "off" if off else "on", "latched": off}
+    return {"station": station_id, "backend": spec.backend, "channel": power.channel,
+            "unit": power.identity.get("chip"), "fw": power.identity.get("fw"), "power": "off" if off else "on",
+            "latched": off}
 
 
 def keyboard_line(kbd: KeyboardBoard | None, problem: str | None) -> str | None:
@@ -378,9 +411,18 @@ def _open_fake(station: Station, *, attended: bool, fw_defines: tuple[str, ...],
     from treadmill.link import Link
 
     fake, stream = start_fake_board(debug_defines=set(fw_defines))
-    board = Board.open(station, attended=attended, link_factory=lambda: Link(stream),
-                       fw_defines=fw_defines, caps_mask=caps_mask, kbd_factory=fake_keyboard(station, fake),
-                       power_factory=fake_relay(station, fake), power_on_latched=power_on_latched)
+    ultimate = fake_ultimate(station, fake)
+    try:
+        board = Board.open(station, attended=attended, link_factory=lambda: Link(stream),
+                           fw_defines=fw_defines, caps_mask=caps_mask, kbd_factory=fake_keyboard(station, fake),
+                           power_factory=fake_power(station, fake, ultimate), power_on_latched=power_on_latched,
+                           u64_factory=ultimate.client if ultimate else None)
+    except BaseException:
+        if ultimate is not None:
+            ultimate.stop()
+        raise
+    if ultimate is not None:
+        board.close_hooks.append(ultimate.stop)
     board.reconnect_hook = lambda: Link(fake.host_stream)       # the fake's USB coming back
     if not video:
         board.mask({"video"})

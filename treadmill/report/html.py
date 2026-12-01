@@ -73,6 +73,8 @@ def _power(power: dict | None, check: dict | None, recoveries: list | None) -> s
     text = f"{power.get('backend')}"
     if power.get("backend") == "serial-relay":
         text += f" unit {power.get('unit') or '?'}, channel {power.get('channel')}"
+    elif power.get("backend") == "u64":
+        text += f" (the C64 Ultimate's Power Cycle, fw {power.get('fw') or '?'})"
     if not power.get("on"):
         text += f": off ({power.get('problem') or 'no power control'})"
     if check:

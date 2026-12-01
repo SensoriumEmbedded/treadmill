@@ -1,0 +1,386 @@
+"""A C64 Ultimate (or Ultimate 64) over the network: its REST API and its telnet menu.
+
+The rig's ``u64_url`` is the Ultimate's REST base (``http://<address>``),
+and ``u64_password`` its Network Password, sent as ``X-Password``, when one
+is set. Only the calls treadmill uses are here.
+
+The telnet menu (port 23) is the Ultimate's own menu drawn as a VT100
+screen: the only way to its "Power Cycle", which on an Elite II board (a C64
+Ultimate) has the ESP32 that owns the power rail switch the machine off and
+on again. REST has no such call, and its ``machine:poweroff`` has no
+counterpart that switches the machine back on. The menu is driven by
+reading the highlight after every key and refusing, with the screen it saw,
+as soon as the menu is not what the path names: Commodore's C64U firmware
+1.1.0 opens the tasks menu with F1 where other builds use F5, and a build
+without Power Cycle must not get an Enter on whatever sits in its place.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import socket
+import time
+import urllib.error
+import urllib.request
+from typing import Callable
+from urllib.parse import urlencode, urlsplit
+
+from treadmill.errors import EXIT_NO_STATION, TreadmillError
+
+REST_S = 3.0                # a call's own timeout; the Ultimate answers in about 10 ms on a LAN
+TELNET_PORT = 23
+QUIET_S = 0.4               # the menu draws a key's reply in one burst; this long without a byte ends it
+KEY_S = 5.0                 # the longest a key's reply may take
+MAX_ITEMS = 40              # more Downs than any menu has items: the walk has gone round
+POWER_CYCLE = ("Power & Reset", "Power Cycle")
+
+KEYS = {"F1": b"\x1b[11~", "UP": b"\x1b[A", "DOWN": b"\x1b[B", "RIGHT": b"\x1b[C", "LEFT": b"\x1b[D",
+        "ENTER": b"\r"}
+
+
+class U64Error(TreadmillError):
+    """The Ultimate refused a call, or doesn't answer. ``answered`` tells the
+    two apart: a call the Ultimate never answered may still have acted."""
+
+    code = EXIT_NO_STATION
+
+    def __init__(self, message: str, answered: bool = False):
+        super().__init__(message)
+        self.answered = answered
+
+
+class MenuError(U64Error):
+    """The telnet menu was not what the path expected; nothing was selected."""
+
+
+def _errors(body: bytes) -> str:
+    try:
+        errors = json.loads(body).get("errors") or []
+    except (ValueError, AttributeError):
+        return ""
+    return "; ".join(str(e) for e in errors if e)
+
+
+class U64:
+    """The Ultimate's REST API at ``url``. ``telnet_port`` and ``telnet_quiet`` are for a fake."""
+
+    def __init__(self, url: str, password: str | None = None, *, timeout: float = REST_S,
+                 telnet_port: int = TELNET_PORT, telnet_quiet: float = QUIET_S):
+        self.url = url.rstrip("/")
+        self.password = password
+        self.timeout = timeout
+        self.telnet_port = telnet_port
+        self.telnet_quiet = telnet_quiet
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self.url).hostname or ""
+
+    def _request(self, method: str, path: str, params: dict | None = None,
+                 timeout: float | None = None) -> bytes:
+        query = f"?{urlencode(params)}" if params else ""
+        req = urllib.request.Request(self.url + path + query, method=method,
+                                     data=b"" if method in ("PUT", "POST") else None)
+        if self.password:
+            req.add_header("X-Password", self.password)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            why = _errors(e.read()) or e.reason
+            raise U64Error(f"the C64 Ultimate refused {method} {path}: HTTP {e.code} {why}", answered=True) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            why = getattr(e, "reason", None) or e
+            raise U64Error(f"the C64 Ultimate does not answer {method} {path} ({why})") from None
+
+    def info(self) -> dict:
+        """``/v1/info``: product, firmware_version, fpga_version, core_version, hostname."""
+        body = self._request("GET", "/v1/info")
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise U64Error(f"the C64 Ultimate's /v1/info is not JSON: {body[:80]!r}", answered=True) from None
+
+    def answers(self, timeout: float = 0.5) -> bool:
+        try:
+            self._request("GET", "/v1/version", timeout=timeout)
+            return True
+        except U64Error as e:
+            return e.answered
+
+    def wait(self, up: bool, timeout: float, poll: float = 0.25) -> bool:
+        """Until the Ultimate answers (``up``) or stops answering; False when
+        ``timeout`` ran out first."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.answers() == up:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll)
+
+    def reset(self) -> None:
+        """``machine:reset``: the C64's reset, on the cartridge port too, so
+        a TR+ senses it (seen on a C64 Ultimate, firmware 1.1.0)."""
+        self._request("PUT", "/v1/machine:reset")
+
+    def poweroff(self) -> None:
+        self._request("PUT", "/v1/machine:poweroff")
+
+    def telnet_answers(self, timeout: float = 2.0) -> bool:
+        """The telnet menu takes a connection; it is closed at once, before
+        any key."""
+        try:
+            socket.create_connection((self.host, self.telnet_port), timeout=timeout).close()
+            return True
+        except OSError:
+            return False
+
+    def menu(self) -> "TelnetMenu":
+        return TelnetMenu.connect(self.host, self.telnet_port, password=self.password, quiet=self.telnet_quiet)
+
+
+# -- the telnet menu ------------------------------------------------------------------------
+
+_ESC = re.compile(rb"\x1b(\[[0-9;]*[A-Za-z~]|[c78]|[()][0-9AB])")
+
+
+class VtScreen:
+    """The Ultimate's telnet screen, as far as its own VT100 writer
+    (``Screen_VT100``) draws it: ``ESC c``, cursor moves, SGR colors, the
+    line-drawing set, CR and LF; telnet's IAC commands are skipped. Colors
+    accumulate as a terminal's do: the menu selects an item with bold white
+    and then ``ESC[27m``, which turns reverse off and leaves the white.
+    ``selection`` is the last bold-white text of two or more characters
+    drawn: each box's corner is also drawn bold white, one character. A run
+    of text ends at an escape sequence or a line end, never at the end of
+    what one read brought, since the network can split an item's text
+    across two reads."""
+
+    def __init__(self, rows: int = 25, cols: int = 80):
+        self.rows, self.cols = rows, cols
+        self._fg, self._bold, self._dim, self._rev = 37, False, False, False
+        self._pending = b""
+        self._run: list[str] = []
+        self._run_bold = False
+        self._last: str | None = None       # the last bold-white run that has ended
+        self.clear()
+
+    @property
+    def selection(self) -> str | None:
+        text = "".join(self._run).strip()
+        if self._run_bold and len(text) >= 2:
+            return text
+        return self._last
+
+    def clear(self) -> None:
+        self.text = [[" "] * self.cols for _ in range(self.rows)]
+        self.y = self.x = 0
+
+    @property
+    def _selected(self) -> bool:
+        return self._fg == 37 and self._bold and not self._dim and not self._rev
+
+    def _sgr(self, params: str) -> None:
+        for p in params.split(";") if params else ["0"]:
+            n = int(p) if p.isdigit() else 0
+            if n == 0:
+                self._fg, self._bold, self._dim, self._rev = 37, False, False, False
+            elif n == 1:
+                self._bold = True
+            elif n == 2:
+                self._dim = True
+            elif n == 7:
+                self._rev = True
+            elif n == 27:
+                self._rev = False
+            elif 30 <= n <= 37:
+                self._fg = n
+
+    def _end_run(self) -> None:
+        self._last = self.selection
+        self._run = []
+
+    def feed(self, data: bytes) -> None:
+        data, self._pending = self._pending + data, b""
+        i = 0
+        while i < len(data):
+            b = data[i]
+            if b == 0xFF:                               # telnet IAC: the command and its option
+                if i + 2 >= len(data):
+                    self._pending = data[i:]
+                    break
+                i += 3
+                continue
+            if b == 0x1B:
+                m = _ESC.match(data, i)
+                if m is None:
+                    if len(data) - i < 16:              # cut off mid-sequence: the rest comes next
+                        self._pending = data[i:]
+                        break
+                    i += 1
+                    continue
+                self._end_run()
+                seq = m.group(1)
+                if seq == b"c":
+                    self.clear()
+                elif seq.startswith(b"[") and seq.endswith(b"H"):
+                    row, _, col = seq[1:-1].partition(b";")
+                    self.y = min(self.rows - 1, max(0, int(row or 1) - 1))
+                    self.x = max(0, int(col or 1) - 1)
+                elif seq.startswith(b"[") and seq.endswith(b"m"):
+                    self._sgr(seq[1:-1].decode("ascii"))
+                i = m.end()
+                continue
+            if b == 0x0D:
+                self._end_run()
+                self.x = 0
+            elif b == 0x0A:
+                self._end_run()
+                self.y = min(self.rows - 1, self.y + 1)
+            elif b >= 0x20:
+                if self._run and self._run_bold != self._selected:
+                    self._end_run()
+                self._run_bold = self._selected
+                self._run.append(chr(b))
+                if self.x < self.cols:
+                    self.text[self.y][self.x] = chr(b)
+                self.x += 1
+            i += 1
+
+    def lines(self) -> list[str]:
+        return ["".join(row).rstrip() for row in self.text]
+
+    def dump(self) -> str:
+        """The screen's text rows, trimmed, for an error message."""
+        rows = self.lines()
+        while rows and not rows[-1]:
+            rows.pop()
+        return "\n".join(f"|{r}" for r in rows)
+
+
+class TelnetMenu:
+    """One telnet session on the Ultimate's menu. The session has its own
+    menu; the C64 keeps running under it."""
+
+    def __init__(self, sock: socket.socket, password: str | None = None, quiet: float = QUIET_S):
+        self.sock = sock
+        self.quiet = quiet
+        self.screen = VtScreen()
+        self.depth = 0                  # menus this session has opened over the root list
+        self.entered_at: float | None = None    # time.monotonic() when choose() sent its Enter
+        self.sent: list[str] = []       # the keys, by name
+        self._read(quiet=quiet * 2.5)   # the first screen comes in pieces
+        if "Password:" in "\n".join(self.screen.lines()):
+            if not password:
+                self.close()
+                raise MenuError("the C64 Ultimate's telnet menu asks for a password: set u64_password in the "
+                                "rig file", answered=True)
+            self.sock.sendall(password.encode("latin-1") + b"\n")
+            self._read()
+
+    @classmethod
+    def connect(cls, host: str, port: int = TELNET_PORT, *, password: str | None = None, quiet: float = QUIET_S,
+                timeout: float = KEY_S, opener: Callable[..., socket.socket] = socket.create_connection
+                ) -> "TelnetMenu":
+        try:
+            sock = opener((host, port), timeout=timeout)
+        except OSError as e:
+            raise U64Error(f"the C64 Ultimate's telnet menu does not answer ({e})") from None
+        return cls(sock, password, quiet)
+
+    def _read(self, quiet: float | None = None, limit: float = KEY_S) -> None:
+        quiet = self.quiet if quiet is None else quiet
+        self.sock.settimeout(min(0.05, quiet / 2))
+        end = time.monotonic() + limit
+        last = time.monotonic()
+        while time.monotonic() < end and time.monotonic() - last < quiet:
+            try:
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError as e:
+                raise U64Error(f"the C64 Ultimate's telnet menu dropped the session ({e})") from None
+            if not chunk:
+                raise U64Error("the C64 Ultimate closed the telnet session")
+            self.screen.feed(chunk)
+            last = time.monotonic()
+
+    def press(self, key: str) -> str | None:
+        """Send ``key`` (a name in KEYS) and read the redraw; the selection after it."""
+        self.sent.append(key)
+        try:
+            self.sock.sendall(KEYS[key])
+        except OSError as e:
+            raise U64Error(f"the C64 Ultimate's telnet menu dropped the session ({e})") from None
+        self._read()
+        return self.screen.selection
+
+    def _refuse(self, why: str) -> None:
+        screen = self.screen.dump()
+        self.back_out()
+        raise MenuError(f"{why}. The telnet menu showed:\n{screen}", answered=True)
+
+    def _walk_to(self, item: str) -> None:
+        seen: list[str | None] = []
+        sel = self.screen.selection
+        while sel != item:
+            if sel in seen or len(seen) >= MAX_ITEMS:
+                self._refuse(f"the menu has no {item!r}: Down went through {', '.join(map(repr, seen))}")
+            seen.append(sel)
+            sel = self.press("DOWN")
+
+    def select(self, path: tuple[str, ...] | list[str]) -> None:
+        """Open the tasks menu and walk to ``path``'s last item, highlighted,
+        without choosing it."""
+        root = self.screen.selection
+        if self.press("F1") == root:
+            self._refuse("F1 opened no menu")
+        self.depth = 1
+        for i, item in enumerate(path):
+            self._walk_to(item)
+            if i < len(path) - 1:
+                if self.press("RIGHT") == item:
+                    self._refuse(f"Right opened no menu under {item!r}")
+                self.depth += 1
+
+    def choose(self, path: tuple[str, ...] | list[str]) -> None:
+        """Walk to ``path`` and press Enter on it. What comes back is read
+        and dropped, never checked: an action like Power Cycle takes the
+        session down with the machine. Closing with that reply unread would
+        reset the connection, and a reset can lose the Enter itself."""
+        self.select(path)
+        self.sent.append("ENTER")
+        try:
+            self.sock.sendall(KEYS["ENTER"])
+            self.entered_at = time.monotonic()
+        except OSError as e:
+            raise U64Error(f"the C64 Ultimate's telnet menu dropped the session before Enter ({e})") from None
+        self.depth = 0
+        try:
+            self._read()
+        except U64Error:
+            pass
+
+    def back_out(self) -> None:
+        """Close the menus this session opened."""
+        try:
+            while self.depth > 0:
+                self.press("LEFT")
+                self.depth -= 1
+        except U64Error:
+            pass
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def __enter__(self) -> "TelnetMenu":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()

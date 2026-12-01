@@ -67,6 +67,7 @@ own USB cable:
 | C64-USBKeyboard board | [C64-USBKeyboard](https://github.com/SensoriumEmbedded/C64-USBKeyboard#external-connections), which draws its wiring | Presses keys and RESTORE, resets the machine without the TR, switches a Kawari between PAL and NTSC, sets the TOD rate ("The keyboard board" below) |
 | Kawari | [VIC-II Kawari](https://github.com/randyrossi/vicii-kawari) | Runs a C64 in PAL or NTSC, as the keyboard board switches it |
 | Mains relay | [mains-relay](https://github.com/SensoriumEmbedded/mains-relay) | Cuts and restores the machine's mains ("Power control" below) |
+| C64 Ultimate | [1541ultimate](https://github.com/GideonZ/1541ultimate), the firmware family it runs | Resets and power-cycles the machine over the network ("A C64 Ultimate" below) |
 | Capture dongle | | Reads the screen by video and records the machine's audio |
 
 To add one:
@@ -126,7 +127,7 @@ reply:
 | `tod` is fitted | `tod_select` |
 | `menu` is fitted | `tr_button` |
 | `alt` is fitted | `tr_alt` |
-| `reset` is fitted | `ext_reset` |
+| `reset` is fitted | `ext_reset` (a C64 Ultimate has it from its REST) |
 | `kawari` and `reset` are fitted, on a machine with a Kawari, with `kawari_open` set | `region_switch` |
 
 It takes its power from the C64, so it is on USB only while the machine is
@@ -223,6 +224,44 @@ the bootloader.
 
 `manual` asks whoever is at the bench, and only in an attended run
 (`--attended`); elsewhere the station has no `power`.
+
+### A C64 Ultimate
+
+A C64 Ultimate (or an Ultimate 64) is controlled over the network. The rig
+names it:
+
+- `u64_url`: its REST API, `http://<address>`. Nothing finds it by name,
+  so give it a fixed address (a DHCP reservation).
+- `u64_password`: its Network Password, when one is set.
+
+A station on such a rig opens with the Ultimate's REST checked
+(`/v1/info`; run.json's `station.u64` has its firmware), which gives it
+`u64_api`. When the station's machine is a `C64U` or a `U64`, it also gets
+`ext_reset`: REST's `machine:reset` resets the cartridge port too, and a
+TR+ senses it, so the recovery ladder's external reset and the
+external-reset tests use it as they use the keyboard board's. An Ultimate
+that doesn't answer takes both away, and the reason shows where the
+keyboard board's would.
+
+`[power] backend = "u64"` is the Ultimate's own power control:
+
+- A power cycle is the Power Cycle in the Ultimate's own menu, chosen
+  through its telnet menu (port 23). On a C64 Ultimate it has the ESP32
+  that owns the power rail switch the machine off and on again; REST has
+  no such call. The driver reads the highlighted item after every key and
+  refuses, with the screen it saw, rather than press Enter on anything
+  else. It knows the menu of Commodore's C64U firmware 1.1.0, whose tasks
+  menu opens with F1. The Ultimate times its own off period, so
+  `off_seconds` doesn't apply. On a C64 Ultimate with 1.1.0 the TR+ left
+  USB 1.1 s after Power Cycle was chosen and was back on USB at 4.5 s and
+  at its menu by 14 s; the Ultimate's REST was back at 11 s. A station
+  opens with the telnet port checked as well as REST, so an Ultimate whose
+  Telnet Service is off leaves the station without `power`, saying why.
+- `power off --latch` is REST's `machine:poweroff`. A C64 Ultimate doesn't
+  power up when its supply comes on, so only its power button switches it
+  on again: `power on` checks that a person did, and a run on a station
+  that is off fails at open, saying so.
+- There is no plain `off`.
 
 ## The hardware tests
 

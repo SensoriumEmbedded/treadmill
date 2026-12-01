@@ -127,7 +127,19 @@ def describe_station(board: "Board | LinklessSession") -> dict[str, Any]:
             "region": st.machine.region, "standard": st.standard, "caps": sorted(st.caps), "tr_uid": st.tr.uid,
             "tr_kind": st.tr.kind, "port_setup": st.port_setup, "warm_up": warmup.current(),
             "keyboard": describe_keyboard(board),
-            "power": describe_power(board)}
+            "power": describe_power(board),
+            "u64": describe_u64(board)}
+
+
+def describe_u64(board: "Board | LinklessSession") -> dict[str, Any] | None:
+    """The C64 Ultimate the rig names, as its ``/v1/info`` answered at open,
+    else why it isn't open. Never its address."""
+    if not board.station.rig.u64_url:
+        return None
+    info = getattr(board, "u64_info", None) or {}
+    return {"open": getattr(board, "u64", None) is not None, "product": info.get("product"),
+            "fw": info.get("firmware_version"), "fpga": info.get("fpga_version"), "core": info.get("core_version"),
+            "problem": getattr(board, "u64_problem", None)}
 
 
 def describe_power(board: "Board | LinklessSession") -> dict[str, Any] | None:
@@ -136,6 +148,11 @@ def describe_power(board: "Board | LinklessSession") -> dict[str, Any] | None:
     spec = board.station.rig.power
     if spec is None:
         return None
+    if spec.backend == "u64":           # no unit, channel or off time: the Ultimate times its own cycle
+        ident = getattr(getattr(board, "power", None), "identity", None) or {}
+        return {"backend": spec.backend, "on": board.station.has("power"),
+                "state": getattr(board, "power_state", None), "problem": getattr(board, "power_problem", None),
+                "fw": ident.get("fw"), "product": ident.get("product")}
     out: dict[str, Any] = {"backend": spec.backend, "unit": spec.unit, "channel": spec.channel,
                            "off_seconds": spec.off_seconds, "on": board.station.has("power"),
                            "state": getattr(board, "power_state", None),

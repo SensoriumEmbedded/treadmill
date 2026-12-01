@@ -109,13 +109,18 @@ def load_rig(rig_id: str, base: Path | None = None) -> Rig:
     if t.get("id", rig_id) != rig_id:
         raise ConfigError(f"{path}: id {t.get('id')!r} does not match the file name")
     _keys_table(t, path)
+    power = _power(t, path)
+    if power is not None and power.backend == "u64" and not t.get("u64_url"):
+        raise ConfigError(f"{path} [power]: backend \"u64\" is the Ultimate's own power control: give the rig its "
+                          "u64_url")
     return Rig(
         id=rig_id,
         capture=_build(CaptureSpec, t["capture"], f"{path} [capture]") if "capture" in t else None,
-        power=_power(t, path),
+        power=power,
         region_switch=_region_switch(t, path),
         scope=bool(t.get("scope", False)),
         u64_url=t.get("u64_url"),
+        u64_password=t.get("u64_password") or None,
         firmware_checkout=t.get("firmware_checkout"),
         mcp_checkout=t.get("mcp_checkout"),
         trom_path=t.get("trom_path"),

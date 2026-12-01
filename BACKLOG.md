@@ -245,6 +245,16 @@ cost or a wart with a known, small fix.
    dead ("semaphore timeout"), every cycle failed without switching anything.
    A recovery that fails ends the run with the mains latched off, instead of
    letting every later step fail in turn.
+71. **low** The power rung's stayed-on check passes by itself when the board
+   left USB before the rung. `_rung_power()` (`treadmill/board.py`) fails
+   the cycle when `link.stream` has not ended afterwards, but a board that
+   dropped off USB on its own reaches the rung with its stream already
+   ended, so a cut that never reached the machine (a relay channel on
+   another supply, a C64 Ultimate that ignored its Power Cycle while its
+   REST blinked) still passes, and the rung goes on to a reconnect that may
+   find the board or not. Fix: note whether the stream had ended before the
+   cycle, and when it had, take the board's return to USB after the cycle
+   as the proof instead.
 
 ## Video
 

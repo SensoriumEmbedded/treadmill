@@ -8,7 +8,11 @@ menu. Special IO is a saved setting: it applies from the next launch and
 survives a power cycle, so a test that changes it restores it in a finally
 (``special_io``). The Kernal Replace file is chosen on the main menu, with
 ``K`` on a file of the SD card or the USB drive, and the TeensyROM page
-shows it on the row after its label (``kernal_file``). Keys are typed through whatever the station has: the
+shows it on the row after its label (``kernal_file``). ``0`` opens the
+Installed Extension page, whose row 5 from column 3 names the extension host
+in the slot and whose rows 12-20 list the packages in the SD card's /VMS
+(``Pg_InstalledExt.asm``, the firmware's ``VMPackageList.h``; its ``u``
+uninstalls, so it is never typed here). Keys are typed through whatever the station has: the
 KERNAL key buffer by DMA on a TR+, else the keyboard board; the page is
 read by DMA where the board has it, the names being exact text.
 """
@@ -18,6 +22,7 @@ from __future__ import annotations
 import re
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Iterator
 
 from treadmill.c64.keys import F8, SPACE, Keys
@@ -32,6 +37,25 @@ KERNAL_FILE_SET = "KERNAL Binary selection updated"
 CUT_PATH = "<.>"                  # MakeFilenameStr: a path too long for the row is its drive, this, and its tail
 DRIVE_PREFIXES = {"SD:": "sd", "USB:": "usb"}
 TR_PAGE = b"2"
+INSTALLED_EXT_PAGE = b"0"
+INSTALLED_EXT_TITLE = "Installed Extension"
+HOST_ROW, HOST_COL = 5, 3          # MakeExtHostStr's line, printed there once the firmware answers
+PACKAGE_ROWS = range(12, 21)       # VMPackageList.h's rows: the packages, then notes, then the last launch
+# The page is drawn when its key loop shows the clock (DisplayTime, row 1 from column 29) over the
+# "Waiting:" the host line's request left there. Should that not show, rows that hold still this long do.
+CLOCK_COL = 29
+CLOCK = re.compile(r"\d?\d:\d\d:\d\d")
+PAGE_STILL_S = 3.0
+
+
+@dataclass(frozen=True)
+class ExtensionPage:
+    host: str                     # the host line: "MHS MPE  ABI 2  services $0020", "None installed."
+    rows: tuple[str, ...]         # the whole page as read once it was drawn
+
+    @property
+    def packages(self) -> tuple[str, ...]:
+        return tuple(self.rows[r] for r in PACKAGE_ROWS)
 NEXT_IO = 0x41                    # PETSCII 'a' (unshifted): Special IO increment
 # The manually selectable IO handlers in enumIOHandlers order (Menu_Regs.h) on a TR+ build, as
 # the page names them: 'a' steps through these and wraps.
@@ -82,6 +106,44 @@ class Settings:
     def close(self) -> None:
         self._press(bytes([SPACE]))
         self.screen.wait_text(LEGEND_ROW1.strip(), timeout=self.timeout, exact=True)
+
+    def installed_extension(self) -> ExtensionPage:
+        """The Installed Extension page once it is drawn, the menu left as it
+        was. The firmware sends the host line, then the package rows one
+        message at a time, so the page is taken once its key loop shows the
+        clock (or rows 2-24 hold still ``PAGE_STILL_S``) and two reads in a
+        row agree."""
+        self._press(bytes([F8]))
+        time.sleep(0.5)
+        try:
+            self._press(INSTALLED_EXT_PAGE)
+
+            def host(rows: list[str]) -> str:
+                on_page = any(INSTALLED_EXT_TITLE in r for r in rows[:HOST_ROW])
+                return rows[HOST_ROW][HOST_COL:].strip() if on_page else ""
+
+            def drawn(rows: list[str]) -> bool:
+                clock = rows[1][CLOCK_COL:]
+                return bool(host(rows)) and "Waiting" not in clock and bool(CLOCK.search(clock))
+
+            deadline = time.monotonic() + self.timeout
+            last: list[str] | None = None
+            still_since = time.monotonic()
+            while True:
+                rows = self.screen.read(exact=True).rows()
+                now = time.monotonic()
+                if last is not None and rows[2:] == last[2:] and host(rows):
+                    if drawn(rows) and drawn(last) or now - still_since >= PAGE_STILL_S:
+                        return ExtensionPage(host(rows), tuple(rows))
+                else:
+                    still_since = now
+                if now >= deadline:
+                    raise SettingsError("the Installed Extension page was not drawn within "
+                                        f"{self.timeout:g} s; its host line read {host(rows)!r}")
+                last = rows
+                time.sleep(0.1)
+        finally:
+            self.close()
 
     def special_io_now(self) -> str:
         """Special IO as the TeensyROM page shows it, the menu left as it was."""

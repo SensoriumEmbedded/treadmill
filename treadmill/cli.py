@@ -490,9 +490,11 @@ def cmd_margins(args: argparse.Namespace) -> int:
 
 def cmd_mfg(args: argparse.Namespace) -> int:
     """New TR+ boards one after another: wait for one on USB, test it, log it,
-    wait for it to leave, repeat. ``--snapshot-sd`` writes the SD golden instead."""
+    wait for it to leave, repeat. ``--snapshot-sd`` writes the SD golden
+    instead, and ``--snapshot-vms`` the /VMS package golden from one board."""
     from treadmill.mfg import (
         FAIL, Console, MfgProfile, RealBench, default_profile_path, open_video_kit, run_session, sd_snapshot,
+        snapshot_vms,
     )
     from treadmill.report.artifacts import RunDir
     from treadmill.session import fake_requested
@@ -517,6 +519,15 @@ def cmd_mfg(args: argparse.Namespace) -> int:
     template = load_station(args.station)
     console = Console()
     log = _log_for(args)
+    if args.snapshot_vms:
+        with RigLock(template.rig.id, wait=5.0):
+            if fake_requested():
+                from selftest.fake_bench import FakeBench
+                bench = FakeBench(console)
+            else:
+                bench = RealBench(console, template.keyboard.chip if template.keyboard else None)
+            snapshot_vms(template, profile, bench, console, log=log)
+        return EXIT_OK
     with RigLock(template.rig.id, wait=5.0):
         if fake_requested():
             from selftest.fake_bench import FakeBench
@@ -713,7 +724,10 @@ def cmd_power(args: argparse.Namespace) -> int:
         if args.action == "on" and args.latch:
             raise CommandError("--latch goes with off", EXIT_USAGE)
         done = latch_power(args.station, off=args.action == "off")
-        if done["latched"]:
+        if done["backend"] == "u64":
+            text = (f"{args.station}: the C64 Ultimate is powered off. Nothing here can switch it on: a person "
+                    "presses its power button" if done["latched"] else f"{args.station}: the C64 Ultimate is on")
+        elif done["latched"]:
             text = (f"{args.station}: channel {done['channel']} latched off. It stays off with no host attached, "
                     f"until: treadmill power --station {args.station} on")
         else:
@@ -729,17 +743,28 @@ def cmd_power(args: argparse.Namespace) -> int:
         power = describe_power(b)
         if power is None:
             raise CommandError(f"station {args.station}: its rig has no [power]", EXIT_USAGE)
+        u64 = power["backend"] == "u64"
         if args.action == "status":
             ok = b.station.has("power")
-            state = f"channel {power['channel']} {power.get('state') or '?'}" if ok else f"off: {power['problem']}"
-            text = (f"{args.station}: {power['backend']} unit {power.get('unit') or '?'}, {state}; "
-                    f"the TeensyROM is on USB")
+            if u64:
+                state = f"on, fw {power.get('fw') or '?'}" if ok else f"off: {power['problem']}"
+                text = f"{args.station}: the C64 Ultimate's own power control, {state}; the TeensyROM is on USB"
+            else:
+                state = f"channel {power['channel']} {power.get('state') or '?'}" if ok else f"off: {power['problem']}"
+                text = (f"{args.station}: {power['backend']} unit {power.get('unit') or '?'}, {state}; "
+                        f"the TeensyROM is on USB")
             _emit({"power": power, "ok": ok}, args.json, text)
             return EXIT_OK if ok else EXIT_NO_STATION
         b.ensure_menu()
         timings = b.power_cycle(args.off)
-    text = (f"{args.station}: power cycled. The board left USB {timings['left_usb_s']} s after the cut, was back "
-            f"on USB {timings['usb_back_s']} s and at the menu {timings['menu_s']} s after power came back")
+    if u64:
+        text = (f"{args.station}: power cycled through the C64 Ultimate's menu. The board left USB "
+                f"{timings['left_usb_s']} s after Power Cycle was chosen and the Ultimate went quiet at "
+                f"{timings['off_s']} s; from then, the board was back on USB at {timings['usb_back_s']} s and at the "
+                f"menu at {timings['menu_s']} s")
+    else:
+        text = (f"{args.station}: power cycled. The board left USB {timings['left_usb_s']} s after the cut, was "
+                f"back on USB {timings['usb_back_s']} s and at the menu {timings['menu_s']} s after power came back")
     _emit({"power": power, "timings": timings}, args.json, text)
     return EXIT_OK
 
@@ -1204,6 +1229,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--snapshot-sd", metavar="FOLDER",
                    help="write the SD golden from the master card image's folder, then exit")
     s.add_argument("--out", help="with --snapshot-sd: where to write it (default: the profile's sd_golden)")
+    s.add_argument("--snapshot-vms", action="store_true",
+                   help="with --station: write the /VMS package golden from the Installed Extension page of the "
+                        "next board on USB (one with a card of the new image), keeping the old one as .bak, "
+                        "then exit")
     s.set_defaults(func=cmd_mfg, json=False)
 
     s = sub.add_parser("power", help="the station's power control: check it, or run one timed power cycle",

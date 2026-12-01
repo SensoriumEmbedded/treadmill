@@ -2,8 +2,11 @@
 new fake TR+ with its own chip id, the operator's hands act on it, and the
 capture shows whichever board is on. ``boards`` lists each board's faults
 (``fake_programs.py``) in the order they are plugged in; a board past the end
-of the list has none. The C64 has a fake keyboard board, powered with it
-like the real one: its resets are external resets of the TR+, and its ``V``
+of the list has none; ``extension_host`` and ``extension_packages`` set
+what its Installed Extension page shows (no host and ``FAKE_PACKAGES`` by
+default). The C64 has a fake
+keyboard board, powered with it like the real one: its resets are external
+resets of the TR+, and its ``V``
 switches the Kawari, whose J1 open gives the standard the board powered on
 in. A station that names no keyboard board never opens it."""
 
@@ -19,7 +22,8 @@ from treadmill.link import Link
 from treadmill.link.banner import parse_banner
 from treadmill.link.transport import open_pipe
 from treadmill.mfg import (
-    BUTTONS, CONNECT, INSTRUCTIONS, LEDS, POWER_OFF, RESET_BUTTON, SET_STANDARD, Console, VideoKit,
+    BUTTONS, CONNECT, INSTRUCTIONS, LEDS, POWER_OFF, RESET_BUTTON, SET_STANDARD, SNAPSHOT_BOARD, Console,
+    VideoKit,
 )
 from treadmill.station.kawari import OTHER
 from treadmill.station.kbd import KeyboardBoard
@@ -65,7 +69,7 @@ class FakeBench:
 
     def do(self, action: str) -> None:
         self.console.instruct(INSTRUCTIONS[action])
-        if action == CONNECT:
+        if action in (CONNECT, SNAPSHOT_BOARD):
             self._power_on()
         elif action == BUTTONS:
             self.fake.press_buttons()
@@ -87,8 +91,9 @@ class FakeBench:
         banner = faults.pop("banner", BANNER).replace("19277260", self.uid)
         listing = faults.pop("sd_root", SD_ROOT)
         by_item = faults.pop("menu_draws_by_item", False)
+        page = {k: faults.pop(k) for k in ("extension_host", "extension_packages") if k in faults}
         self.fake, self.stream = start_fake_board(banner=banner, faults=faults, listing=list(listing),
-                                                  menu_draws_by_item=by_item)
+                                                  menu_draws_by_item=by_item, **page)
         self.port = f"FAKE{self.count}"
         self.saved = parse_banner(banner).video or "NTSC"
         self.kbd = FakeKeyboard(fitted=set(self.kbd_fitted), on_reset=self.fake.external_reset,

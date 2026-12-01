@@ -1,13 +1,17 @@
 """Firmware specs, tags, hex inspection and the checkout record, without
 building anything."""
 
+import struct
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from treadmill.firmware.checkout import CheckoutError, describe, worktree_for
-from treadmill.firmware.hexinfo import MAIN_BASE, HexError, encode_hex, inspect_hex
+from treadmill.firmware.hexinfo import (
+    HOST_FLASH_MAGIC, HOST_ID_MAGIC, HOST_ID_OFFSET, HOST_SLOT_BASE, HOST_VECTOR_MAGIC, MAIN_BASE, HexError,
+    encode_hex, host_line, inspect_hex,
+)
 from treadmill.firmware.spec import SpecError, cache_key, parse_spec
 from treadmill.link.banner import parse_banner
 from treadmill.firmware.flash import board_runs
@@ -62,6 +66,46 @@ def test_inspect_hex_reads_version_and_stamp(tmp_path: Path):
     assert p.kind == "tr" and p.tag is None and not p.dirty
     with pytest.raises(HexError):
         inspect_hex(tmp_path / "bad.hex") if (tmp_path / "bad.hex").write_text("nope") else None
+
+
+def host_slot(name: bytes = b"MHS MPE", abi: int = 2, services: int = 0x20, descriptor: bool = True) -> bytes:
+    """The start of an extension host slot as an install leaves it: the
+    boot words vm_host_slot_valid checks and, unless left out, the VmHostId
+    descriptor (VMHostABI.h)."""
+    slot = bytearray(b"\xff" * 0x1100)
+    struct.pack_into("<I", slot, 0, HOST_FLASH_MAGIC)
+    struct.pack_into("<2I", slot, 0x1000, HOST_VECTOR_MAGIC, HOST_SLOT_BASE + 0x1001)
+    struct.pack_into("<2I", slot, 0x1020, HOST_SLOT_BASE, 0x2000)
+    if descriptor:
+        struct.pack_into("<4I12sI", slot, HOST_ID_OFFSET, HOST_ID_MAGIC, abi, services, 0x2000, name, 0)
+    return bytes(slot)
+
+
+def with_host(main_hex: str, slot: bytes) -> str:
+    """A firmware hex with ``slot`` written to the extension host's slot, as
+    the manufacturing hex is."""
+    return main_hex.replace(":00000001FF\n", "") + encode_hex(HOST_SLOT_BASE, slot)
+
+
+def test_the_host_slot_named_as_the_installed_extension_page_names_it(tmp_path: Path):
+    assert host_line(b"") == "None installed."
+    assert host_line(b"\x00" * 16) == "None installed; slot not blank."     # an install that failed part way
+    assert host_line(host_slot()) == "MHS MPE  ABI 2  services $0020"
+    assert host_line(host_slot(descriptor=False)) == "Installed, no descriptor."
+    assert host_line(host_slot(name=b"A\x93B\x22C\xa0D", services=0x12345)) == "A?B?C\xa0D  ABI 2  services $12345"
+    assert host_line(host_slot(name=b"  \xa0")) == "(unnamed)  ABI 2  services $0020"
+    assert host_line(host_slot(name=b"TWELVE_BYTES")).startswith("TWELVE_BYTES  ABI")      # no NUL in the field
+    bad = bytearray(host_slot())
+    struct.pack_into("<I", bad, 0x1004, HOST_SLOT_BASE + 0x1000)              # an even entry: not a Thumb address
+    assert host_line(bytes(bad)) == "None installed; slot not blank."
+    factory = tmp_path / "factory.hex"
+    factory.write_text(with_host(encode_hex(MAIN_BASE, _main_image("TeensyROM+ v0.9")), host_slot()))
+    info = inspect_hex(factory)
+    assert info.host == "MHS MPE  ABI 2  services $0020" and info.version == "TeensyROM+ v0.9"
+    assert info.stamp == "Oct 30 2026, 10:00:00"
+    release = tmp_path / "release.hex"
+    release.write_text(encode_hex(MAIN_BASE, _main_image("TeensyROM+ v0.9")))
+    assert inspect_hex(release).host == "None installed."
 
 
 def test_board_runs_compares_version_and_stamp(tmp_path: Path):

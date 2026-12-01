@@ -35,8 +35,8 @@ from treadmill.report import (
     RunDir, describe_board, describe_station, host_record, render_report, write_board_artifacts,
 )
 from treadmill.session import (  # noqa: F401
-    FAKE_ENV, dbg_for, fake_keyboard, fake_relay, fake_requested, keyboard_line, keys_for, load_bank,
-    load_or_calibrate, menu_for, open_video, picture_ok,
+    FAKE_ENV, dbg_for, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate, keyboard_line, keys_for,
+    load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
 )
 from treadmill.station.power import PowerUnavailable
 from treadmill.station import ConfigError, load_station
@@ -277,21 +277,26 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     """The station's board: rig locked, port open, probed, capabilities final,
     the recovery ladder's rungs attached, and the C64 in the --region
     standard when one was given."""
-    factory = kbd_factory = power_factory = None
+    factory = kbd_factory = power_factory = ultimate = None
     if fake_requested():
         from selftest.fake_board import start_fake_board
         fake, stream = start_fake_board(debug_defines=set(firmware.defines))   # the build the run claims
         factory = lambda: Link(stream)  # noqa: E731
         kbd_factory = fake_keyboard(station, fake)
-        power_factory = fake_relay(station, fake)
+        ultimate = fake_ultimate(station, fake)
+        power_factory = fake_power(station, fake, ultimate)
         setattr(request.config, FAKE_ATTR, fake)
     mask = {c for c in request.config.getoption("--caps-mask").split(",") if c}
     try:
         b = Board.open(station, attended=request.config.getoption("--attended"), link_factory=factory,
                        fw_defines=firmware.defines, caps_mask=mask, firmware=firmware, kbd_factory=kbd_factory,
-                       power_factory=power_factory)
+                       power_factory=power_factory, u64_factory=ultimate.client if ultimate else None)
     except Exception as e:
+        if ultimate is not None:
+            ultimate.stop()
         pytest.exit(f"station {station.id}: {e}", returncode=4)
+    if ultimate is not None:
+        b.close_hooks.append(ultimate.stop)
     if fake_requested():
         b.reconnect_hook = lambda: Link(fake.host_stream)       # the fake's USB coming back
     line = keyboard_line(b.kbd, b.kbd_problem)
@@ -299,6 +304,8 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
         _log(line)
     if b.power_problem:
         _log(f"[power] off: {b.power_problem}")
+    if b.u64_problem:
+        _log(f"[u64] the C64 Ultimate's REST is off: {b.u64_problem}")
     region = request.config.getoption("--region")
     if region:
         try:
@@ -616,6 +623,8 @@ def _lacks(board: Board, missing: list[str]) -> str:
         why = f" (keyboard board: {board.kbd_problem})"
     elif board.power_problem and "power" in missing:
         why = f" (power: {board.power_problem})"
+    elif board.u64_problem and {"u64_api", "ext_reset"}.intersection(missing):
+        why = f" (C64 Ultimate: {board.u64_problem})"
     return f"station {board.station.id} lacks {', '.join(missing)}{why}"
 
 

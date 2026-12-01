@@ -9,16 +9,19 @@ and runs the checks a board gets before it ships, in order:
    or else the operator, and the board starts over: not its fault, so not
    logged);
 2. firmware: version and build stamp equal the factory hex's, no tag, not dirty;
-3. External Ports: the built-in test passes, its clock line on serial and on
+3. extension host: the Settings menu's Installed Extension page names the
+   host the factory hex puts in the slot (or none, for a hex without one),
+   and its list of the SD card's /VMS packages matches a good board's;
+4. External Ports: the built-in test passes, its clock line on serial and on
    screen agree and are within a tolerance of UTC (which proves the time
    fetch over Ethernet and the RTC), and the operator answers Y on the C64's
    keyboard for each of its two LEDs;
-4. external reset: the TR+ senses a reset it did not make (the keyboard
+5. external reset: the TR+ senses a reset it did not make (the keyboard
    board's, or else the operator's, asked for on the C64's bottom row) and
    returns to the menu;
-5. Expansion Port: the built-in test passes three times;
-6. SD root: the card's root matches a snapshot of the master image;
-7. REU: hot key 2 launches the REU checker with a 512K REU and it passes.
+6. Expansion Port: the built-in test passes three times;
+7. SD root: the card's root matches a snapshot of the master image;
+8. REU: hot key 2 launches the REU checker with a 512K REU and it passes.
 
 The first failure halts the board where it is. Its screen is marked (red,
 inverted, the reason on the bottom row) and the C64 is paused so nothing
@@ -56,6 +59,7 @@ import numpy as np
 from treadmill.board import Board
 from treadmill.c64.keys import RETURN, KernalKeys
 from treadmill.c64.menu import MenuDriver, parse_listing
+from treadmill.c64.settings import PACKAGE_ROWS, Settings
 from treadmill.c64.screen import (
     CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, COLOR_RAM, KEYBUF, KEYCOUNT, REVERSE_VIDEO, SCREEN_BYTES,
     SCREEN_COLUMNS, SCREEN_ROWS, VIC_BORDER, codes_for_text,
@@ -76,6 +80,7 @@ from treadmill.station.config import ConfigError, data_dir, repo_root
 from treadmill.station.kawari import OTHER
 from treadmill.station.kbd import KbdError, KeyboardBoard, keyboard_chip
 from treadmill.station.model import Station
+from treadmill.station.u64 import U64Error
 
 T = TypeVar("T")
 
@@ -124,6 +129,11 @@ XPT_FAILED = "Expansion Port Test Failed!"
 XPT_PROMPT = "o:Once"
 XPT_FAULTS = ("Fail", "Miscompare", "not detected", "No read", "No write", "no clock", "timed out")
 PATTERNS_PER_PASS = 5                                              # ExpPortDMA's bit-transition patterns
+LAST_LAUNCH = "Msg:"     # VMPackageList.h: how the board's last extension launch went, the list's last row
+PACKAGE_GOLDEN_HEADER = (
+    "% The Installed Extension page's /VMS package rows (12-20) on a good board, as the manufacturing",
+    "% test holds every board's to them. The last-launch row (' Msg: ...') is left blank: it is the",
+    "% board's history, not the card's. Take a new one for each SD card image.")
 
 # 12-hour BCD as ExtPortCheck formats it: hour 00 is twelve o'clock, the pm flag is the hour's bit 7.
 HELLO = re.compile(r"Hello from TR at: (\d\d):(\d\d):(\d\d) ([ap])m", re.I)
@@ -193,6 +203,9 @@ BLIND_INSTRUCT_S = 8.0
 USB_READY_S = 10.0
 USB_POLL_S = 0.5
 RESET_FOLLOW_S = 5.0      # 'Button detected' to 'Resetting C64': the same serial chunk every time
+# The Installed Extension page drawn, the /VMS scan included, and the menu back after it. Not measured
+# yet with the package rows (result.json's waits `host`); the host line alone took 6.0 s with the return.
+EXT_PAGE_S = 20.0
 RESET_SENSE_S = 2.0       # the C64's screen gone after a reset to 'Button detected': the same moment
 SCREEN_CHANGE_READS = 3
 MENU_BACK_S = 10.0        # the menu ready after a reset or a test's return: 2.33 s at most
@@ -239,8 +252,9 @@ INK_SHARE = 0.1
 
 # -- the steps and the log -------------------------------------------------------------------
 
-STEPS = ("power_up", "firmware", "external_ports", "external_reset", "expansion_port", "sd_root", "reu")
-TITLES = {"power_up": "Power-up", "firmware": "Firmware", "external_ports": "External Ports",
+STEPS = ("power_up", "firmware", "host", "external_ports", "external_reset", "expansion_port", "sd_root", "reu")
+TITLES = {"power_up": "Power-up", "firmware": "Firmware", "host": "Extension host",
+          "external_ports": "External Ports",
           "external_reset": "External reset", "expansion_port": "Expansion Port", "sd_root": "SD root",
           "reu": "REU"}
 PASS, FAIL, NOT_RUN, ABORTED = "PASS", "FAIL", "NOT RUN", "ABORTED"
@@ -316,6 +330,7 @@ class MfgProfile:
     factory_hex: Path
     sd_golden: Path
     log: Path
+    vms_golden: Path = Path("vms_packages.screen.txt")   # the /VMS package rows a good board shows
     sd_ignore: tuple[str, ...] = ("System Volume Information",)
     reu_kb: int = 512
     xpt_passes: int = 3
@@ -331,7 +346,7 @@ class MfgProfile:
     led_timeout_s: float = 120.0
     require_release: bool = True
 
-    PATHS = ("factory_hex", "sd_golden", "log")
+    PATHS = ("factory_hex", "sd_golden", "log", "vms_golden")
 
     @classmethod
     def load(cls, path: Path | str) -> "MfgProfile":
@@ -346,7 +361,7 @@ class MfgProfile:
         unknown = sorted(set(table) - names)
         if unknown:
             raise ConfigError(f"{path}: unknown key(s) {', '.join(unknown)}; known: {', '.join(sorted(names))}")
-        defaults = {"sd_golden": "sd_root.json", "log": "boards.csv"}
+        defaults = {"sd_golden": "sd_root.json", "log": "boards.csv", "vms_golden": "vms_packages.screen.txt"}
         values = {**defaults, **table}
         if "factory_hex" not in values:
             raise ConfigError(f"{path}: needs factory_hex, the hex every board must run")
@@ -466,6 +481,7 @@ class Console:
 
 CONNECT, BUTTONS, LEDS, RESET_BUTTON, POWER_OFF = "connect", "buttons", "leds", "reset", "power_off"
 SET_STANDARD = "standard"
+SNAPSHOT_BOARD = "snapshot_board"
 INSTRUCTIONS = {
     CONNECT: "Plug in the next TR+. Connect USB to this PC, Ethernet, the USB thumb drive and the "
              "SD card, then power on the C64.",
@@ -475,8 +491,10 @@ INSTRUCTIONS = {
           "Y or N on its keyboard.",
     RESET_BUTTON: "Press the C64's reset button.",
     POWER_OFF: "Power off the C64 and remove the board.",
-    SET_STANDARD: "Power off the C64, set its Kawari to the station's video standard, then power it on "
-                  "with the same board in. The board starts over.",
+    SET_STANDARD: "Power off the C64, set it to NTSC or switch to an NTSC machine, "
+                  "then power it on with the same board in. The board starts over.",
+    SNAPSHOT_BOARD: "Plug in a TR+ that passed the manufacturing test, with an SD card made from the new "
+                    "image. Connect USB to this PC, then power on the C64.",
 }
 
 
@@ -594,11 +612,12 @@ class OperatorReset:
 
 class KeyboardReset:
     """A pulse on the C64's /RESET line from the keyboard board the board
-    under test opened. The keyboard board is powered by the C64, so it comes
-    and goes with each board: one that is missing, has no reset fitted, or
-    stops answering leaves the reset to ``fallback``, with the reason on the
-    console. A station that names no keyboard board goes to ``fallback``
-    without a word."""
+    under test opened, or a C64 Ultimate's REST reset. The keyboard board is
+    powered by the C64, so it comes and goes with each board: one that is
+    missing, has no reset fitted, or stops answering leaves the reset to
+    ``fallback``, with the reason on the console, as does an Ultimate whose
+    REST fails. A station with neither goes to ``fallback`` without a
+    word."""
 
     def __init__(self, fallback: ExternalReset, console: Console):
         self.fallback = fallback
@@ -609,12 +628,14 @@ class KeyboardReset:
             try:
                 board.ext_reset()
                 return
-            except KbdError as e:
+            except (KbdError, U64Error) as e:
                 why = str(e)
         else:
-            why = board.kbd_problem or "it has no reset output fitted"
+            why = board.kbd_problem or board.u64_problem or "it has no reset output fitted"
         if board.station.keyboard is not None:
             self.console.warn(f"The keyboard board did not reset the C64: {why}.")
+        elif board.station.rig.u64_url:
+            self.console.warn(f"The C64 Ultimate did not reset the C64: {why}.")
         self.fallback.apply(board)
 
 
@@ -823,12 +844,38 @@ class BoardLog:
     def _write(path: Path, row: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         new = not path.exists() or path.stat().st_size == 0
+        if not new:
+            BoardLog._upgrade(path)
         # A byte-order mark makes Excel read the file as UTF-8; only a new file starts with one.
         with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
             writer = csv.DictWriter(f, CSV_FIELDS)
             if new:
                 writer.writeheader()
             writer.writerow(row)
+
+    @staticmethod
+    def _upgrade(path: Path) -> None:
+        """A log started under an older column list, rewritten under this one
+        so the new row lines up with its header: a column the old rows lack
+        is blank in them, and one this list no longer has is kept at the end.
+        Written beside the log and moved over it, so a failure leaves the old
+        file whole."""
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            header = list(reader.fieldnames or [])
+            if tuple(header[:len(CSV_FIELDS)]) == CSV_FIELDS:
+                return
+            rows = list(reader)
+        fields = list(CSV_FIELDS) + [h for h in header if h not in CSV_FIELDS]
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            with tmp.open("w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fields)
+                writer.writeheader()
+                writer.writerows({k: v for k, v in r.items() if k is not None} for r in rows)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 # -- checks that need no board -------------------------------------------------------------------------
@@ -1277,6 +1324,132 @@ def step_firmware(c: Ctx) -> str:
     if problems:
         raise StepFailed("; ".join(problems))
     return f"{b.version}, built {b.built}"
+
+
+def same_host(shown: str, expected: str) -> bool:
+    """The page's line against the factory hex's, blind to case and to runs
+    of spaces: the line reaches the screen through PETSCII, and the name,
+    ABI and services are what tell hosts apart."""
+    return " ".join(shown.split()).casefold() == " ".join(expected.split()).casefold()
+
+
+def package_rows(rows: list[str] | tuple[str, ...]) -> list[str]:
+    """The page with only its package rows kept, and of those not the last
+    launch's (` Msg:`), which is the board's own history, not the card's."""
+    return [(r if i in PACKAGE_ROWS and not r.strip().startswith(LAST_LAUNCH) else "")
+            for i, r in enumerate(rows)]
+
+
+def package_golden_text(rows: list[str] | tuple[str, ...]) -> str:
+    kept = package_rows(rows)
+    body = [f"|{kept[i].ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS]}|" if i in PACKAGE_ROWS else "|*|"
+            for i in range(SCREEN_ROWS)]
+    return "\n".join([*PACKAGE_GOLDEN_HEADER, *body]) + "\n"
+
+
+def step_host(c: Ctx) -> str:
+    """The host in the extension slot, as the Settings menu's Installed
+    Extension page names it, read by DMA. The factory hex's firmware is the
+    release's, version and build stamp alike, so only the slot tells a
+    factory board from one flashed with the release hex. The page gives the
+    host's name, ABI and services, not its version or its bytes.
+
+    The same page then lists the packages in the SD card's /VMS as the
+    firmware finds them against that host: a row per folder with the file
+    types it registers, then what would refuse a launch (a module or client
+    file bad or missing, a service the host lacks, a code base it cannot
+    take, a type two packages claim). The SD root step sees only the card's
+    top level, so this is the check that the packages load. The rows are
+    held to the profile's ``vms_golden``, taken from a good board."""
+    screen = ScreenChannel(c.link, None, None, None, dma_allowed=c.board.dma_allowed)
+    with c.timed("host"):
+        page = Settings(screen, c.keys, timeout=EXT_PAGE_S, log=c.log).installed_extension()
+    save_golden(list(page.rows), c.folder / "installed_extension.screen.txt", ("% dma read",))
+    if not same_host(page.host, c.expected.host):
+        raise StepFailed(f"the Installed Extension page shows {page.host!r}, expected {c.expected.host!r}")
+    golden_path = c.profile.vms_golden
+    if not golden_path.is_file():
+        candidate = c.folder / golden_path.name
+        candidate.write_text(package_golden_text(page.rows), encoding="utf-8", newline="\n")
+        raise StepFailed(f"no package-list golden at {golden_path}; this board's is {candidate}: check it, "
+                         "then copy it there")
+    wrong = compare(package_rows(page.rows), Golden.load(golden_path))
+    if wrong:
+        golden = Golden.load(golden_path)
+        rows = sorted({m.row for m in wrong})
+        have, want = package_rows(page.rows)[rows[0]].strip(), (golden.rows[rows[0]] or "").strip()
+        more = f" (and {len(rows) - 1} more row{'s' * (len(rows) > 2)})" if len(rows) > 1 else ""
+        raise StepFailed(f"the /VMS package list's row {rows[0]} reads {have!r}, expected {want!r}{more}")
+    listed = sum(1 for r in package_rows(page.rows) if r.strip())
+    return f"{page.host}; {listed} package row{'s' * (listed != 1)} as the golden"
+
+
+class SnapshotRefused(TreadmillError):
+    """The board on USB cannot give the package golden: its firmware or host
+    is not the factory hex's, or its card has no package the firmware takes."""
+
+
+def snapshot_vms(template: Station, profile: MfgProfile, bench: Bench, console: Console,
+                 log: Callable[[str], None] = print) -> dict:
+    """The /VMS package golden for a new SD card image, taken from a board
+    with a card made from it: the Installed Extension page read as step 3
+    reads it, its rows shown with what changed from the golden, the old
+    golden kept beside it as ``.bak``. A board whose firmware or host is not
+    the factory hex's, or whose page shows a package the firmware refuses
+    (``!``) or none at all, is refused, so neither a wrong board nor a broken
+    card becomes what the next boards are held to."""
+    expected = expected_firmware(profile)
+    bench.do(SNAPSHOT_BOARD)
+    console.say("Waiting for a TeensyROM on USB (Ctrl+C ends) ...")
+    port, uid = bench.wait_for_board()
+    console.say(f"Chip id {uid} on {port}")
+    board = bench.open_board(board_station(template, uid, port), profile.boot_timeout_s)
+    try:
+        board.wait_for_menu(profile.boot_timeout_s)
+        board.probe()
+        problems = firmware_problems(board.image, board.banner, expected, profile.require_release)
+        if problems:
+            raise SnapshotRefused("not the factory hex's firmware: " + "; ".join(problems))
+        screen = ScreenChannel(board.link, None, None, None, dma_allowed=board.dma_allowed)
+        page = Settings(screen, KernalKeys(board), timeout=EXT_PAGE_S, log=log).installed_extension()
+    finally:
+        board.close()
+    if not same_host(page.host, expected.host):
+        raise SnapshotRefused(f"the Installed Extension page shows {page.host!r}, expected {expected.host!r}")
+    kept = package_rows(page.rows)
+    listed = [kept[i].strip() for i in PACKAGE_ROWS if kept[i].strip()]
+    console.say(f"Extension host: {page.host}")
+    console.say("Package rows:" if listed else "Package rows: none")
+    for row in listed:
+        console.say(f"  {row}")
+    if not listed:
+        raise SnapshotRefused("the page lists no /VMS package: is the card in, and made from the new image?")
+    refused = [r for r in listed if r.startswith("!")]
+    if refused:
+        raise SnapshotRefused(f"the firmware refuses a package on this card ({refused[0]!r}"
+                              f"{f' and {len(refused) - 1} more' if len(refused) > 1 else ''}); nothing written")
+    path = profile.vms_golden
+    result = {"chip_id": uid, "host": page.host, "rows": listed, "golden": str(path), "changes": [],
+              "written": False, "backup": None}
+    if path.is_file():
+        golden = Golden.load(path)
+        rows = sorted({m.row for m in compare(kept, golden)})
+        result["changes"] = [{"row": r, "was": (golden.rows[r] or "").strip(), "now": kept[r].strip()}
+                             for r in rows]
+        if not rows:
+            console.say(f"Same as {path}: left as it was.")
+            return result
+        console.say(f"Changed from {path}:")
+        for ch in result["changes"]:
+            console.say(f"  row {ch['row']}: {ch['was'] or '(blank)'}  ->  {ch['now'] or '(blank)'}")
+        backup = path.with_name(path.name + ".bak")
+        os.replace(path, backup)
+        result["backup"] = str(backup)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(package_golden_text(page.rows), encoding="utf-8", newline="\n")
+    result["written"] = True
+    console.say(f"Written: {path}" + (f" (the old one is {result['backup']})" if result["backup"] else ""))
+    return result
 
 
 def launch_from_menu(c: Ctx, path: str) -> None:
@@ -1783,7 +1956,7 @@ def watch_reu_checker(c: Ctx, banks: int, timeout: float) -> None:
 
 
 STEP_FUNCS: dict[str, Callable[[Ctx], str]] = {
-    "power_up": step_power_up, "firmware": step_firmware, "external_ports": step_external_ports,
+    "power_up": step_power_up, "firmware": step_firmware, "host": step_host, "external_ports": step_external_ports,
     "external_reset": step_external_reset, "expansion_port": step_expansion_port, "sd_root": step_sd_root,
     "reu": step_reu,
 }
@@ -2028,6 +2201,7 @@ def run_session(template: Station, profile: MfgProfile, bench: Bench, console: C
     standard = standard or standard_switch(template, bench, console)
     records: list[BoardRecord] = []
     console.heading(f"TR+ manufacturing test: {expected.version}, built {expected.stamp}")
+    console.say(f"Extension host: {expected.host}")
     console.say(f"Log: {board_log.path}")
     pc_offset = pc_clock_offset(profile.ntp_server, console)
     run_dir.meta["pc_clock"] = {"ntp_server": profile.ntp_server,
@@ -2074,7 +2248,7 @@ def run_session(template: Station, profile: MfgProfile, bench: Bench, console: C
     console.heading(f"{len(records)} board(s): {counts[PASS]} passed, {counts[FAIL]} failed"
                     + (f", {counts[ABORTED]} stopped" if counts[ABORTED] else ""))
     summary = {"boards": [r.to_dict() for r in records], "counts": counts, "log": str(board_log.path),
-               "expected": {"version": expected.version, "built": expected.stamp}}
+               "expected": {"version": expected.version, "built": expected.stamp, "host": expected.host}}
     run_dir.meta.update({"mode": "mfg", "station": template.id, "profile": asdict(profile), **summary})
     run_dir.write_json("run.json", run_dir.meta)
     return summary

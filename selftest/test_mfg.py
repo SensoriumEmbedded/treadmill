@@ -18,9 +18,11 @@ import numpy as np
 
 from selftest.fake_bench import SD_ROOT, FakeBench
 from selftest.fake_board import BANNER as FAKE_BANNER
+from selftest.fake_board import FAKE_PACKAGES
 from selftest.fake_programs import DARK_GREY, GREEN, LIGHT_GREEN, YELLOW, ExpPort, ExtPorts, checker_screen
 from selftest.fake_programs import RED as REU_RED
 from selftest.synth import calibrated, frame_of
+from selftest.test_firmware import host_slot, with_host
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from treadmill.c64.screen import (
     CHARSET_LOWER_UPPER, COLOR_RAM, SCREEN_BYTES, SCREEN_RAM_DEFAULT, VIC_BORDER, screen_rows,
@@ -32,32 +34,43 @@ from treadmill.link.banner import parse_banner
 from treadmill.link.transport import ByteStream
 from treadmill.link.trlink import DRAIN_S, Link
 from treadmill.mfg import (
-    CIA1_ICR, EPC_EARLY_PRESS, EPC_ENDED, FAIL, HELLO, IGETIN, INSTRUCTIONS, LAUNCHED, NO_KEY, NOT_RUN, PASS, RED, RESET_BUTTON,
+    CSV_FIELDS, CIA1_ICR, EPC_EARLY_PRESS, EPC_ENDED, FAIL, HELLO, IGETIN, INSTRUCTIONS, LAUNCHED, NO_KEY, NOT_RUN, PASS, RED, RESET_BUTTON,
     SET_STANDARD,
     SID, BoardLog, BoardRecord, Console, Ctx, MfgProfile, RealBench, StepFailed, hold_epc_prompt,
     _ntp_stamp, arrival, clock_delta, clock_problem, ntp_offset, pc_clock_offset, utc_at,
     ReuView, compare_sd, epc_reason, firmware_problems, reu_verdict, reu_view, run_session, sd_snapshot,
-    sout_cause, xpt_reason, xpt_serial,
+    package_golden_text, package_rows, same_host, sout_cause, xpt_reason, xpt_serial,
 )
 from treadmill.observe.capture import CaptureTimeout
 from treadmill.observe.channels import ScreenChannel
 from treadmill.report.artifacts import RunDir
 from treadmill.station import load_station
 from treadmill.station.kbd import KbdNotFound
+from treadmill.station.u64 import U64Error
 
 BANNER = "  FW: {v}\r\n      {d}, {t}\r\n  Teensy: 816MHz 50.0C  UID: 1\r\n  C64  NTSC Vid  60 Hz\n  Boot: complete\n"
 
 
-def _hex(path: Path, version: str = "TeensyROM+ v0.9", date: str = "Oct 30 2026", time_: str = "10:00:00") -> Path:
+def _hex(path: Path, version: str = "TeensyROM+ v0.9", date: str = "Oct 30 2026", time_: str = "10:00:00",
+         host: bytes | None = None) -> Path:
     pad = b"\x00" * 8
     image = (pad + version.encode() + b"\x00" + pad + date.encode() + b"\x00" + pad + time_.encode() + b"\x00" + pad)
-    path.write_text(encode_hex(MAIN_BASE, image))
+    text = encode_hex(MAIN_BASE, image)
+    path.write_text(with_host(text, host) if host is not None else text)
     return path
+
+
+def _page(packages=FAKE_PACKAGES) -> list[str]:
+    """The Installed Extension page's rows as far as the package golden looks: rows 12 on."""
+    rows = [""] * 25
+    rows[12:12 + len(packages)] = packages
+    return rows
 
 
 def _profile(folder: Path, extra: str = "") -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     _hex(folder / "factory.hex")
+    (folder / "vms_packages.screen.txt").write_text(package_golden_text(_page()), encoding="utf-8")
     (folder / "sd_root.json").write_text(json.dumps({"entries": SD_ROOT}), encoding="utf-8")
     path = folder / "trplus.toml"
     path.write_text('factory_hex = "factory.hex"\nepc_timeout_s = 30\nxpt_pass_timeout_s = 30\n'
@@ -272,6 +285,53 @@ def test_board_log_header_once_and_a_fallback_when_refused(tmp_path: Path):
     assert "could not be written" in out.getvalue()
 
 
+def test_a_board_log_from_before_a_new_column_is_rewritten_under_the_new_header(tmp_path: Path):
+    """The log of the first sessions has no host column: its rows keep their
+    values under the new header, the column blank in them, and the new row
+    lines up with it."""
+    console, _ = _console()
+    old_fields = [f for f in CSV_FIELDS if f != "host"] + ["retired"]
+    path = tmp_path / "boards.csv"
+    with path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, old_fields)
+        writer.writeheader()
+        writer.writerow({f: "" for f in old_fields} | {"chip_id": "21135440", "result": FAIL, "reu": FAIL,
+                                                       "evidence": "old", "retired": "kept"})
+    record = BoardRecord(1, "COM9", "19300001", datetime(2026, 11, 30, 9, 0, 0), result=PASS)
+    record.steps["host"].status = PASS
+    BoardLog(path, "20261130-090000", console).append(record)
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == list(CSV_FIELDS) + ["retired"]
+        rows = list(reader)
+    assert rows[0]["chip_id"] == "21135440" and rows[0]["reu"] == FAIL and rows[0]["host"] == ""
+    assert rows[0]["evidence"] == "old" and rows[0]["retired"] == "kept"
+    assert rows[1]["chip_id"] == "19300001" and rows[1]["host"] == PASS and rows[1]["retired"] in ("", None)
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf") and not list(tmp_path.glob("*.tmp"))
+    BoardLog(path, "20261130-090000", console).append(record)           # now current: appended as is
+    assert len(_rows(path)) == 3
+
+
+def test_the_package_rows_kept_for_the_golden():
+    rows = _page(FAKE_PACKAGES + (" Msg: extension exited",))
+    rows[5], rows[21] = "   MHS MPE  ABI 2  services $0020", "----"
+    kept = package_rows(rows)
+    assert kept[12:17] == list(FAKE_PACKAGES) and kept[17] == "" and kept[5] == "" and kept[21] == ""
+    text = package_golden_text(rows)
+    body = [ln for ln in text.splitlines() if ln.startswith("|")]
+    assert text.startswith("% ") and len(body) == 25 and body[0] == "|*|" and body[21] == "|*|"
+    assert "|  MPE        mpe" in body[14] and body[17].strip("| ") == ""
+    from treadmill.observe.golden import Golden, compare
+    assert compare(package_rows(_page()), Golden.parse(text)) == []
+
+
+def test_the_host_line_compare():
+    assert same_host("MHS MPE  ABI 2  services $0020", "MHS MPE  ABI 2  services $0020")
+    assert same_host("mhs mpe abi 2 services $0020", "MHS MPE  ABI 2  services $0020")
+    assert not same_host("None installed.", "MHS MPE  ABI 2  services $0020")
+    assert not same_host("MHS MPE  ABI 1  services $0020", "MHS MPE  ABI 2  services $0020")
+
+
 def _bench_on(monkeypatch, states: list[list[tuple[str, str]]],
               keyboard: str | None = None) -> tuple[RealBench, io.StringIO]:
     """A RealBench whose USB shows ``states`` in turn, one per look, the
@@ -338,13 +398,13 @@ def test_a_passing_board_through_the_cli(lab: Path, capsys):  # noqa: F811
     assert len(rows) == 1
     row = rows[0]
     assert row["result"] == PASS and row["chip_id"] == "19300001" and row["c64_marked"] == "yes", row
-    assert all(row[s] == PASS for s in ("power_up", "firmware", "external_ports", "external_reset",
+    assert all(row[s] == PASS for s in ("power_up", "firmware", "host", "external_ports", "external_reset",
                                         "expansion_port", "sd_root", "reu"))
     assert row["led_ethernet"] == "y" and row["led_tr"] == "y" and abs(float(row["epc_time_delta_s"])) < 5
     folder = Path(row["evidence"])
     result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
     assert result["fw_version"] == "TeensyROM+ v0.9" and result["fresh_eeprom"] is False
-    assert {"open", "menu", "epc_launch", "epc_prompt", "epc_hello", "epc_verdict", "led_ethernet", "led_tr",
+    assert {"open", "menu", "host", "epc_launch", "epc_prompt", "epc_hello", "epc_verdict", "led_ethernet", "led_tr",
             "reset_press", "reset_follow", "reset_menu", "reset_listing", "xpt_launch", "xpt1_lines",
             "xpt1_prompt", "xpt1_verdict", "xpt3_key", "xpt_menu", "sd_list", "reu_launch", "reu_up",
             "reu_last_change", "reu_checker", "reu_menu", "finish"} <= set(result["waits"])
@@ -355,6 +415,113 @@ def test_a_passing_board_through_the_cli(lab: Path, capsys):  # noqa: F811
     run = json.loads((folder.parent.parent / "run.json").read_text(encoding="utf-8"))
     assert run["mode"] == "mfg" and run["counts"]["PASS"] == 1
     assert run["pc_clock"] == {"ntp_server": "", "offset_s": None}
+
+
+def test_the_extension_host_is_held_to_the_factory_hex(lab: Path):  # noqa: F811
+    """The factory hex puts MHS MPE in the slot. A board flashed with the
+    release hex has the same version and build stamp and an empty slot: it
+    fails at step 3, the later steps not run and its screen marked. A board
+    whose Installed Extension page names the host passes."""
+    profile_path = _profile(lab / "mfg")
+    _hex(lab / "mfg" / "factory.hex", host=host_slot())
+    profile = MfgProfile.load(profile_path)
+    console, out = _console()
+    mpe = "MHS MPE  ABI 2  services $0020"
+    broken = FAKE_PACKAGES[:2] + (" !MPE        mpe",) + FAKE_PACKAGES[3:] + (" !MPE: module file bad or missing",)
+    bench = FakeBench(console, boards=[{}, {"extension_host": mpe},
+                                       {"extension_host": mpe, "extension_packages": broken}])
+    seen = []
+    power_on = bench._power_on
+
+    def keep():
+        power_on()
+        seen.append(bench.fake)
+    bench._power_on = keep
+    video = bench.video_kit()
+    try:
+        summary = run_session(load_station("s1"), profile, bench, console, video, RunDir(lab / "reports"),
+                              boards=3, log=lambda m: None)
+    finally:
+        video.close()
+    assert summary["counts"] == {PASS: 1, FAIL: 2, "ABORTED": 0}
+    assert summary["expected"]["host"] == "MHS MPE  ABI 2  services $0020"
+    failed, passed, bad_card = _rows(profile.log)
+    assert bad_card["failed_step"] == "Extension host" and bad_card["reason"] == (
+        "the /VMS package list's row 14 reads '!MPE        mpe', expected 'MPE        mpe' (and 1 more row)")
+    assert (Path(bad_card["evidence"]) / "installed_extension.screen.txt").is_file()
+    assert failed["failed_step"] == "Extension host" and failed["firmware"] == PASS and failed["host"] == FAIL
+    assert failed["reason"] == ("the Installed Extension page shows 'None installed.', "
+                                "expected 'MHS MPE  ABI 2  services $0020'")
+    assert failed["external_ports"] == NOT_RUN and failed["c64_marked"] == "yes"
+    screen = bytes(seen[0].memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES])
+    assert screen_rows(screen)[24].startswith("FAIL 3 Extension host")
+    assert passed["result"] == PASS and passed["host"] == PASS
+    assert seen[1].menu.settings_page is None                         # back at the menu after the page
+    assert "Extension host: MHS MPE  ABI 2  services $0020" in out.getvalue()
+    assert "[3] Extension host" in out.getvalue()
+
+
+def test_without_a_package_golden_the_first_board_leaves_one_to_check(lab: Path):  # noqa: F811
+    """A board whose last extension launch shows (` Msg:`) still matches;
+    with no golden the board fails at step 3 and its rows wait in its
+    evidence folder, the last-launch row left out."""
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    profile.vms_golden.unlink()
+    console, _ = _console()
+    bench = FakeBench(console, boards=[{"extension_packages": FAKE_PACKAGES + (" Msg: extension exited",)}])
+    video = bench.video_kit()
+    try:
+        run_session(load_station("s1"), profile, bench, console, video, RunDir(lab / "reports"), boards=1,
+                    log=lambda m: None)
+    finally:
+        video.close()
+    row = _rows(profile.log)[0]
+    candidate = Path(row["evidence"]) / "vms_packages.screen.txt"
+    assert row["failed_step"] == "Extension host" and row["reason"] == (
+        f"no package-list golden at {profile.vms_golden}; this board's is {candidate}: check it, then copy it there")
+    candidate.replace(profile.vms_golden)
+    from treadmill.observe.golden import Golden, compare
+    assert compare(package_rows(_page()), Golden.load(profile.vms_golden)) == []
+
+
+def test_a_new_images_package_golden_taken_from_one_board_through_the_cli(lab: Path, capsys):  # noqa: F811
+    """A card of a new image adds a package: its rows replace the golden,
+    the changed row shown and the old golden kept as .bak. The same rows
+    again leave the golden as it is."""
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    old = package_golden_text(_page(FAKE_PACKAGES[:4]))
+    profile.vms_golden.write_text(old, encoding="utf-8")
+    args = ["mfg", "--station", "s1", "--profile", str(lab / "mfg" / "trplus.toml"), "--snapshot-vms"]
+    assert main(args) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "  TRITARI    a26,a52,a78" in out and "row 16: (blank)  ->  TRITARI    a26,a52,a78" in out
+    assert profile.vms_golden.with_name("vms_packages.screen.txt.bak").read_text(encoding="utf-8") == old
+    from treadmill.observe.golden import Golden, compare
+    assert compare(package_rows(_page()), Golden.load(profile.vms_golden)) == []
+    assert main(args) == EXIT_OK
+    assert "left as it was" in capsys.readouterr().out
+    assert not profile.log.exists()                           # a snapshot is not a tested board
+
+
+def test_the_package_golden_is_never_taken_from_a_wrong_board_or_a_broken_card(lab: Path):  # noqa: F811
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    before = profile.vms_golden.read_text(encoding="utf-8")
+    broken = FAKE_PACKAGES[:2] + (" !MPE        mpe",) + FAKE_PACKAGES[3:] + (" !MPE: module file bad or missing",)
+    cases = [({"banner": FAKE_BANNER.replace("Oct 30", "Oct 31")}, "not the factory hex's firmware: built Oct 31"),
+             ({"extension_host": "MHS MPE  ABI 2  services $0020"},
+              "the Installed Extension page shows 'MHS MPE  ABI 2  services $0020', expected 'None installed.'"),
+             ({"extension_packages": broken},
+              "the firmware refuses a package on this card ('!MPE        mpe' and 1 more); nothing written"),
+             ({"extension_packages": ()}, "the page lists no /VMS package")]
+    for plan, reason in cases:
+        console, _ = _console()
+        bench = FakeBench(console, boards=[plan])
+        with pytest.raises(mfg.SnapshotRefused) as e:
+            mfg.snapshot_vms(load_station("s1"), profile, bench, console, log=lambda m: None)
+        assert str(e.value).startswith(reason), (plan, str(e.value))
+        assert bench.fake.menu.settings_page is None or "banner" in plan       # the page closed again
+    assert profile.vms_golden.read_text(encoding="utf-8") == before
+    assert not profile.vms_golden.with_name("vms_packages.screen.txt.bak").exists()
 
 
 def test_the_reu_checker_read_by_its_colors():
@@ -418,8 +585,8 @@ def test_failures_halt_and_mark_the_screen(lab: Path):  # noqa: F811
     assert rows[0]["external_ports"] == PASS and rows[1]["external_reset"] == NOT_RUN
     bank_map = (Path(rows[3]["evidence"]) / "reu.colors.txt").read_text(encoding="utf-8").splitlines()[1]
     assert bank_map[3] == "R" and "R" not in bank_map[4:]
-    for fake, step in zip(seen, ("FAIL 5 Expansion Port", "FAIL 3 External Ports", "FAIL 3 External Ports",
-                                 "FAIL 7 REU")):
+    for fake, step in zip(seen, ("FAIL 6 Expansion Port", "FAIL 4 External Ports", "FAIL 4 External Ports",
+                                 "FAIL 8 REU")):
         assert fake.memory[VIC_BORDER] == RED and fake.memory[VIC_BORDER + 1] == RED
         assert fake.memory[CIA1_ICR] == 0x01 and not any(fake.memory[SID:SID + 0x19])   # chords played, silent
         screen = bytes(fake.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES])
@@ -849,6 +1016,45 @@ def test_a_keyboard_board_that_is_not_on_usb_leaves_the_reset_to_the_operator(la
     assert INSTRUCTIONS[RESET_BUTTON] in text and bench.kbd.resets == []
 
 
+class _UltimateBoard:
+    """A board in a C64 Ultimate: ext_reset is its REST reset, which ``error`` makes fail."""
+
+    def __init__(self, error: Exception | None = None):
+        self.error, self.resets = error, 0
+        self.kbd_problem = self.u64_problem = None
+        self.station = SimpleNamespace(has=lambda *caps: True, keyboard=None,
+                                       rig=SimpleNamespace(u64_url="http://u64.invalid"))
+
+    def ext_reset(self) -> None:
+        self.resets += 1
+        if self.error is not None:
+            raise self.error
+
+
+class _Operator:
+    def __init__(self):
+        self.asked = 0
+
+    def apply(self, board) -> None:
+        self.asked += 1
+
+
+def test_a_c64_ultimate_resets_by_rest_without_the_operator():
+    console, out = _console()
+    board, operator = _UltimateBoard(), _Operator()
+    mfg.KeyboardReset(operator, console).apply(board)
+    assert board.resets == 1 and operator.asked == 0 and out.getvalue() == ""
+
+
+def test_a_rest_reset_that_fails_goes_to_the_operator():
+    console, out = _console()
+    board = _UltimateBoard(U64Error("the C64 Ultimate does not answer PUT /v1/machine:reset (timed out)"))
+    operator = _Operator()
+    mfg.KeyboardReset(operator, console).apply(board)
+    assert board.resets == 1 and operator.asked == 1
+    assert "The C64 Ultimate did not reset the C64: the C64 Ultimate does not answer" in out.getvalue()
+
+
 def test_a_failed_time_fetch_is_named_in_the_clock_failure(lab: Path):  # noqa: F811
     """The bench has no RTC battery, so a board whose time fetch over
     Ethernet failed reads the RTC's count since power-on (00:00:14 am on the
@@ -929,7 +1135,7 @@ def test_a_board_whose_tr_loops_is_marked_on_the_menu_after_a_reset(lab: Path): 
     fake = seen[0]
     assert fake.memory[VIC_BORDER] == RED and not fake.flooding
     assert screen_rows(bytes(fake.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES]))[24].startswith(
-        "FAIL 5 Expansion Port")
+        "FAIL 6 Expansion Port")
 
 
 def test_a_board_that_stops_answering_says_what_it_is_doing(lab: Path, monkeypatch):  # noqa: F811

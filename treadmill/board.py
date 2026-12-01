@@ -8,7 +8,8 @@ it must: when the board has left USB, first finding it again, since it may
 be back by itself (the host slept, or the board restarted on its own); a
 reset; then, on a TR+ whose machine has a keyboard board with
 its reset fitted, a reset on the C64's /RESET line, which the TR+ senses
-from any handler; then the 134-baud USB reboot with a loader relaunch of the
+from any handler (on a C64 Ultimate, REST's ``machine:reset`` is that
+reset); then the 134-baud USB reboot with a loader relaunch of the
 firmware already on the board, when the run knows which hex that is (with no
 loader on the host, a board left waiting in the bootloader is written again
 without its chip id when it is the only one waiting there); then a
@@ -35,7 +36,8 @@ from treadmill.station.kawari import KawariError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigLock
 from treadmill.station.model import Station
-from treadmill.station.power import Power, PowerUnavailable, SerialRelayPower, make_power
+from treadmill.station.power import Power, PowerUnavailable, SerialRelayPower, U64Power, make_power
+from treadmill.station.u64 import U64, U64Error
 
 if TYPE_CHECKING:
     from treadmill.firmware.prepare import FirmwareRun
@@ -50,6 +52,8 @@ SERIAL_DEAF_HANDLERS = frozenset({"TR_BASIC"})
 KBD_REAPPEAR_S = 5.0
 STAYED_ON = ("the board stayed on USB through the power cycle: the supply's switch is on ON, the supply powers "
              "another machine, or off_seconds is shorter than the supply holds up")
+U64_OFF_HINT = ("it is off (after power off --latch, a person switches it on with its power button) or off the "
+                "network")
 
 
 def port_gone(e: TransportError) -> bool:
@@ -84,7 +88,13 @@ def open_keyboard(station: Station, factory: Callable[[], KeyboardBoard] | None 
 def power_hint(power: Power, station: Station) -> str:
     """What the mains relay says about a TeensyROM that is not on USB, for
     the not-found error: the machine's switch and plug when the relay has
-    power on, or the relay itself when it doesn't answer."""
+    power on, or the relay itself when it doesn't answer. A C64 Ultimate
+    that doesn't answer on the network either is most likely off."""
+    if isinstance(power, U64Power):
+        if power.client.answers(timeout=2.0):
+            return (". The C64 Ultimate is on: check that the TeensyROM is in it and its USB cable is plugged into "
+                    "this machine")
+        return f". The C64 Ultimate does not answer on the network either: {U64_OFF_HINT}"
     if not isinstance(power, SerialRelayPower):
         return ""
     ch = power.channel
@@ -130,6 +140,10 @@ class Board:
     power_state: str | None = None       # the relay channel's state when the station opened
     power_timings: dict[str, float | None] = field(default_factory=dict)   # the last power cycle's
     region: str | None = None            # the run's --region, which a power cycle undoes on a Kawari
+    u64: U64 | None = None               # the C64 Ultimate the machine is, when its REST answered at open
+    u64_problem: str | None = None       # why it isn't, when the rig names one
+    u64_info: dict = field(default_factory=dict)    # its /v1/info at open
+    close_hooks: list[Callable[[], None]] = field(default_factory=list)    # run last by close() (a fake's servers)
     _power_on_at: float = 0.0
 
     # -- opening ----------------------------------------------------------
@@ -140,7 +154,8 @@ class Board:
              caps_mask: set[str] | frozenset[str] = frozenset(),
              firmware: "FirmwareRun | None" = None,
              kbd_factory: Callable[[], KeyboardBoard] | None = None,
-             power_factory: Callable[[], Power] | None = None, power_on_latched: bool = True) -> "Board":
+             power_factory: Callable[[], Power] | None = None, power_on_latched: bool = True,
+             u64_factory: Callable[[], U64] | None = None) -> "Board":
         """Lock the rig, find the board by chip id, open it and probe it, with
         the recovery ladder's upper rungs attached: a reconnect by chip id,
         and, when ``firmware`` knows the hex on the board and the checkout
@@ -149,14 +164,16 @@ class Board:
         whose fitted outputs join the capabilities. ``link_factory`` replaces
         discovery and the serial port (the self-tests hand in a link to a
         fake board) and gets no rung past a reset; with it, only
-        ``kbd_factory`` opens a keyboard board. ``power_factory`` replaces
+        ``kbd_factory`` opens a keyboard board, and only ``u64_factory`` a
+        C64 Ultimate's REST (a fake one). ``power_factory`` replaces
         the rig's power backend (a fake mains relay). A mains relay channel
         latched off (``power off --latch``) is turned on first, and the board
         is waited for while it boots; with ``power_on_latched`` False the open
         is refused instead (PoweredDown). Nothing stays held when
         this fails: the lock and the ports are released before the error
         leaves."""
-        power = power_factory() if power_factory is not None else make_power(station.rig.power, attended)
+        power = (power_factory() if power_factory is not None
+                 else make_power(station.rig.power, attended, rig=station.rig))
         lock = RigLock(station.rig.id, wait=lock_wait).acquire()
         events = EventLog()
         try:
@@ -186,6 +203,7 @@ class Board:
             board.kbd, board.kbd_problem = open_keyboard(station, kbd_factory, discover=link_factory is None)
             if board.kbd is not None:
                 board.station = board.station.with_keyboard(board.kbd.fitted).masked(board.caps_mask)
+            board.open_u64(u64_factory, discover=link_factory is None)
             board.probe()
             try:
                 board.apply_tod()
@@ -204,6 +222,32 @@ class Board:
         self.station = self.station.with_keyboard(None).masked(self.caps_mask)
         if kbd is not None:
             kbd.close()
+
+    def open_u64(self, factory: Callable[[], U64] | None = None, *, discover: bool = True) -> None:
+        """The C64 Ultimate the rig names, when its REST answers: the
+        ``u64_api`` capability, and the external reset through it. One that
+        doesn't answer takes them away with the reason, as a keyboard board
+        that doesn't answer takes its own."""
+        rig = self.station.rig
+        if not rig.u64_url:
+            return
+        if factory is None and not discover:
+            self.drop_u64("not opened: the TR is a fake and no fake Ultimate was given")
+            return
+        client = factory() if factory is not None else U64(rig.u64_url, rig.u64_password)
+        try:
+            self.u64_info = client.info()
+        except U64Error as e:
+            self.drop_u64(str(e))
+            return
+        self.u64 = client
+
+    def drop_u64(self, why: str) -> None:
+        """Go on without the Ultimate's REST: ``u64_api`` off, and the
+        external reset with it unless the keyboard board gives one."""
+        self.u64, self.u64_problem = None, why
+        kbd_reset = self.kbd is not None and "reset" in (self.station.kbd_fitted or ())
+        self.mask({"u64_api"} if kbd_reset else {"u64_api", "ext_reset"})
 
     def check_power(self) -> None:
         """The rig's power control answers before the run needs it: a mains
@@ -285,8 +329,12 @@ class Board:
                 try:
                     self.power.close()
                 finally:
-                    if self.lock:
-                        self.lock.release()
+                    try:
+                        if self.lock:
+                            self.lock.release()
+                    finally:
+                        for hook in self.close_hooks:
+                            hook()
 
     # -- DMA policy ----------------------------------------------------------
 
@@ -306,14 +354,20 @@ class Board:
             self.dma_hold_until = time.monotonic() + C128_RESET_HOLD_S
 
     def ext_reset(self) -> None:
-        """Reset the C64 on its /RESET line from the keyboard board, with the
-        TR out of it: a TR+ senses the reset and goes back to its menu from
-        any handler, TR BASIC's included. The C128's hold-off starts as for
-        ``reset``, once the pulse has ended."""
-        if self.kbd is None or not self.station.has("ext_reset"):
-            why = f" (keyboard board: {self.kbd_problem})" if self.kbd_problem else ""
+        """Reset the C64 on its /RESET line from the keyboard board, or by a
+        C64 Ultimate's REST, with the TR out of it: a TR+ senses the reset
+        and goes back to its menu from any handler, TR BASIC's included. The
+        C128's hold-off starts as for ``reset``, once the pulse has ended."""
+        kbd_reset = self.kbd is not None and "reset" in (self.station.kbd_fitted or ())
+        if not self.station.has("ext_reset") or not (kbd_reset or self.u64 is not None):
+            problem = self.kbd_problem and f"keyboard board: {self.kbd_problem}"
+            problem = problem or (self.u64_problem and f"C64 Ultimate: {self.u64_problem}")
+            why = f" ({problem})" if problem else ""
             raise NotAllowed(f"external reset not sent: station {self.station.id} lacks ext_reset{why}")
-        self.kbd.reset()
+        if kbd_reset:
+            self.kbd.reset()
+        else:
+            self.u64.reset()
         if self.is_c128:
             self.dma_hold_until = time.monotonic() + C128_RESET_HOLD_S
 
@@ -369,7 +423,7 @@ class Board:
             # found again, it needs no rung that resets or reboots it, and the reboot can strand it (backlog 42).
             rungs.append(("reconnect", self._rung_reconnect))
         # Without reset sensing, a reset the TR doesn't make leaves it in its handler: no way back to the menu.
-        ext = self.kbd is not None and self.station.has("ext_reset", "reset_sense")
+        ext = self.station.has("ext_reset", "reset_sense") and (self.kbd is not None or self.u64 is not None)
         if not ((self.reboot_hook or ext) and deaf):
             rungs.append(("reset", self._rung_reset))
         if ext:
@@ -388,7 +442,7 @@ class Board:
                 self.recoveries.append(name)
                 return
             except (LinkError, TransportError, PowerUnavailable, Refused, NotFound, KbdError, NotAllowed,
-                    KawariError, FlashError) as e:      # a reboot that strands the board: the power rung is next
+                    KawariError, FlashError, U64Error) as e:    # a reboot that strands the board: the power rung is next
                 failures.append(f"{name}: {e}")
         self.wedged_reason = "; ".join(failures) or "no recovery rung available"
         raise Wedged(self.wedged_reason)
@@ -440,9 +494,10 @@ class Board:
         t_cut = time.monotonic()
         self.power.cycle(self.power_off_seconds if off_seconds is None else off_seconds)
         self._power_on_at = t_on = time.monotonic()
+        t_cut = getattr(self.power, "cut_at", None) or t_cut     # a C64 Ultimate's cut is the menu's Enter
         stream = self.link.stream
         if not stream.ended:
-            raise PowerUnavailable(STAYED_ON)
+            raise PowerUnavailable(getattr(self.power, "stayed_on", STAYED_ON))
         gone = stream.ended_at
         self.power_timings = {"off_s": round(t_on - t_cut, 2),
                               "left_usb_s": round(gone - t_cut, 2) if gone is not None else None,
@@ -458,6 +513,8 @@ class Board:
         lasts only until the C64 powers off."""
         if self._power_on_at:
             self.power_timings["menu_s"] = round(time.monotonic() - self._power_on_at, 2)
+        if isinstance(self.power, U64Power) and self.u64 is not None and not self.power.wait_up():
+            self.drop_u64("its REST did not answer again after the power cycle")
         if self.station.keyboard is not None:
             if self.kbd is not None:
                 self.kbd.close()
@@ -477,7 +534,10 @@ class Board:
         ``run --power-check``. Not a recovery, so not counted as one. The
         timings, in seconds: ``off_s`` the cut as the relay timed it,
         ``left_usb_s`` from the cut to the board leaving USB, ``usb_back_s``
-        and ``menu_s`` from power back to the board on USB and at the menu."""
+        and ``menu_s`` from power back to the board on USB and at the menu.
+        On a C64 Ultimate the cut is choosing Power Cycle, and ``off_s`` ends
+        when the Ultimate stopped answering, which is where the last two
+        count from."""
         if not self.station.has("power"):
             why = f" ({self.power_problem})" if self.power_problem else ""
             raise PowerUnavailable(f"station {self.station.id} lacks power{why}")

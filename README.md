@@ -67,6 +67,7 @@ own USB cable:
 | C64-USBKeyboard board | [C64-USBKeyboard](https://github.com/SensoriumEmbedded/C64-USBKeyboard#external-connections), which draws its wiring | Presses keys and RESTORE, resets the machine without the TR, switches a Kawari between PAL and NTSC, sets the TOD rate ("The keyboard board" below) |
 | Kawari | [VIC-II Kawari](https://github.com/randyrossi/vicii-kawari) | Runs a C64 in PAL or NTSC, as the keyboard board switches it |
 | Mains relay | [mains-relay](https://github.com/SensoriumEmbedded/mains-relay) | Cuts and restores the machine's mains ("Power control" below) |
+| C64 Ultimate | [1541ultimate](https://github.com/GideonZ/1541ultimate), the firmware family it runs | Resets and power-cycles the machine over the network ("A C64 Ultimate" below) |
 | Capture dongle | | Reads the screen by video and records the machine's audio |
 
 To add one:
@@ -126,7 +127,7 @@ reply:
 | `tod` is fitted | `tod_select` |
 | `menu` is fitted | `tr_button` |
 | `alt` is fitted | `tr_alt` |
-| `reset` is fitted | `ext_reset` |
+| `reset` is fitted | `ext_reset` (a C64 Ultimate has it from its REST) |
 | `kawari` and `reset` are fitted, on a machine with a Kawari, with `kawari_open` set | `region_switch` |
 
 It takes its power from the C64, so it is on USB only while the machine is
@@ -157,7 +158,7 @@ What the suite does with it:
 - **TOD.** When a station opens with its TeensyROM, the TOD line is set to
   the station's rate. `exec --no-link` leaves it as it is.
 - **Manufacturing test.** It resets the C64 and switches the standard in
-  place of the operator (steps 1 and 4 below).
+  place of the operator (steps 1 and 5 below).
 
 The board's own features (every protocol command and every fitted output)
 are checked by a script, not by the suite: `treadmill exec
@@ -223,6 +224,44 @@ the bootloader.
 
 `manual` asks whoever is at the bench, and only in an attended run
 (`--attended`); elsewhere the station has no `power`.
+
+### A C64 Ultimate
+
+A C64 Ultimate (or an Ultimate 64) is controlled over the network. The rig
+names it:
+
+- `u64_url`: its REST API, `http://<address>`. Nothing finds it by name,
+  so give it a fixed address (a DHCP reservation).
+- `u64_password`: its Network Password, when one is set.
+
+A station on such a rig opens with the Ultimate's REST checked
+(`/v1/info`; run.json's `station.u64` has its firmware), which gives it
+`u64_api`. When the station's machine is a `C64U` or a `U64`, it also gets
+`ext_reset`: REST's `machine:reset` resets the cartridge port too, and a
+TR+ senses it, so the recovery ladder's external reset and the
+external-reset tests use it as they use the keyboard board's. An Ultimate
+that doesn't answer takes both away, and the reason shows where the
+keyboard board's would.
+
+`[power] backend = "u64"` is the Ultimate's own power control:
+
+- A power cycle is the Power Cycle in the Ultimate's own menu, chosen
+  through its telnet menu (port 23). On a C64 Ultimate it has the ESP32
+  that owns the power rail switch the machine off and on again; REST has
+  no such call. The driver reads the highlighted item after every key and
+  refuses, with the screen it saw, rather than press Enter on anything
+  else. It knows the menu of Commodore's C64U firmware 1.1.0, whose tasks
+  menu opens with F1. The Ultimate times its own off period, so
+  `off_seconds` doesn't apply. On a C64 Ultimate with 1.1.0 the TR+ left
+  USB 1.1 s after Power Cycle was chosen and was back on USB at 4.5 s and
+  at its menu by 14 s; the Ultimate's REST was back at 11 s. A station
+  opens with the telnet port checked as well as REST, so an Ultimate whose
+  Telnet Service is off leaves the station without `power`, saying why.
+- `power off --latch` is REST's `machine:poweroff`. A C64 Ultimate doesn't
+  power up when its supply comes on, so only its power button switches it
+  on again: `power on` checks that a person did, and a run on a station
+  that is off fails at open, saying so.
+- There is no plain `off`.
 
 ## The hardware tests
 
@@ -728,12 +767,32 @@ and with it the REU's size):
    with the value to set. It gets one try a board: a C64 still in the wrong
    standard after it, or a keyboard board that does not answer (with a
    warning saying why), goes to the operator, who is asked to power off,
-   set the Kawari and power on. A `V` setting does not outlast a power
-   cycle: the keyboard board powers down with the C64, and J1 goes back to
-   open.
+   set the C64 to NTSC or switch to an NTSC machine, and power on. A `V`
+   setting does not outlast a power cycle: the keyboard board powers down
+   with the C64, and J1 goes back to open.
 2. Firmware: the version and build stamp equal the factory hex's, with no
    tag and no `*`.
-3. External Ports: first the TR+ must have the USB thumb drive mounted
+3. Extension host: the Settings menu's Installed Extension page, read by
+   DMA, names the host the factory hex puts in the extension slot: its
+   name, ABI and services, as `MHS MPE  ABI 2  services $0020` (case and
+   runs of spaces aside). A factory hex is the release firmware plus a host
+   in the slot, with the release's version and build stamp, so this is the
+   step that tells a factory board from one flashed with the release hex.
+   It reads no host version and no bytes, so an older build of the same
+   host with the same ABI and services passes. A profile whose hex fills
+   no slot expects `None installed.`. The session's first lines name the
+   host expected. The same page then lists the SD card's `/VMS` packages as
+   the firmware finds them against that host: a row per folder with the
+   file types it registers, then whatever would refuse a launch (a module
+   or client file bad or missing, a service the host lacks, a code base it
+   cannot take, a file type two packages claim). The SD root step sees only
+   the card's top level, so this is the check that the packages load. The
+   rows are held to `vms_golden` (`vms_packages.screen.txt` beside the
+   profile), taken from a good board; the last-launch row (` Msg: ...`) is
+   the board's own history and is left out. With no golden the board fails
+   here and leaves its rows in its evidence folder, to check and copy into
+   place; `--snapshot-vms` (setup step 2) writes it from one board instead.
+4. External Ports: first the TR+ must have the USB thumb drive mounted
    (its root lists), within 10 s: the test itself gives the drive 1.5 s,
    which a stick still coming up after power-on misses. Then the built-in
    test passes after the operator presses MENU
@@ -768,7 +827,7 @@ and with it the REU's size):
    every frame lost, `epc_timeout_s` is added. `epc_timeout_s` (180 s)
    starts when video shows the prompt. A C64 whose jiffy clock stands
    still for 1 s under the LED questions fails then.
-4. External reset: the station's keyboard board pulses the C64's /RESET
+5. External reset: the station's keyboard board pulses the C64's /RESET
    when its reset output is fitted; otherwise, or when it does not answer
    (with a warning saying why), the operator presses the C64's reset
    button, asked on the C64's bottom row as well as on the console. The
@@ -776,7 +835,7 @@ and with it the REU's size):
    C64 resets whether the TR+ senses it or not: its screen changing with
    no `Button detected` 2 s later fails the step then, not at
    `reset_timeout_s`.
-5. Expansion Port: the built-in test passes `xpt_passes` times. A pass that
+6. Expansion Port: the built-in test passes `xpt_passes` times. A pass that
    stops at its address tests, which report on screen only, fails on the
    screen's reason as soon as its prompt shows. A C64 that stops mid-test
    fails the pass as serial shows it: the TR+'s `Sout Timeout!` (a message
@@ -790,8 +849,8 @@ and with it the REU's size):
    second DMA read and video say whether it is in the C64's screen memory
    (the C64 read the TR+'s message text wrong) or in the TR+'s first read
    only. Either way the bus dropped a bit, so it is never retried.
-6. SD root: the card's root matches the master image's snapshot.
-7. REU: hot key 2 launches the REU checker with a 512K REU. Its text is
+7. SD root: the card's root matches the master image's snapshot.
+8. REU: hot key 2 launches the REU checker with a 512K REU. Its text is
    yellow and green on grey, which video cannot read reliably, so the
    verdict is its colors. Once it is up (its border green) a red cell in its
    bank map (one cell per 64 KB) fails at once; otherwise, when the map has
@@ -814,7 +873,9 @@ board adds:
 
 - a row to the profile's `log` (`data/mfg/boards.csv`): start time, chip id,
   firmware, result, the failed step and reason, every step's result and the
-  LED answers;
+  LED answers. A log started under an older column list is rewritten under
+  the current one before the row goes in, its rows kept and the new
+  columns blank in them;
 - a folder under `reports/<run>/boards/` with its serial log, every screen
   read, on a failure the capture's last 3 s before it was found
   (`frames.png`), and `result.json`, whose `waits` holds the seconds each
@@ -829,7 +890,15 @@ Setting it up, once:
 1. Copy `data/mfg/trplus.example.toml` to `data/mfg/trplus.toml` and point
    `factory_hex` at the factory hex.
 2. Run `treadmill mfg --snapshot-sd <master image folder>`, which writes
-   `sd_root.json` beside the profile.
+   `sd_root.json` beside the profile. Then, with the test C64 off, run
+   `treadmill mfg --station <id> --snapshot-vms` and power on a board that
+   passed the test, with a card made from that image: it reads the
+   Installed Extension page as step 3 does, lists the package rows and
+   what changed from the golden, and writes `vms_packages.screen.txt`, the
+   old one kept as `.bak`. It refuses a board whose firmware or host is not
+   the factory hex's, and a page that lists no package or one the firmware
+   refuses (`!`), and writes nothing then. Take both again for each new SD
+   card image, and read the rows it lists before the next session.
 3. If the test machine has a keyboard board, name it in the station's
    `[keyboard]` table ("The keyboard board" above); without one the
    operator presses reset and sets the standard.

@@ -124,7 +124,7 @@ def test_keyboard_caps_follow_what_is_fitted(lab: Path, fitted, has_kawari, kawa
 
 @pytest.mark.parametrize("rig, match", [
     ('id = "r"\nregion_switch = "kawari"\n', "keyboard board switches a Kawari"),
-    ('id = "r"\nregion_switch = "relay"\n', "the one value"),
+    ('id = "r"\nregion_switch = "u64"\n', "region_switch is gone: a C64 Ultimate switches its own standard"),
     ('id = "r"\n[keys]\nbackend = "usbkeyboard"\nport = "COM8"\n', "station file now"),
 ])
 def test_old_rig_keyboard_settings_say_where_they_went(tmp_path: Path, rig, match):
@@ -239,3 +239,22 @@ def test_inline_machine_without_registry(tmp_path: Path):
     st = load_station("s", tmp_path)
     assert isinstance(st, Station) and st.has("c128") and not st.has("video")
     assert capabilities(st) == st.caps
+
+
+@pytest.mark.parametrize("model, region, u64_url, granted, refused", [
+    ("C64U", "switchable", "http://u64.invalid", {"c64u", "u64_api", "ext_reset", "region_switch"}, set()),
+    ("C64U", "NTSC", "http://u64.invalid", {"c64u", "u64_api", "ext_reset"}, {"region_switch"}),   # the owner fixed it
+    ("U64", "switchable", "http://u64.invalid", {"c64u", "u64_api", "ext_reset", "region_switch"}, set()),
+    ("C64", "switchable", "http://u64.invalid", {"u64_api"}, {"c64u", "ext_reset", "region_switch"}),  # not an Ultimate
+    ("C64U", "switchable", None, {"c64u"}, {"u64_api", "ext_reset", "region_switch"}),            # no REST to switch by
+])
+def test_an_ultimate_s_caps_follow_its_rig_s_url_and_its_region(lab: Path, model, region, u64_url, granted, refused):
+    """A C64 Ultimate switches its own standard over the REST API the rig
+    names, when the station says the machine's region is switchable."""
+    from dataclasses import replace
+
+    st = load_station("rigA-sys1-trplus", lab)
+    st = replace(st, rig=replace(st.rig, u64_url=u64_url), keyboard=None,
+                 machine=replace(st.machine, model=model, region=region, has_kawari=False))
+    caps = capabilities(st)
+    assert granted <= caps and not (refused & caps), sorted(caps)

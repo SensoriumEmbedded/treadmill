@@ -40,7 +40,7 @@ treadmill run --station <id> --fw ref=main           # build main for the board,
 treadmill run --station <id> --caps-mask dma,reset_sense,keys_kernal   # the plain-TR tier on a TR+ station
 treadmill run --station <id> --fw ref=main --define Dbg_SerTimChg --tests tests/debug
 treadmill run --station <id> -- -k "identity or reset" -x            # after --, pytest's own arguments
-treadmill run --station <id> --region both           # a Kawari station: the tests in PAL, then in NTSC
+treadmill run --station <id> --region both           # a Kawari or C64 Ultimate station: the tests in PAL, then in NTSC
 treadmill exec --station <id> scripts/example.py     # a script with the station's objects as globals
 treadmill exec --no-link --station <id> <script>     # the same without opening the TeensyROM
 treadmill shell --station <id>                       # the same names at a Python prompt
@@ -128,7 +128,7 @@ reply:
 | `menu` is fitted | `tr_button` |
 | `alt` is fitted | `tr_alt` |
 | `reset` is fitted | `ext_reset` (a C64 Ultimate has it from its REST) |
-| `kawari` and `reset` are fitted, on a machine with a Kawari, with `kawari_open` set | `region_switch` |
+| `kawari` and `reset` are fitted, on a machine with a Kawari, with `kawari_open` set | `region_switch` (a C64 Ultimate whose `region` is `switchable` has it from its REST) |
 
 It takes its power from the C64, so it is on USB only while the machine is
 on. A station whose keyboard board does not answer opens without these
@@ -242,6 +242,24 @@ TR+ senses it, so the recovery ladder's external reset and the
 external-reset tests use it as they use the keyboard board's. An Ultimate
 that doesn't answer takes both away, and the reason shows where the
 keyboard board's would.
+
+When the station file gives such a machine `region = "switchable"`, the
+station gets `region_switch` too. The Ultimate's System Mode setting
+(`U64 Specific Settings` in its configs API) is set to `PAL` or `NTSC` over
+REST. The firmware reclocks the machine for the new standard at once but
+does not reset the C64, and the TeensyROM measures the standard only when
+its menu starts, so the switch resets the C64 (by REST, which a TR+ senses;
+a plain TR resets it itself), waits for the menu and reads the standard
+from the TR's banner, as it does after the keyboard board's `V`. `run
+--region PAL|NTSC|both` and `compare --region` then work as on a Kawari
+station, and the picture reads with the standard's own calibration and
+glyph bank, so a switchable Ultimate is calibrated and harvested once in
+each. The change lives in the Ultimate's memory: a power cycle brings back
+the mode saved in its flash, and the run sets its `--region` again, as it
+does on a Kawari; nothing here writes the Ultimate's flash. A station file
+that gives the machine a fixed `region` says its owner wants it so, and the
+station has no `region_switch`. An Ultimate that doesn't answer takes the
+capability away with the others.
 
 `[power] backend = "u64"` is the Ultimate's own power control:
 

@@ -16,6 +16,14 @@ off USB, as the machine's power going would, and REST stops answering:
 a closed connection, no reply. Power Cycle brings both back on its own, on
 the real one's timing times ``time_scale``; after a power off only
 ``press_power_button()`` does.
+
+The configs API has the one category treadmill reads, ``U64 Specific
+Settings``, with System Mode as firmware 1.1.0 lists it. Setting it reclocks
+the fake TeensyROM's C64 at once (its banner says the new standard from the
+next version reply on, as the real one's does once the C64 is reset), and
+lives in memory: a Power Cycle brings back ``saved_mode``, the one "in
+flash". ``ignores_mode=True`` is an Ultimate that answers the PUT and stays
+in its standard; ``configs=False`` one whose firmware has no configs route.
 """
 
 from __future__ import annotations
@@ -26,7 +34,7 @@ import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from treadmill.station.u64 import U64
 
@@ -44,6 +52,10 @@ OFF_AT, TR_BACK_AT, REST_BACK_AT = 1.0, 4.5, 10.8
 SELECTED, OTHER = b"\x1b[0;37;1m\x1b[27m", b"\x1b[27m\x1b[0;31;2m"
 INFO = {"product": "C64 Ultimate", "firmware_version": "1.1.0", "fpga_version": "122", "core_version": "1.49",
         "hostname": "C64-Ultimate-FAKE", "unique_id": "000000", "errors": []}
+CATEGORIES = ["Audio Mixer", "U64 Specific Settings", "C64 and Cartridge Settings", "Network Settings"]
+SYSTEM_MODES = ["PAL", "NTSC", "PAL-60", "NTSC-50", "PAL-60/L", "NTSC-50/L"]
+U64_SETTINGS = {"C64U Model": "Starlight Edition", "HDMI Scan Resolution": "PC 1024 x 768", "Turbo Control": "Off",
+                "CPU Speed": " 1"}
 
 
 def _at(y: int, x: int) -> bytes:
@@ -72,8 +84,14 @@ class _Menu:
 class FakeUltimate:
     def __init__(self, tr=None, *, password: str | None = None, f1_opens: bool = True,
                  power_items: list[str] | None = None, time_scale: float = 0.02, ignores_power: bool = False,
-                 info: dict | None = None, telnet: bool = True):
+                 info: dict | None = None, telnet: bool = True, system_mode: str = "NTSC", ignores_mode: bool = False,
+                 configs: bool = True):
         self.tr = tr
+        self.system_mode = system_mode              # System Mode as the machine runs it
+        self.saved_mode = system_mode               # the one in flash: back after a power cycle
+        self.ignores_mode = ignores_mode            # answers the PUT and stays in its standard
+        self.configs = configs                      # the configs route exists
+        self.mode_sets: list[str] = []              # every value the PUT was given
         self.password = password
         self.f1_opens = f1_opens
         self.power_items = list(POWER if power_items is None else power_items)
@@ -164,6 +182,7 @@ class FakeUltimate:
             time.sleep(OFF_AT * s)
             self._machine_off()
             time.sleep((TR_BACK_AT - OFF_AT) * s)
+            self._apply_mode(self.saved_mode)
             self._tr_on()
             time.sleep((REST_BACK_AT - TR_BACK_AT) * s)
             self.up = True
@@ -186,6 +205,33 @@ class FakeUltimate:
     def reset(self) -> None:
         if self.tr is not None:
             self.tr.external_reset()
+
+    # -- the configs ---------------------------------------------------------------------------
+
+    def _apply_mode(self, mode: str) -> None:
+        self.system_mode = mode
+        if self.tr is not None and mode in ("PAL", "NTSC"):
+            self.tr.set_video(mode)
+
+    def set_system_mode(self, value: str) -> str | None:
+        """The PUT: the error the firmware would answer with, or None."""
+        self.mode_sets.append(value)
+        for mode in SYSTEM_MODES:
+            if mode.lower() == value.lower():
+                if not self.ignores_mode:
+                    self._apply_mode(mode)
+                return None
+        return f"Value '{value}' is not a valid choice for item System Mode"
+
+    def config_values(self) -> dict:
+        return {"U64 Specific Settings": {**U64_SETTINGS, "System Mode": self.system_mode}}
+
+    def config_item(self, item: str) -> dict | None:
+        if item == "System Mode":
+            return {"current": self.system_mode, "values": list(SYSTEM_MODES), "default": "PAL"}
+        if item in U64_SETTINGS:
+            return {"current": U64_SETTINGS[item], "default": U64_SETTINGS[item]}
+        return None
 
     # -- the telnet menu ---------------------------------------------------------------------
 
@@ -221,9 +267,14 @@ class _Http(BaseHTTPRequestHandler):
         if ult.password and self.headers.get("X-Password") != ult.password:
             self._reply(403, {"errors": ["Forbidden."]})
             return
-        path = urlsplit(self.path).path
+        split = urlsplit(self.path)
+        path = unquote(split.path)
+        query = {k: v[-1] for k, v in parse_qs(split.query).items()}
         ult.calls.append((method, path))
-        if (method, path) == ("GET", "/v1/version"):
+        if path.startswith("/v1/configs") and ult.configs:
+            self._configs(method, path[len("/v1/configs"):].strip("/").split("/") if path != "/v1/configs" else [],
+                          query)
+        elif (method, path) == ("GET", "/v1/version"):
             self._reply(200, {"version": "0.1", "errors": []})
         elif (method, path) == ("GET", "/v1/info"):
             self._reply(200, ult.info)
@@ -235,6 +286,33 @@ class _Http(BaseHTTPRequestHandler):
             self._reply(200, {"errors": []})
         else:
             self._reply(404, None)
+
+    def _configs(self, method: str, parts: list[str], query: dict) -> None:
+        """The configs route as firmware 1.1.0 answers it, for the one
+        category the fake has; names are matched exactly, not as patterns."""
+        ult: FakeUltimate = self.server.ult  # type: ignore[attr-defined]
+        if method == "GET":
+            if not parts:
+                self._reply(200, {"categories": CATEGORIES, "errors": []})
+            elif parts[0] != "U64 Specific Settings":
+                self._reply(404, {"errors": [f"No configuration category matches '{parts[0]}'."]})
+            elif len(parts) == 1:
+                self._reply(200, {**ult.config_values(), "errors": []})
+            else:
+                item = ult.config_item(parts[1])
+                self._reply(200, {"U64 Specific Settings": {parts[1]: item} if item else {}, "errors": []})
+        elif method == "PUT" and len(parts) == 2 and "value" in query:
+            if parts[0] != "U64 Specific Settings":
+                self._reply(404, {"errors": [f"There is no config category that matches '{parts[0]}'"]})
+            elif parts[1] != "System Mode":
+                self._reply(404, {"errors": [(f"Item '{parts[1]}' not found in this configuration category "
+                                              "[U64 Specific Settings].")]})
+            else:
+                error = ult.set_system_mode(query["value"])
+                self._reply(400 if error else 200, {"errors": [error] if error else []})
+        else:
+            self._reply(400, {"errors": [("When using the 'value' argument, the path should have two elements; "
+                                          "the config category and the config item name.")]})
 
     def do_GET(self) -> None:
         self._serve("GET")

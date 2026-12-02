@@ -24,7 +24,7 @@ def test_example_rig_and_station_load(tmp_path: Path):
 
     st = load_station("example", tmp_path)
     assert st.rig.id == "rigA" and st.rig.capture is not None
-    assert st.rig.power is None and st.rig.region_switch is None and st.keyboard is None
+    assert st.rig.power is None and st.rig.u64_url is None and st.keyboard is None
     assert st.machine.nickname == "bench-a" and st.machine.boot_timeout_s == 60.0
     assert st.tr.uid == "00000000"
     assert st.settings_baseline == {"tcp_listener": False, "reset_detect": True, "autolaunch": "none",

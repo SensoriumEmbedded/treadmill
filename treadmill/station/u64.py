@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Callable
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from treadmill.errors import EXIT_NO_STATION, TreadmillError
 
@@ -35,6 +35,8 @@ QUIET_S = 0.4               # the menu draws a key's reply in one burst; this lo
 KEY_S = 5.0                 # the longest a key's reply may take
 MAX_ITEMS = 40              # more Downs than any menu has items: the walk has gone round
 POWER_CYCLE = ("Power & Reset", "Power Cycle")
+# The video standard, in the configs API: category and item (``/v1/configs/U64 Specific Settings/System Mode``).
+SYSTEM_MODE = ("U64 Specific Settings", "System Mode")
 
 KEYS = {"F1": b"\x1b[11~", "UP": b"\x1b[A", "DOWN": b"\x1b[B", "RIGHT": b"\x1b[C", "LEFT": b"\x1b[D",
         "ENTER": b"\r"}
@@ -128,6 +130,46 @@ class U64:
 
     def poweroff(self) -> None:
         self._request("PUT", "/v1/machine:poweroff")
+
+    def config_item(self, category: str, item: str) -> dict:
+        """``GET /v1/configs/<category>/<item>``: the item in full, as
+        ``{"current": ..., "values": [...], "default": ...}`` (an enumeration)
+        or with ``min``, ``max`` and ``format`` (a number)."""
+        path = f"/v1/configs/{quote(category)}/{quote(item)}"
+        body = self._request("GET", path)
+        try:
+            return json.loads(body)[category][item]
+        except (ValueError, KeyError, TypeError):
+            raise U64Error(f"the C64 Ultimate's {path} did not describe the item: {body[:120]!r}",
+                           answered=True) from None
+
+    def system_mode(self) -> str:
+        """The System Mode setting's current value: ``PAL``, ``NTSC`` or one
+        of the hybrids (``PAL-60``, ``NTSC-50``, ``PAL-60/L``, ``NTSC-50/L``)."""
+        return str(self.config_item(*SYSTEM_MODE)["current"])
+
+    def set_system_mode(self, standard: str) -> None:
+        """Set the Ultimate's System Mode to ``PAL`` or ``NTSC``, in memory.
+
+        The setting is ``U64 Specific Settings`` / ``System Mode`` (seen on a
+        C64 Ultimate with firmware 1.1.0 on 2026-12-01: values PAL, NTSC,
+        PAL-60, NTSC-50, PAL-60/L, NTSC-50/L; default PAL). The PUT answers
+        once the change has been applied: the firmware's ``at_close_config``
+        runs the U64 configurator's ``effectuate_settings``, which sets the
+        machine's clock PLL for the new standard, the VIC's video format and
+        the HDMI mode (``u64_config.cc``). It does not reset the C64, which
+        keeps running under the new clock, and the TeensyROM measures the
+        standard only when it starts its menu, so the caller resets the C64
+        afterwards (``machine:reset``, which a TR+ senses) and reads the
+        standard from the TR's banner. The change lives in memory: a power
+        cycle brings back the mode saved in flash, and nothing here calls
+        ``configs:save_to_flash``, so the machine's own setting is left as
+        its owner saved it."""
+        standard = standard.upper()
+        if standard not in ("PAL", "NTSC"):
+            raise ValueError(f"System Mode {standard!r}; PAL or NTSC")
+        category, item = SYSTEM_MODE
+        self._request("PUT", f"/v1/configs/{quote(category)}/{quote(item)}", {"value": standard})
 
     def telnet_answers(self, timeout: float = 2.0) -> bool:
         """The telnet menu takes a connection; it is closed at once, before

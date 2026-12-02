@@ -560,11 +560,20 @@ class Board:
 
     def reconnect_after_drop(self, timeout: float) -> None:
         """The port dropping because the caller made it (a launch the main
-        image hands to the minimal one): wait up to ``timeout`` for it, then
-        reconnect. Not a recovery, so not counted as one."""
+        image hands to the minimal one, a reset out of it): wait up to
+        ``timeout`` for it, then reconnect. Not a recovery, so not counted as
+        one. The drop is the stream ending, or the next image announcing
+        itself on the old handle: a TR+ was back on USB about 230 ms after it
+        left (a C64 Ultimate station, 2026-12-02), and Windows kept the open
+        handle valid across that nine times out of ten, so the stream never
+        ended while the minimal image's text kept arriving on it."""
         assert self.reconnect_hook is not None
-        deadline = time.monotonic() + timeout
-        while not self.link.stream.ended:
+        stream = self.link.stream
+        since = time.monotonic() - 0.25      # a banner that landed between the caller's command and this call
+        deadline = since + 0.25 + timeout
+        while not stream.ended:
+            if b"is on-line" in stream.tap.since(since):
+                break
             if time.monotonic() > deadline:
                 raise LinkError(f"the port did not drop within {timeout:g} s")
             time.sleep(0.1)

@@ -140,7 +140,7 @@ def test_the_records_carry_what_the_warm_up_rested_on(monkeypatch):
     from treadmill.report import describe_station
     st = SimpleNamespace(id="s1", machine=SimpleNamespace(id="24", model="C64", region="PAL"),
                          tr=SimpleNamespace(kind="tr-plus", uid="1"), port_setup="direct", rig=SimpleNamespace(
-                             id="rigA", power=None), standard="PAL", caps=frozenset(), keyboard=None)
+                             id="rigA", power=None, u64_url=None), standard="PAL", caps=frozenset(), keyboard=None)
     board = SimpleNamespace(station=st, banner=None, kbd=None, kbd_problem=None)
     assert context_for(board)["warm_up"] is None and describe_station(board)["warm_up"] is None
     warmup.hand_on(warmup.warmup_for(now=NOW, minutes=30, since=NOW - timedelta(minutes=40)))

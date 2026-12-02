@@ -131,6 +131,21 @@ class U64:
     def poweroff(self) -> None:
         self._request("PUT", "/v1/machine:poweroff")
 
+    def read_memory(self, address: int, length: int = 256) -> bytes:
+        """``machine:readmem``: ``length`` bytes from ``address`` by the
+        Ultimate's own DMA on the cartridge bus, so it works whatever
+        image the TR runs (MinimalBoot refuses the TR's). What comes back
+        under a ROM or an IO register follows the bank configuration at
+        the moment of the read, and the counters a program keeps are read
+        as it runs, the same as the TR's DMA read."""
+        if not 0 <= address <= 0xFFFF or not 1 <= length <= 0x10000 - address:
+            raise ValueError(f"a read of {length} bytes at ${address:04X} is outside $0000-$FFFF")
+        data = self._request("GET", "/v1/machine:readmem", {"address": f"{address:04X}", "length": length})
+        if len(data) != length:
+            raise U64Error(f"the C64 Ultimate answered {len(data)} bytes to a read of {length} at ${address:04X}",
+                           answered=True)
+        return data
+
     def config_item(self, category: str, item: str) -> dict:
         """``GET /v1/configs/<category>/<item>``: the item in full, as
         ``{"current": ..., "values": [...], "default": ...}`` (an enumeration)

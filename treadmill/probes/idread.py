@@ -31,6 +31,11 @@ SHOW_DIGITS = {**{0x30 + i: i for i in range(10)}, **{0x01 + i: 10 + i for i in 
 SHOW_READS = 5
 
 
+def unpack_counters(b: bytes) -> tuple[int, int, int, float]:
+    """The eight bytes at ``IDREAD_RESULTS``: (passes, wrong ROM reads, wrong IO2 reads, when they were read)."""
+    return b[0] | b[1] << 8, b[2] | b[3] << 8 | b[4] << 16, b[5] | b[6] << 8 | b[7] << 16, time.monotonic()
+
+
 class IdReadProbe:
     """idread.a, an EasyFlash cartridge, reads its own ROM and the EasyFlash
     handler's IO2 page on the C64 and counts wrong answers per path; a
@@ -88,9 +93,7 @@ class IdReadProbe:
         raise SweepError("idread is not running on the C64: its pass counter does not move")
 
     def counters(self) -> tuple[int, int, int, float]:
-        """(passes, wrong ROM reads, wrong IO2 reads, when they were read)."""
-        b = self.board.link.read_memory(IDREAD_RESULTS, 8)
-        return b[0] | b[1] << 8, b[2] | b[3] << 8 | b[4] << 16, b[5] | b[6] << 8 | b[7] << 16, time.monotonic()
+        return unpack_counters(self.board.link.read_memory(IDREAD_RESULTS, 8))
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
         if self._stalled:
@@ -142,9 +145,11 @@ class MinimalIdReadProbe(IdReadProbe):
     """idread under MinimalBoot, the image large EasyFlash cartridges run
     in. ``program`` is idread built with SHOW; the probe adds a bank-64 chip,
     launches it, follows the board's USB as it restarts in MinimalBoot, and
-    reads the counters off the screen by video. It changes the image the
-    knobs belong to, so the sweep sets it up before it reads the defaults
-    (``changes_image``), and the teardown resets back to the main image."""
+    reads the counters at ``$C000`` through a C64 Ultimate's own DMA where
+    the station has one (``u64_api``), else off the screen by video. It
+    changes the image the knobs belong to, so the sweep sets it up before
+    it reads the defaults (``changes_image``), and the teardown resets back
+    to the main image."""
 
     changes_image = True
 
@@ -155,7 +160,14 @@ class MinimalIdReadProbe(IdReadProbe):
         self.screen = screen
         self.name = "idread-minimal" + ("-usbload" if usb_load else "")
 
+    def _by_ultimate(self) -> bool:
+        return self.board.u64 is not None and self.board.station.has("u64_api")
+
     def counters(self) -> tuple[int, int, int, float]:
+        if self._by_ultimate():
+            # The Ultimate's HDMI capture reads a 6 as a G or a b and an 8 as a b (C64 Ultimate, NTSC,
+            # 2026-12-02), and a digit the loop keeps for seconds never reads whole; its DMA is exact.
+            return unpack_counters(self.board.u64.read_memory(IDREAD_RESULTS, 8))
         for _ in range(SHOW_READS):
             read = self.screen.read_video()
             values = []
@@ -171,9 +183,9 @@ class MinimalIdReadProbe(IdReadProbe):
         raise SweepError("idread's counters on the top row do not read whole")
 
     def setup(self) -> None:
-        if not self.screen.has_video:
+        if not self.screen.has_video and not self._by_ultimate():
             raise SweepError("the MinimalBoot idread probe reads its counters by video: the station needs a "
-                             "capture, its calibration and a glyph bank")
+                             "capture, its calibration and a glyph bank (or a C64 Ultimate's REST API)")
         self.board.ensure_menu()
         link = self.board.link
         link.push_file(with_minimal_chip(self.program.read_bytes()), self.remote, self.drive)

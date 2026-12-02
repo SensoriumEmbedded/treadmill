@@ -128,6 +128,22 @@ def test_rest_calls_and_their_failures():
         u.stop()
 
 
+def test_read_memory_is_the_ultimate_s_own_dma_read_of_the_c64():
+    """``machine:readmem`` answers the bytes as a binary attachment, whatever
+    image the TR runs; the client checks the address and the length first
+    and the count of bytes that came back."""
+    u = FakeUltimate().start()
+    try:
+        c = u.client()
+        u.memory[0xC000:0xC008] = bytes([0x20, 0x01, 0xF3, 0x0D, 0x00, 0xF9, 0x06, 0x00])
+        assert c.read_memory(0xC000, 8) == bytes([0x20, 0x01, 0xF3, 0x0D, 0x00, 0xF9, 0x06, 0x00])
+        assert c.read_memory(0xFFFF, 1) == bytes(1) and ("GET", "/v1/machine:readmem") in u.calls
+        for address, length in ((0x10000, 1), (0xFFFF, 2), (0xC000, 0)):
+            with pytest.raises(ValueError, match="outside"):
+                c.read_memory(address, length)
+    finally:
+        u.stop()
+
 def test_a_password_goes_with_every_call_and_to_the_telnet_prompt():
     u = FakeUltimate(password="sesame").start()
     try:

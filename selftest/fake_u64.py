@@ -102,6 +102,7 @@ class FakeUltimate:
         self.up = True                            # REST and telnet answer
         self.latched = False                      # powered off until the button
         self.calls: list[tuple[str, str]] = []
+        self.memory = bytearray(65536)          # what machine:readmem answers from
         self.chosen: list[str] = []
         self.keys: list[str] = []
         self._conns: list[socket.socket] = []
@@ -284,8 +285,36 @@ class _Http(BaseHTTPRequestHandler):
         elif (method, path) == ("PUT", "/v1/machine:poweroff"):
             ult.power_off()
             self._reply(200, {"errors": []})
+        elif (method, path) == ("GET", "/v1/machine:readmem"):
+            self._readmem(query)
         else:
             self._reply(404, None)
+
+    def _readmem(self, query: dict) -> None:
+        """``machine:readmem`` as firmware 1.1.0 answers it: the bytes as a
+        binary attachment, from the fake's own 64 KB."""
+        ult: FakeUltimate = self.server.ult  # type: ignore[attr-defined]
+        try:
+            address = int(query["address"], 16)
+            assert 0 <= address <= 0xFFFF
+        except (KeyError, ValueError, AssertionError):
+            self._reply(400, {"errors": ["Invalid address"]})
+            return
+        try:
+            length = int(query.get("length", "256"))
+            assert 1 <= length <= 65536
+        except (ValueError, AssertionError):
+            self._reply(400, {"errors": ["Invalid length"]})
+            return
+        if address + length > 65536:
+            self._reply(400, {"errors": ["Memory read exceeds location $FFFF"]})
+            return
+        data = bytes(ult.memory[address:address + length])
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _configs(self, method: str, parts: list[str], query: dict) -> None:
         """The configs route as firmware 1.1.0 answers it, for the one

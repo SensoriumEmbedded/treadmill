@@ -35,7 +35,7 @@ CAPS = frozenset({
     "tod_select",     # the keyboard board drives the 50/60 Hz TOD line
     "ext_reset",      # the C64 is reset with no help from the TR: the keyboard board's /RESET, or a C64U's REST
     "power",          # the rig can cut and restore the machine's mains
-    "region_switch",  # the machine's video standard can be switched (a Kawari by the keyboard board, or a U64)
+    "region_switch",  # the machine's video standard can be switched: a Kawari by the keyboard board, a C64U by REST
     "c128",           # the machine is a C128
     "c64u",           # the machine is a C64 Ultimate
     "u64_api",        # the Ultimate REST API is reachable
@@ -96,7 +96,6 @@ class Rig:
     id: str
     capture: CaptureSpec | None = None
     power: PowerSpec | None = None
-    region_switch: str | None = None   # u64: the Ultimate switches its own standard (a Kawari's is the keyboard board's)
     scope: bool = False
     u64_url: str | None = None         # the Ultimate's REST base URL, when the machine is one
     # Its Network Password, when one is set (REST's X-Password, telnet's prompt). Out of the repr, which a failing
@@ -200,8 +199,6 @@ def capabilities(station: Station, *, listener_on: bool = False,
             caps.add("region_switch")
     if rig.power is not None and rig.power.backend != "none":
         caps.add("power")
-    if rig.region_switch == "u64" and machine.region.lower() == "switchable":
-        caps.add("region_switch")
     if tr.tcp_host and listener_on:
         caps.add("tcp")
     if machine.is_c128:
@@ -212,6 +209,8 @@ def capabilities(station: Station, *, listener_on: bool = False,
         caps.add("u64_api")
         if machine.is_c64u:
             caps.add("ext_reset")       # REST's machine:reset resets the cartridge port too, and a TR+ senses it
+            if machine.region.lower() == "switchable":
+                caps.add("region_switch")   # its System Mode, set over REST; a fixed region says the owner wants it so
     if rig.scope:
         caps.add("scope")
     if rig.mcp_checkout:

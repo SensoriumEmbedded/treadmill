@@ -32,7 +32,7 @@ from treadmill.link.trlink import NotAllowed
 from treadmill.link.banner import Banner
 from treadmill.link.state import MENU_READY, State, derive_state
 from treadmill.link.unsolicited import EventLog
-from treadmill.station.kawari import KawariError, set_standard
+from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigLock
 from treadmill.station.model import Station
@@ -139,7 +139,7 @@ class Board:
     power_problem: str | None = None     # why the station's power control is off, when its rig has one
     power_state: str | None = None       # the relay channel's state when the station opened
     power_timings: dict[str, float | None] = field(default_factory=dict)   # the last power cycle's
-    region: str | None = None            # the run's --region, which a power cycle undoes on a Kawari
+    region: str | None = None            # the run's --region, which a power cycle undoes (a Kawari, a C64U alike)
     u64: U64 | None = None               # the C64 Ultimate the machine is, when its REST answered at open
     u64_problem: str | None = None       # why it isn't, when the rig names one
     u64_info: dict = field(default_factory=dict)    # its /v1/info at open
@@ -243,11 +243,12 @@ class Board:
         self.u64 = client
 
     def drop_u64(self, why: str) -> None:
-        """Go on without the Ultimate's REST: ``u64_api`` off, and the
-        external reset with it unless the keyboard board gives one."""
+        """Go on without the Ultimate's REST: ``u64_api`` and the region
+        switch off, and the external reset with them unless the keyboard
+        board gives one."""
         self.u64, self.u64_problem = None, why
         kbd_reset = self.kbd is not None and "reset" in (self.station.kbd_fitted or ())
-        self.mask({"u64_api"} if kbd_reset else {"u64_api", "ext_reset"})
+        self.mask({"u64_api", "region_switch"} if kbd_reset else {"u64_api", "region_switch", "ext_reset"})
 
     def check_power(self) -> None:
         """The rig's power control answers before the run needs it: a mains
@@ -442,7 +443,7 @@ class Board:
                 self.recoveries.append(name)
                 return
             except (LinkError, TransportError, PowerUnavailable, Refused, NotFound, KbdError, NotAllowed,
-                    KawariError, FlashError, U64Error) as e:    # a reboot that strands the board: the power rung is next
+                    RegionError, FlashError, U64Error) as e:    # a reboot that strands the board: the power rung is next
                 failures.append(f"{name}: {e}")
         self.wedged_reason = "; ".join(failures) or "no recovery rung available"
         raise Wedged(self.wedged_reason)
@@ -509,8 +510,9 @@ class Board:
     def after_power_cycle(self) -> None:
         """Once the menu is back after a mains cycle, put back what the cycle
         undid: the keyboard board, which powers from the machine, with its
-        TOD line, and the run's ``--region`` on a Kawari, whose ``V`` setting
-        lasts only until the C64 powers off."""
+        TOD line, and the run's ``--region``: a Kawari's ``V`` setting lasts
+        only until the C64 powers off, and a C64 Ultimate comes back in the
+        System Mode saved in its flash."""
         if self._power_on_at:
             self.power_timings["menu_s"] = round(time.monotonic() - self._power_on_at, 2)
         if isinstance(self.power, U64Power) and self.u64 is not None and not self.power.wait_up():
@@ -558,11 +560,20 @@ class Board:
 
     def reconnect_after_drop(self, timeout: float) -> None:
         """The port dropping because the caller made it (a launch the main
-        image hands to the minimal one): wait up to ``timeout`` for it, then
-        reconnect. Not a recovery, so not counted as one."""
+        image hands to the minimal one, a reset out of it): wait up to
+        ``timeout`` for it, then reconnect. Not a recovery, so not counted as
+        one. The drop is the stream ending, or the next image announcing
+        itself on the old handle: a TR+ was back on USB about 230 ms after it
+        left (a C64 Ultimate station, 2026-12-02), and Windows kept the open
+        handle valid across that nine times out of ten, so the stream never
+        ended while the minimal image's text kept arriving on it."""
         assert self.reconnect_hook is not None
-        deadline = time.monotonic() + timeout
-        while not self.link.stream.ended:
+        stream = self.link.stream
+        since = time.monotonic() - 0.25      # a banner that landed between the caller's command and this call
+        deadline = since + 0.25 + timeout
+        while not stream.ended:
+            if b"is on-line" in stream.tap.since(since):
+                break
             if time.monotonic() > deadline:
                 raise LinkError(f"the port did not drop within {timeout:g} s")
             time.sleep(0.1)

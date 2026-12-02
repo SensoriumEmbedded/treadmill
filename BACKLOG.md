@@ -255,6 +255,14 @@ cost or a wart with a known, small fix.
    find the board or not. Fix: note whether the stream had ended before the
    cycle, and when it had, take the board's return to USB after the cycle
    as the proof instead.
+78. **low** The manufacturing test on a C64 Ultimate station still has the
+   operator switch the standard. `standard_switch()` in `treadmill/mfg.py`
+   takes the keyboard board's switch when the station names one and asks
+   the operator otherwise, while a C64U station has `region_switch` from
+   its REST now and `set_standard()` in `treadmill/station/region.py`
+   switches it by its System Mode with no one at the machine. Fix: a switch
+   beside `KeyboardSwitch` that calls it when the station's machine is a
+   C64U and the Ultimate answered, falling back to the operator otherwise.
 
 ## Video
 

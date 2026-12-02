@@ -77,7 +77,7 @@ from treadmill.observe.glyphs import GlyphBank
 from treadmill.observe.golden import Golden, Mismatch, compare, save_golden
 from treadmill.report.artifacts import RunDir, write_board_artifacts
 from treadmill.station.config import ConfigError, data_dir, repo_root
-from treadmill.station.kawari import OTHER
+from treadmill.station.region import OTHER
 from treadmill.station.kbd import KbdError, KeyboardBoard, keyboard_chip
 from treadmill.station.model import Station
 from treadmill.station.u64 import U64Error

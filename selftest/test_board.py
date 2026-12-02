@@ -2,13 +2,14 @@
 run's capabilities, and an open that fails holds nothing."""
 
 import os
+import time
 
 import pytest
 
 from selftest.fake_board import start_fake_board
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from treadmill.board import Board, Wedged
-from treadmill.link import Link, NotFound, TransportError
+from treadmill.link import Link, LinkError, NotFound, TransportError
 from treadmill.station import load_station
 from treadmill.station.lock import HELD_ENV, RigLock
 
@@ -190,5 +191,25 @@ def test_a_reconnect_looks_again_when_the_listed_port_is_already_gone(lab, monke
         assert board.reconnect_hook().stream is second
         with pytest.raises(TransportError, match="Access is denied"):
             board.reconnect_hook()
+    finally:
+        board.close()
+
+
+def test_a_hand_off_whose_handle_survives_counts_the_next_image_s_banner_as_the_drop(lab):  # noqa: F811
+    """A TR+ came back on USB about 230 ms after it left and the host kept the
+    old handle valid, so the stream never ended while the next image's text
+    arrived on it (a C64 Ultimate station, 2026-12-02): the banner is the
+    drop. With neither, the wait times out."""
+    _, first = start_fake_board()
+    _, second = start_fake_board()
+    board = Board.open(load_station("s1"), link_factory=lambda: Link(first))
+    try:
+        board.reconnect_hook = lambda: Link(second)
+        with pytest.raises(LinkError, match="did not drop"):
+            board.reconnect_after_drop(0.3)
+        assert board.link.stream is first
+        board.link.stream.tap.chunks.append((time.monotonic(), b"TeensyROM+ v0.9 *minimal* is on-line\r\n"))
+        board.reconnect_after_drop(2.0)
+        assert board.link.stream is second and board.recoveries == []
     finally:
         board.close()

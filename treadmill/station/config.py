@@ -72,15 +72,18 @@ def _optional(cls, table: dict[str, Any] | None, where: str):
     return None if getattr(spec, "backend", "x") == "none" else spec
 
 
-def _region_switch(t: dict[str, Any], path: Path) -> str | None:
+def _region_switch(t: dict[str, Any], path: Path) -> None:
+    """A rig's old ``region_switch``: the switch is the station's now. A
+    Kawari's is the keyboard board's, and a C64 Ultimate's its own REST."""
     value = t.get("region_switch")
     if value == "kawari":
         raise ConfigError(f"{path}: region_switch = \"kawari\" is gone: the keyboard board switches a Kawari's "
                           "standard now. Give the machine has_kawari = true and the station a [keyboard] table "
                           "with kawari_open")
-    if value not in (None, "u64"):
-        raise ConfigError(f"{path}: region_switch {value!r}; the one value is \"u64\"")
-    return value
+    if value is not None:
+        raise ConfigError(f"{path}: region_switch is gone: a C64 Ultimate switches its own standard over the REST "
+                          "API the rig's u64_url names, when the station's machine is a C64U with "
+                          "region = \"switchable\"; drop the key")
 
 
 def _keys_table(t: dict[str, Any], path: Path) -> None:
@@ -109,6 +112,7 @@ def load_rig(rig_id: str, base: Path | None = None) -> Rig:
     if t.get("id", rig_id) != rig_id:
         raise ConfigError(f"{path}: id {t.get('id')!r} does not match the file name")
     _keys_table(t, path)
+    _region_switch(t, path)
     power = _power(t, path)
     if power is not None and power.backend == "u64" and not t.get("u64_url"):
         raise ConfigError(f"{path} [power]: backend \"u64\" is the Ultimate's own power control: give the rig its "
@@ -117,7 +121,6 @@ def load_rig(rig_id: str, base: Path | None = None) -> Rig:
         id=rig_id,
         capture=_build(CaptureSpec, t["capture"], f"{path} [capture]") if "capture" in t else None,
         power=power,
-        region_switch=_region_switch(t, path),
         scope=bool(t.get("scope", False)),
         u64_url=t.get("u64_url"),
         u64_password=t.get("u64_password") or None,

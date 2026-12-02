@@ -1,8 +1,8 @@
 # A rig: the PC-side equipment that stays put. Copy to <id>.toml (git-ignored).
 # Top-level keys come before the first [table]: TOML puts later keys in that table.
 id = "rigA"
-# region_switch = "u64"         # the Ultimate switches its own standard (a Kawari's: the station's [keyboard])
-# u64_url = "http://<address>"   # a C64 Ultimate's REST API, when the machine is one; give it a fixed address
+# u64_url = "http://<address>"   # a C64 Ultimate's REST API, when the machine is one; give it a fixed address.
+#                                # With the station's machine a C64U and region = "switchable", it switches the standard
 # u64_password = ""              # its Network Password, when one is set
 scope = false                   # the Tek TDS2024B is on this bench
 # firmware_checkout = "C:/path/to/TeensyROM"   # whose tools build and flash

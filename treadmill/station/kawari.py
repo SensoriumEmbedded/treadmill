@@ -14,17 +14,14 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from treadmill.errors import TreadmillError
 from treadmill.link.trlink import NotAllowed
+from treadmill.station.region import OTHER, STANDARDS, RegionError
 
 if TYPE_CHECKING:
     from treadmill.board import Board
 
-STANDARDS = ("PAL", "NTSC")
-OTHER = {"PAL": "NTSC", "NTSC": "PAL"}
 
-
-class KawariError(TreadmillError):
+class KawariError(RegionError):
     """J1 open and closed both left the C64 in the other standard."""
 
 
@@ -34,7 +31,8 @@ def j1_for(board: Board, standard: str) -> str:
 
 def set_standard(board: Board, standard: str, log=print) -> bool:
     """Put the C64 in ``standard`` (PAL or NTSC); True when it was switched.
-    A C64 already in it is left alone. When J1 gives the other standard, the
+    A C64 already in it is left alone. (``region.set_standard`` is the entry
+    for any station; this is the Kawari's.) When J1 gives the other standard, the
     Kawari's saved model has changed since the station file was written: J1
     is flipped once, the log says what ``kawari_open`` should be, and the
     rest of the run uses that. The station's TOD rate follows the new

@@ -39,8 +39,9 @@ from treadmill.session import (  # noqa: F401
     load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
 )
 from treadmill.station.power import PowerUnavailable
+from treadmill.station.u64 import U64Error
 from treadmill.station import ConfigError, load_station
-from treadmill.station.kawari import KawariError, set_standard
+from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigBusy, RigLock
 from treadmill.station.model import KEYBOARD_CAPS, unknown_caps
@@ -310,8 +311,8 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     if region:
         try:
             if set_standard(b, region, log=_log):
-                _log(f"[kawari] the C64 runs {region} now")
-        except (NotAllowed, KawariError, KbdError, LinkError, TransportError) as e:
+                _log(f"[region] the C64 runs {region} now")
+        except (NotAllowed, RegionError, KbdError, LinkError, TransportError, U64Error) as e:
             b.close()
             pytest.exit(f"station {station.id}: --region {region}: {e}",
                         returncode=EXIT_USAGE if isinstance(e, NotAllowed) else EXIT_NO_STATION)
@@ -319,7 +320,7 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     if request.config.getoption("--power-check"):
         try:
             timings = b.power_cycle()
-        except (PowerUnavailable, NotAllowed, KawariError, KbdError, LinkError, TransportError) as e:
+        except (PowerUnavailable, NotAllowed, RegionError, KbdError, LinkError, TransportError) as e:
             b.close()
             pytest.exit(f"station {station.id}: --power-check: {e}", returncode=EXIT_NO_STATION)
         run_dir.meta["power_check"] = timings
@@ -623,7 +624,7 @@ def _lacks(board: Board, missing: list[str]) -> str:
         why = f" (keyboard board: {board.kbd_problem})"
     elif board.power_problem and "power" in missing:
         why = f" (power: {board.power_problem})"
-    elif board.u64_problem and {"u64_api", "ext_reset"}.intersection(missing):
+    elif board.u64_problem and {"u64_api", "ext_reset", "region_switch"}.intersection(missing):
         why = f" (C64 Ultimate: {board.u64_problem})"
     return f"station {board.station.id} lacks {', '.join(missing)}{why}"
 

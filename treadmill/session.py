@@ -203,7 +203,7 @@ def fake_keyboard(station: Station, tr=None):
     if station.keyboard is None:
         return None
     from selftest.fake_kbd import FakeKeyboard, getin_codes
-    from treadmill.station.kawari import OTHER
+    from treadmill.station.region import OTHER
 
     chip, opens = station.keyboard.chip, station.keyboard.kawari_open
     on_type = on_reset = on_video = None

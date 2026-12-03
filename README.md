@@ -724,13 +724,26 @@ nS_DMASetup=414` for a value under review, and under each row a cell for
 every value probed, per pass and probe; a grid is a heatmap. `--mermaid`
 prints the same windows as a Mermaid gantt block per knob, for a PR.
 `treadmill margins svg --out <folder>` writes each knob's chart as a static
-SVG file of its own (`margin-<knob>.svg`), for a public doc: it draws the
-same in a browser or on GitHub, has no tooltips, and labels its rows by
-machine model and standard only, adding the board, the probes, the knobs set
-or the build where two rows would otherwise read the same (`--build
-88f5c805=main` names a build; `--mark` draws a value as a dashed line, as on
-the map). Point `--reports` at the records the chart is for; a later export
-writes over the files.
+SVG file of its own (`margin-<knob>.svg`), for a public doc, and the key to
+them (`margin-key.svg`). It draws the same in a browser or on GitHub and has
+no tooltips. A row is a machine, drawn from the tightest end any of its
+probes found on each side, each probe's from its newest record that walked
+that side away from the default: a red end at a failure (the last clean
+value, then the first failing one after the x), "fails at" where no value
+on the side ran clean, a green end where it ran clean to the knob's floor
+(0), the sweep's cap or the walk's stop, a hollow end with "tested to" and a
+paler bar where the walk stopped before it found the side, and a hollow end
+on a side not walked. A last row draws the window the machines on the main
+image with no other knob set share: a side only where every one of them
+walked it, "fails at" where one failed there. Rows are labeled by machine model and standard only, adding
+the board, the knobs set, the build or the image where two rows would
+otherwise read the same (`--build 88f5c805=main` names a build).
+`--release nS_PLAprop=178` draws the release value as a solid line,
+`--band "nS_RWnReady=135:147=old 135: the wait landed 135-147"` shades a
+span behind the rows, `--note KNOB=WORDS` puts a line under the title, and
+`--mark` draws a value under review as a dashed line. Point `--reports` (and
+`--commit`) at the records the chart is for; a later export writes over the
+files.
 `treadmill margins import <run>...` turns runs of
 `scripts/2026-11-12-dmasetup-sweep.py` into records beside each run, the
 screen noise judged as the `noise` probe judges it, so PR #99's sweeps are

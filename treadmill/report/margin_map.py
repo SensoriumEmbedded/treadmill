@@ -31,11 +31,25 @@ are labelled by machine model, registry id and standard, never by station
 or rig.
 
 ``export_svgs()`` writes each knob's chart as a static SVG file of its own,
-for a public doc (``treadmill margins svg``): an ``xmlns``, its colors as
-attributes over a white ground, its heading and key inside, no tooltips,
-and rows labeled by machine model and standard alone, with the board, the
-probes, the knobs set and the build (named with ``--build``) added only
-where two rows would otherwise read the same.
+for a public doc (``treadmill margins svg``), in another form: an
+``xmlns``, its colors as attributes over a white ground, no tooltips, and a
+row per machine rather than per record. A row is drawn from the tightest
+end any of the machine's probes found on each side, each probe set's from
+the newest record that walked that side away from the default: a red end
+where a failure was found (the last clean value, the first failing one
+after the x), "fails at" where no value on the side ran clean, a green end
+where it ran clean to its end, worded as the knob's floor (0), the sweep's
+cap (its limit) or the walk's stop; a hollow end with "tested to" and a
+paler bar where the walk stopped before the side was found; a hollow end on
+a side not walked. A last row per build draws the window the machines on
+the main image with no other knob set share: a side every one of them
+walked, or "fails at" where one failed there. Behind the
+rows go the bands asked for (where an old wait landed), over them the
+release value (solid) and the values under review (dashed), named in a
+legend under the title with the knob's note. Rows are labeled by machine
+model and standard alone, with the board, the knobs set, the build (named
+with ``--build``) and the image added only where two rows would otherwise
+read the same. ``key_svg()`` is the key to these charts, a file of its own.
 """
 
 from __future__ import annotations
@@ -125,14 +139,11 @@ def _cell_color(failures: int, samples: int, hung: bool, clean: str = "var(--bar
     return f"hsl(0, 70%, {lightness}%)"
 
 
-# The per-knob chart's colors: the page's CSS variables, or, in a static SVG file that must draw the
-# same on its own (GitHub shows one as an image, on a light or a dark page), the light theme's values.
+# The per-knob chart's colors on the map's page: its CSS variables. A static SVG file must draw the same on
+# its own (GitHub shows one as an image, on a light or a dark page), so ``_WIN`` holds plain values.
 _LIVE = {"fg": "var(--fg)", "muted": "var(--muted)", "grid": "var(--grid)", "bar": "var(--bar)",
          "drift": "var(--drift)", "fail": "var(--fail)", "mark": "var(--mark)"}
-_STATIC = {"fg": "#222", "muted": "#666", "grid": "#ddd", "bar": "#2e8b57", "drift": "#e08a1e", "fail": "#b22222",
-           "mark": "#3366cc", "bg": "#fff"}
 _FONT = "-apple-system, Segoe UI, Helvetica, Arial, sans-serif"
-HEAD_H = 26                       # a static file's own heading, above the chart
 
 
 def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = None) -> list[str]:
@@ -144,9 +155,7 @@ def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = Non
     builds = builds or {}
 
     def build(r: Mapping) -> str:
-        commit = (r.get("firmware") or {}).get("commit") or ""
-        named = next((text for prefix, text in builds.items() if prefix and commit.startswith(prefix)), None)
-        return named or short_build(r)
+        return _build_label(r, builds)
 
     def board(r: Mapping) -> str:
         return {"tr-plus": "TR+", "tr": "TR"}.get(r.get("board"), r.get("board") or "?")
@@ -170,24 +179,26 @@ def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = Non
     return labels
 
 
-def _knob_chart(name: str, records: list[Mapping], marks: list[int], *, static: bool = False,
-                builds: Mapping[str, str] | None = None) -> str:
-    """One knob's chart, a row per record. ``static``: a file of its own
-    (``xmlns``, its colors as attributes over a white ground, its heading
-    inside, no tooltips, rows by ``public_labels``), else a part of the map's
-    page."""
+def _build_label(record: Mapping, builds: Mapping[str, str] | None) -> str:
+    """A build's name from ``builds`` (by its commit's first digits), else ``short_build``."""
+    commit = (record.get("firmware") or {}).get("commit") or ""
+    named = next((text for prefix, text in (builds or {}).items() if prefix and commit.startswith(prefix)), None)
+    return named or short_build(record)
+
+
+def _knob_chart(name: str, records: list[Mapping], marks: list[int]) -> str:
+    """One knob's chart on the map's page, a row per record."""
     lines = [r for r in records if r.get("mode") != "grid"]
     if not lines:
         return ""
-    c = _STATIC if static else _LIVE
-    names = public_labels(lines, builds) if static else [label(r) for r in lines]
+    c = _LIVE
+    names = [label(r) for r in lines]
 
     def tip(text: str) -> str:
-        return "" if static else f"<title>{_e(text)}</title>"
+        return f"<title>{_e(text)}</title>"
 
     def muted(anchor: str = "") -> str:
-        end = f' text-anchor="{anchor}"' if anchor else ""
-        return (f'fill="{c["muted"]}" font-size="11"' if static else 'class="muted"') + end
+        return 'class="muted"' + (f' text-anchor="{anchor}"' if anchor else "")
 
     values = [v for r in lines for v in _values(r)] + list(marks)
     lo, hi = min(values), max(values)
@@ -202,8 +213,7 @@ def _knob_chart(name: str, records: list[Mapping], marks: list[int], *, static: 
         passes = sorted({p["pass"] for p in r.get("points") or []}) or [1]
         probes = r.get("probes") or []
         strip_lines = len(passes) * max(1, len(probes))
-        plain = f' fill="{c["fg"]}" font-size="12"' if static else ""
-        rows_svg.append(f'<text x="0" y="{y + 15}"{plain}>{_e(row_name)}</text>')
+        rows_svg.append(f'<text x="0" y="{y + 15}">{_e(row_name)}</text>')
         low, high = _window(r)
         drifting = any((e or {}).get("drifting") for e in (r.get("edges") or {}).values())
         if low is not None and high is not None and low <= high:
@@ -250,37 +260,298 @@ def _knob_chart(name: str, records: list[Mapping], marks: list[int], *, static: 
         axis.append(f'<line x1="{x(m):.1f}" x2="{x(m):.1f}" y1="20" y2="{height - 10}" stroke="{c["mark"]}" '
                     f'stroke-dasharray="4 3" stroke-width="2">{tip(f"under review: {m}")}</line>')
     unit = (lines[0].get("knob") or {}).get("unit", "ns")
-    body = "".join(axis) + "".join(rows_svg)
-    if not static:
-        return (f"<h2>{_e(name)} ({_e(unit)})</h2>"
-                f'<svg width="{WIDTH}" height="{height}" role="img" aria-label="{_e(name)} clean windows">'
-                + body + "</svg>")
-    full = height + HEAD_H
-    key = ("bar: clean window; tick across a bar: its build's default; red tick: first failing value"
-           + (f"; dashed: {', '.join(str(m) for m in marks)}" if marks else ""))
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{full}" viewBox="0 0 {WIDTH} {full}" '
-            f'font-family="{_FONT}" role="img" aria-label="{_e(name)} clean windows">'
-            f'<rect width="{WIDTH}" height="{full}" fill="{c["bg"]}"/>'
-            f'<text x="0" y="17" fill="{c["fg"]}" font-size="14" font-weight="600">{_e(name)} ({_e(unit)})</text>'
-            f'<text x="{WIDTH}" y="17" fill="{c["muted"]}" font-size="11" text-anchor="end">{_e(key)}</text>'
-            f'<g transform="translate(0,{HEAD_H})">{body}</g></svg>\n')
+    return (f"<h2>{_e(name)} ({_e(unit)})</h2>"
+            f'<svg width="{WIDTH}" height="{height}" role="img" aria-label="{_e(name)} clean windows">'
+            + "".join(axis) + "".join(rows_svg) + "</svg>")
+
+
+# A public doc's window chart: one row per machine. The colors are the approved chart format's.
+_WIN = {"fg": "#222", "muted": "#666", "grid": "#e1e0d9", "bar": "#1D9E75", "all": "#2a78d6", "fail": "#d03b3b",
+        "good": "#0ca30c", "open": "#8a8a84", "band": "#B4B2A9", "mark": "#2a78d6", "bg": "#fff"}
+WIN_W, WIN_LABEL, WIN_ROW, KEY_ROW = 900, 250, 22, 17
+_HALO = ' paint-order="stroke" stroke="#fff" stroke-width="3"'       # legible over a line or a band
+
+
+def _walked(record: Mapping, e: Mapping | None, way: str) -> bool:
+    """A side the walk took away from the default: it failed somewhere, or
+    its clean end lies past the default. A one-point check, or a side whose
+    limit is the default, walked nowhere."""
+    if not e or (e.get("clean_to") is None and e.get("first_fail") is None):
+        return False
+    if e.get("first_fail") is not None:
+        return True
+    default = record.get("default")
+    return default is None or (e["clean_to"] < default if way == "down" else e["clean_to"] > default)
+
+
+def _side(records: list[Mapping], way: str) -> dict | None:
+    """The tightest end ``records`` found on one side, each probe set's from
+    its newest record that walked the side (records come oldest first):
+    "fails at" before any clean end, then the highest clean end going down,
+    the lowest going up, a failure before a clean run on a tie. ``kind``:
+    ``fails`` (no value on the side ran clean, the default included where
+    it was probed), ``edge`` (a failure was found), ``tested`` (the walk
+    stopped before the side was found), else where it ran clean to:
+    ``floor`` (0), ``cap`` (the sweep's limit) or ``stop`` (the walk's own
+    end)."""
+    newest: dict[str, tuple[Mapping, Mapping]] = {}
+    for r in records:
+        e = (r.get("edges") or {}).get(way)
+        if _walked(r, e, way):
+            newest["+".join(r.get("probes") or [])] = (r, e)
+    sign = 1 if way == "down" else -1
+    best, best_key = None, None
+    for r, e in newest.values():
+        clean, fail = e.get("clean_to"), e.get("first_fail")
+        if clean is None:
+            kind = "fails"
+        elif fail is not None:
+            kind = "edge"
+        elif e.get("open"):
+            kind = "tested"
+        elif way == "down" and clean == 0:
+            kind = "floor"
+        elif r.get("limits") and clean == r["limits"][0 if way == "down" else 1]:
+            kind = "cap"
+        else:
+            kind = "stop"
+        key = (kind == "fails", sign * (fail if clean is None else clean), kind == "edge")
+        if best_key is None or key > best_key:
+            best_key = key
+            best = {"clean": clean, "fail": fail, "kind": kind, "drifting": bool(e.get("drifting"))}
+    return best
+
+
+def _machine_rows(records: list[Mapping], builds: Mapping[str, str] | None) -> list[dict]:
+    """A row per machine, standard, board, image, knobs set and build
+    (``_side`` for each side), then a row per build for the window its
+    machines on the main image with no other knob set share, where there are
+    two or more of them: a side only every one of them walked, "fails at"
+    where one failed there."""
+    groups: dict[tuple, list[Mapping]] = {}
+    for r in records:
+        if r.get("mode") == "grid":
+            continue
+        m = r.get("machine") or {}
+        key = (short_build(r), _image(r), _set(r), m.get("standard"), m.get("model"), m.get("id"), r.get("board"))
+        groups.setdefault(key, []).append(r)
+    keys = sorted(groups, key=lambda k: (k[1] != "main", k[2] != "", k[3] or "", k[4] or "", k[5] or ""))
+    order = list(dict.fromkeys(k[0] for k in keys))
+    keys.sort(key=lambda k: order.index(k[0]))
+    reps = [{**groups[k][-1], "probes": []} for k in keys]
+    names = public_labels(reps, builds)
+    images = {k[1] for k in keys}
+    rows = []
+    for k, rep, name in zip(keys, reps, names):
+        if len(images) > 1 and k[1] != "main":
+            name = f"{'MinimalBoot' if k[1] == 'minimal' else k[1]}, {name}"
+        rows.append({"name": name, "default": rep.get("default"), "build": k[0], "rep": rep,
+                     "shared": k[1] == "main" and not k[2], "down": _side(groups[k], "down"),
+                     "up": _side(groups[k], "up")})
+    scope = (["main image"] if len(images) > 1 else []) + (["no knob held"] if any(k[2] for k in keys) else [])
+    shared = []
+    for build in order:
+        mine = [row for row in rows if row["build"] == build and row["shared"]]
+        if len(mine) < 2:
+            continue
+        defaults = [row["default"] for row in mine if row["default"] is not None]
+        named = [_build_label(mine[0]["rep"], builds)] if len(order) > 1 or builds else []
+        combined = {"name": ", ".join(["All machines"] + named + scope),
+                    "default": max(set(defaults), key=defaults.count) if defaults else None, "all": True}
+        for way in ("down", "up"):
+            sign = 1 if way == "down" else -1
+            ends = [row[way] for row in mine]
+            failed = [e for e in ends if e and e["kind"] == "fails"]
+            if failed:
+                combined[way] = max(failed, key=lambda e: sign * e["fail"])
+            elif any(e is None for e in ends):
+                combined[way] = None        # a machine that did not walk this side: nothing shared to draw
+            else:
+                combined[way] = max(ends, key=lambda e: (sign * e["clean"], e["kind"] == "edge"))
+        shared.append(combined)
+    return rows + shared
+
+
+def _window_chart(name: str, records: list[Mapping], *, marks: list[int], release: int | None = None,
+                  bands: list[tuple[int, int, str]] = (), note: str = "",
+                  builds: Mapping[str, str] | None = None) -> str:
+    """One knob's chart for a public doc, a row per machine (``_machine_rows``)."""
+    rows = _machine_rows(records, builds)
+    if not rows:
+        return ""
+    c = _WIN
+    unit = (records[0].get("knob") or {}).get("unit", "ns")
+    values = [v for row in rows for v in (row["default"],) if v is not None]
+    for row in rows:
+        values += [v for way in ("down", "up") if row[way] for v in (row[way]["clean"], row[way]["fail"])
+                   if v is not None]
+    values += list(marks) + ([release] if release is not None else []) + [v for b in bands for v in b[:2]]
+    lo, hi = min(values), max(values)
+    span = max(hi - lo, 20)
+    lo, hi = lo - span * 0.03, hi + span * 0.03
+    x0, x1 = WIN_LABEL + 64, WIN_W - 64
+
+    def x(v: float) -> float:
+        return x0 + (v - lo) / (hi - lo) * (x1 - x0)
+
+    def text(tx: float, ty: float, body: str, *, size: int = 11, color: str = "fg", anchor: str = "",
+             halo: bool = False, weight: str = "") -> str:
+        return (f'<text x="{tx:.1f}" y="{ty:.1f}" fill="{c[color]}" font-size="{size}"'
+                + (f' text-anchor="{anchor}"' if anchor else "") + (f' font-weight="{weight}"' if weight else "")
+                + (_HALO if halo else "") + f">{body}</text>")
+
+    out = [text(0, 15, f"{_e(name)} ({_e(unit)})", size=14, weight="600")]
+    y = 31
+    if note:
+        out.append(text(0, y, _e(note), color="muted"))
+        y += 17
+    lines = ([(release, f"release {release}", c["fg"], "", 1.5)] if release is not None else []) + \
+        [(m, f"under review {m}", c["mark"], "5 3", 2) for m in marks]
+    lx = 0
+    for blo, bhi, lab in bands:
+        words = lab or f"{blo}-{bhi}"
+        out.append(f'<rect x="{lx}" y="{y - 9}" width="18" height="12" fill="{c["band"]}" fill-opacity="0.45"/>'
+                   + text(lx + 22, y + 1, _e(words)))
+        lx += 34 + 6 * len(words)
+    for _, words, color, dash, width in lines:
+        out.append(f'<line x1="{lx}" x2="{lx + 18}" y1="{y - 3}" y2="{y - 3}" stroke="{color}" stroke-width="{width}"'
+                   + (f' stroke-dasharray="{dash}"' if dash else "") + "/>" + text(lx + 22, y + 1, _e(words)))
+        lx += 34 + 6 * len(words)
+    top = y + 26 if (bands or lines) else y + 10
+    body = top + WIN_ROW * len(rows) + 6
+    grid = []
+    for blo, bhi, _ in bands:
+        grid.append(f'<rect x="{x(blo):.1f}" y="{top - 4}" width="{max(1.0, x(bhi) - x(blo)):.1f}" '
+                    f'height="{body - top + 2}" fill="{c["band"]}" fill-opacity="0.45"/>')
+    tick = next((t for t in (5, 10, 20, 25, 50, 100, 200, 500) if (hi - lo) / t <= 9), 1000)
+    for v in range(int(lo // tick + 1) * tick, int(hi) + 1, tick):
+        grid.append(f'<line x1="{x(v):.1f}" x2="{x(v):.1f}" y1="{top - 6}" y2="{body}" stroke="{c["grid"]}"/>'
+                    + text(x(v), top - 10, str(v), color="muted", anchor="middle"))
+    out = out[:1] + grid + out[1:]
+    yr = top
+    for row in rows:
+        mid = yr + WIN_ROW / 2
+        out.append(text(10 if not row.get("all") else 0, mid + 4, _e(row["name"]), size=11 if not row.get("all")
+                        else 12, color="muted" if not row.get("all") else "fg", weight="" if not row.get("all")
+                        else "600"))
+        down, up, d = row["down"], row["up"], row["default"]
+        a = down["clean"] if down and down["clean"] is not None else d
+        b = up["clean"] if up and up["clean"] is not None else d
+        both_fail = bool(down and up and down["kind"] == up["kind"] == "fails")
+        if a is None or b is None:
+            yr += WIN_ROW
+            continue
+        bar = c["all"] if row.get("all") else c["bar"]
+        sa = min(d, b) if down and down["kind"] == "tested" and d is not None and a < d else a
+        sb = max(d, sa) if up and up["kind"] == "tested" and d is not None and b > d else b
+        for p0, p1 in ((a, sa), (sb, b)):        # a part-tested stretch is paler: a solid bar claims a clean window
+            if p1 > p0:
+                out.append(f'<rect x="{x(p0):.1f}" y="{mid - 5}" width="{x(p1) - x(p0):.1f}" height="10" rx="2" '
+                           f'fill="{bar}" fill-opacity="0.3"/>')
+        if not both_fail and (sb > sa or (sa == a and sb == b)):
+            out.append(f'<rect x="{x(sa):.1f}" y="{mid - 5}" width="{max(2.0, x(sb) - x(sa)):.1f}" height="10" '
+                       f'rx="2" fill="{bar}"/>')
+        for way, at, end in (("down", a, down), ("up", b, up)):
+            if end and end["kind"] == "fails":
+                at = end["fail"]
+            hollow = end is None or end["kind"] == "tested"
+            if hollow:
+                out.append(f'<rect x="{(x(at) - 4.5 if way == "down" else x(at) + 0.5):.1f}" y="{mid - 6.5}" '
+                           f'width="4" height="13" rx="1" fill="none" stroke="{c["open"]}" stroke-width="1"/>')
+            else:
+                red = end["kind"] in ("edge", "fails")
+                out.append(f'<rect x="{(x(at) if way == "down" else x(at) - 4):.1f}" y="{mid - 7}" width="4" '
+                           f'height="14" rx="1" fill="{c["fail"] if red else c["good"]}"/>')
+            if end is None or (way == "up" and both_fail and down["fail"] == end["fail"]):
+                continue
+            shown = f"{end['clean']}" + (" (drifting)" if end["drifting"] else "")
+            if end["kind"] == "fails":
+                words = f'<tspan fill="{c["fail"]}">fails at {end["fail"]}</tspan>'
+            elif end["kind"] == "edge":
+                words = (f'<tspan fill="{c["fail"]}">{end["fail"]} ✕ </tspan>{shown}' if way == "down"
+                         else f'{shown}<tspan fill="{c["fail"]}"> ✕ {end["fail"]}</tspan>')
+            else:
+                word = f'<tspan fill="{c["muted"]}">{"tested to" if end["kind"] == "tested" else end["kind"]}</tspan>'
+                words = f"{word} {shown}" if way == "down" or end["kind"] == "tested" else f"{shown} {word}"
+            gap = 11 if hollow else 6
+            out.append(text(x(at) - gap if way == "down" else x(at) + gap, mid + 4, words,
+                            anchor="end" if way == "down" else "start", halo=True))
+        yr += WIN_ROW
+    for v, _, color, dash, width in lines:
+        out.append(f'<line x1="{x(v):.1f}" x2="{x(v):.1f}" y1="{top - 4}" y2="{body}" stroke="{color}" '
+                   f'stroke-width="{width}"' + (f' stroke-dasharray="{dash}"' if dash else "") + "/>")
+    height = body + 8
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIN_W}" height="{height}" '
+            f'viewBox="0 0 {WIN_W} {height}" font-family="{_FONT}" role="img" '
+            f'aria-label="{_e(name)} clean windows">'
+            f'<rect width="{WIN_W}" height="{height}" fill="{c["bg"]}"/>' + "".join(out) + "</svg>\n")
+
+
+KEY = [("clean", "clean window, from the tightest end any of a machine's probes found"),
+       ("edge", "edge: the last clean value, then the first failing one after the ✕"),
+       ("fails", "fails at: no value on that side ran clean"),
+       ("end", "clean to the knob's floor (0), the sweep's cap (its limit), or the walk's stop"),
+       ("tested", "tested to: the walk stopped before it found that side; paler where only that far"),
+       ("open", "a side not walked"),
+       ("all", "the window the machines share, on the main image with no other knob set"),
+       ("band", "where an old wait landed (named above each chart)"),
+       ("line", "the release value; dashed: a value under review")]
+
+
+def key_svg() -> str:
+    """The key to the window charts, a file of its own, for a doc that shows it once."""
+    c = _WIN
+    height = 6 + KEY_ROW * len(KEY) + 4
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIN_W}" height="{height}" '
+           f'viewBox="0 0 {WIN_W} {height}" font-family="{_FONT}" role="img" aria-label="Key to the charts">'
+           f'<rect width="{WIN_W}" height="{height}" fill="{c["bg"]}"/>']
+    y = 6
+    for kind, words in KEY:
+        mid = y + 5
+        if kind in ("clean", "edge", "end", "tested", "open", "all"):
+            out.append(f'<rect x="0" y="{mid - 5}" width="{29 if kind in ("tested", "open") else 34}" height="10" '
+                       f'rx="2" fill="{c["all"] if kind == "all" else c["bar"]}"'
+                       + (' fill-opacity="0.3"' if kind == "tested" else "") + "/>")
+            if kind == "edge":
+                out.append(f'<rect x="0" y="{mid - 7}" width="4" height="14" rx="1" fill="{c["fail"]}"/>')
+            if kind == "end":
+                out.append(f'<rect x="30" y="{mid - 7}" width="4" height="14" rx="1" fill="{c["good"]}"/>')
+            if kind in ("tested", "open"):
+                out.append(f'<rect x="29.5" y="{mid - 6.5}" width="4" height="13" rx="1" fill="none" '
+                           f'stroke="{c["open"]}" stroke-width="1"/>')
+        elif kind == "fails":
+            out.append(f'<rect x="0" y="{mid - 7}" width="4" height="14" rx="1" fill="{c["fail"]}"/>')
+        elif kind == "band":
+            out.append(f'<rect x="0" y="{mid - 6}" width="34" height="12" fill="{c["band"]}" fill-opacity="0.45"/>')
+        else:
+            out.append(f'<line x1="0" x2="34" y1="{mid}" y2="{mid}" stroke="{c["fg"]}" stroke-width="1.5"/>')
+        out.append(f'<text x="40" y="{mid + 4}" fill="{c["fg"]}" font-size="11">{_e(words)}</text>')
+        y += KEY_ROW
+    return "".join(out) + "</svg>\n"
 
 
 def export_svgs(records: Iterable[Mapping], folder: Path, marks: Mapping[str, list[int]] | None = None, *,
-                builds: Mapping[str, str] | None = None, prefix: str = "margin-") -> list[Path]:
+                builds: Mapping[str, str] | None = None, prefix: str = "margin-",
+                release: Mapping[str, int] | None = None, bands: Mapping[str, list[tuple[int, int, str]]] | None = None,
+                notes: Mapping[str, str] | None = None) -> list[Path]:
     """A static SVG file per knob, ``<prefix><knob>.svg`` in ``folder``, each
-    drawing the same on its own, for a public doc: rows labeled by machine
-    model and standard (``public_labels``). A later export writes over them."""
-    marks = marks or {}
+    drawing the same on its own, for a public doc (``_window_chart``), and
+    the key to them as ``<prefix>key.svg``. A later export writes over them."""
+    marks, release, bands, notes = marks or {}, release or {}, bands or {}, notes or {}
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     for name, rs in by_knob(records).items():
-        svg = _knob_chart(name, rs, marks.get(name, []), static=True, builds=builds)
+        svg = _window_chart(name, rs, marks=marks.get(name, []), release=release.get(name),
+                            bands=bands.get(name, []), note=notes.get(name, ""), builds=builds)
         if not svg:
             continue
         path = folder / f"{prefix}{name}.svg"
         path.write_text(svg, encoding="utf-8", newline="\n")
+        written.append(path)
+    if written:
+        path = folder / f"{prefix}key.svg"
+        path.write_text(key_svg(), encoding="utf-8", newline="\n")
         written.append(path)
     return written
 

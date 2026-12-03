@@ -138,7 +138,7 @@ def test_the_map_and_the_mermaid_export(tmp_path: Path):
     assert margin_map.render([], tmp_path / "none.html").read_text(encoding="utf-8").count("No margin records") == 1
 
 
-def test_the_static_svgs_draw_alone_and_name_no_station_or_registry_id(tmp_path: Path, capsys):
+def test_the_static_svgs_draw_a_row_per_machine_and_name_no_station_or_registry_id(tmp_path: Path, capsys):
     import re
     from treadmill.cli import EXIT_OK, EXIT_USAGE, main
     from treadmill.report import margin_map
@@ -150,18 +150,28 @@ def test_the_static_svgs_draw_alone_and_name_no_station_or_registry_id(tmp_path:
 
     rs = [rec("88f5c805aa", 135, (60, None), (200, 205)), rec("d024038fbb", 143, (60, None), (210, 215)),
           rec("88f5c805aa", 135, (60, None), (190, 195), machine="C64-07", station="s2"),
-          rec("88f5c805aa", 135, (60, None), (230, 235), machine="C64C-24", model="C64C", standard="PAL",
+          rec("88f5c805aa", 135, (70, 65), (230, 235), machine="C64C-24", model="C64C", standard="PAL",
               station="s3"),
           {**rec("88f5c805aa", 220, (100, None), (460, 465)), "knob": {"name": "nS_DataSetup", "unit": "ns"}}]
     paths = margin_map.export_svgs(rs, tmp_path / "images", {"nS_PLAprop": [148]},
-                                   builds={"88f5c805": "main", "d024038f": "fine wait"})
-    assert [p.name for p in paths] == ["margin-nS_DataSetup.svg", "margin-nS_PLAprop.svg"]
+                                   builds={"88f5c805": "main", "d024038f": "fine wait"},
+                                   release={"nS_PLAprop": 150}, bands={"nS_PLAprop": [(150, 162, "old wait")]},
+                                   notes={"nS_PLAprop": "where the select read lands"})
+    assert [p.name for p in paths] == ["margin-nS_DataSetup.svg", "margin-nS_PLAprop.svg", "margin-key.svg"]
     svg = paths[1].read_text(encoding="utf-8")
     assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg"') and "<title>" not in svg and "var(--" not in svg
-    labels = re.findall(r'<text x="0" y="\d+" fill="#222" font-size="12">([^<]*)</text>', svg)
-    assert labels == ["C64 NTSC (1), main", "C64 NTSC (1), fine wait", "C64 NTSC (2), main", "C64C PAL, main"]
+    labels = re.findall(r'<text x="(?:10|0)\.0" y="[\d.]+" fill="#(?:666|222)" font-size="1[12]"'
+                        r'(?: font-weight="600")?>([^<]*)</text>', svg)
+    assert labels[0] == "where the select read lands", "the note, under the title"
+    assert labels[1:] == ["C64 NTSC (1), main", "C64 NTSC (2), main", "C64C PAL, main", "C64 NTSC (2), fine wait",
+                      "All machines, main"], "a row per machine and build, then the window one build's share"
     assert not any(s in svg for s in ("C64-14", "C64-07", "s1", "s2", "tr-plus")), "no registry id or station"
-    assert 'stroke="#3366cc" stroke-dasharray="4 3"' in svg and "dashed: 148" in svg
+    shared = svg[svg.index(">All machines, main<"):]
+    assert '<tspan fill="#d03b3b">65 ✕ </tspan>70' in shared, "the shared window: the C64C's edge below"
+    assert '190<tspan fill="#d03b3b"> ✕ 195</tspan>' in shared, "and the lowest clean end above"
+    assert "where the select read lands" in svg and ">old wait<" in svg and ">release 150<" in svg
+    assert 'fill="#B4B2A9" fill-opacity="0.45"' in svg, "the old wait's band"
+    assert 'stroke="#2a78d6" stroke-width="2" stroke-dasharray="5 3"' in svg and ">under review 148<" in svg
     assert margin_map.public_labels(rs[:1]) == ["C64 NTSC"], "one row: model and standard alone"
     reports = tmp_path / "reports"
     for i, r in enumerate(rs):
@@ -169,8 +179,86 @@ def test_the_static_svgs_draw_alone_and_name_no_station_or_registry_id(tmp_path:
     assert main(["margins", "svg", "--reports", str(reports), "--json"]) == EXIT_USAGE
     assert "needs --out" in capsys.readouterr().err
     assert main(["margins", "svg", "--reports", str(reports), "--out", str(tmp_path / "out"), "--knob", "p",
-                 "--build", "88f5c805=main", "--mark", "nS_PLAprop=148", "--json"]) == EXIT_OK
-    assert [Path(p).name for p in json.loads(capsys.readouterr().out)["svgs"]] == ["margin-nS_PLAprop.svg"]
+                 "--band", "nS_PLAprop=150", "--json"]) == EXIT_USAGE
+    assert "LOW:HIGH" in capsys.readouterr().err
+    assert main(["margins", "svg", "--reports", str(reports), "--out", str(tmp_path / "out"), "--knob", "p",
+                 "--band", "nS_PLAprop=162:150", "--json"]) == EXIT_USAGE, "high before low"
+    capsys.readouterr()
+    assert main(["margins", "svg", "--reports", str(reports), "--out", str(tmp_path / "out"), "--knob", "p",
+                 "--build", "88f5c805=main", "--mark", "nS_PLAprop=148", "--release", "p=150",
+                 "--band", "nS_PLAprop=150:162=old wait", "--note", "p=where the select read lands",
+                 "--json"]) == EXIT_OK
+    assert [Path(p).name for p in json.loads(capsys.readouterr().out)["svgs"]] == ["margin-nS_PLAprop.svg",
+                                                                                 "margin-key.svg"]
+    drawn = (tmp_path / "out" / "margin-nS_PLAprop.svg").read_text(encoding="utf-8")
+    assert all(s in drawn for s in (">release 150<", ">old wait<", "where the select read lands"))
+
+
+def test_a_machines_row_takes_the_tightest_end_its_probes_found():
+    """Each side from whichever probe found it closest to the default, a
+    failure before a clean run on a tie; a clean end named by what stopped
+    it, and a walk that stopped short only "tested to"."""
+    from treadmill.report import margin_map
+
+    def rec(probes, down, up, *, open_up=False, limits=(0, 300)):
+        r = _record(probes=probes, down=down, up=up)
+        r["limits"] = list(limits)
+        if open_up:
+            r["edges"]["up"]["open"] = True
+        return r
+
+    idread, vicrom = rec(("idread",), (140, 135), (230, None)), rec(("vicrom",), (150, 145), (200, None), open_up=True)
+    assert margin_map._side([idread, vicrom], "down") == {"clean": 150, "fail": 145, "kind": "edge",
+                                                          "drifting": False}
+    assert margin_map._side([idread, vicrom], "up")["kind"] == "tested", "the walk stopped short at 200"
+    tie = [idread, rec(("menu",), (140, None), (300, None))]
+    assert margin_map._side(tie, "down")["kind"] == "edge", "on a tie, the failure"
+    assert margin_map._side([rec(("menu",), (0, None), (300, None))], "down")["kind"] == "floor"
+    assert margin_map._side([rec(("menu",), (0, None), (300, None))], "up")["kind"] == "cap"
+    assert margin_map._side([rec(("menu",), (60, None), (250, None))], "up")["kind"] == "stop"
+    assert margin_map._side([rec(("menu",), None, (250, None))], "down") is None, "not swept"
+    svg = margin_map._window_chart("nS_PLAprop", [idread, vicrom], marks=[])
+    assert '<tspan fill="#666">tested to</tspan> 200' in svg, "the walk that stopped short"
+    assert 'fill-opacity="0.3"' in svg, "the stretch only tested is paler"
+    assert "All machines" not in svg, "one machine: no shared row"
+
+
+def test_each_side_is_drawn_as_far_as_it_was_measured():
+    """A side with no clean value fails there and claims no window; a side
+    that walked nowhere (a one-point check) is no end; a newer walk of one
+    side leaves the other to the older walk of the same probes; and the
+    shared row draws only a side every machine walked, named as its rows."""
+    from treadmill.report import margin_map
+
+    def rec(down, up, *, probes=("idread",), when="2026-11-19T10:00:00+00:00", machine="C64-14", image="main",
+            commit="88f5c805aa"):
+        r = _record(probes=probes, down=down, up=up, when=when, commit=commit)
+        r["machine"] = {**r["machine"], "id": machine}
+        r["firmware"]["image"] = image
+        r["limits"] = [0, 300]
+        return r
+
+    failed = rec((None, 150), (None, 150), probes=("regread-jobs",))
+    assert margin_map._side([failed], "down") == {"clean": None, "fail": 150, "kind": "fails", "drifting": False}
+    svg = margin_map._window_chart("nS_RWnReady", [failed], marks=[])
+    assert svg.count("fails at 150") == 1 and 'height="10" rx="2"' not in svg, "no clean bar, said once"
+    point = rec((150, None), (150, None), probes=("launch",))
+    assert margin_map._side([point], "down") is None and margin_map._side([point], "up") is None
+    dblsample = rec((141, 139), None, probes=("dblsample",))
+    assert margin_map._side([point, dblsample], "down")["clean"] == 141, "a one-point check hides no edge"
+    older, newer = rec((140, 135), (230, 235)), rec(None, (220, 225), when="2026-11-20T10:00:00+00:00")
+    walks = [older, newer]
+    assert margin_map._side(walks, "down")["clean"] == 140, "the older walk's side the newer did not walk"
+    assert margin_map._side(walks, "up")["clean"] == 220, "each side from the newest walk of it"
+    both, down_only = rec((140, 135), (230, 235)), rec((120, 115), None, machine="C64-07")
+    shared = margin_map._machine_rows([both, down_only], None)[-1]
+    assert (shared["name"], shared["down"]["clean"], shared["up"]) == ("All machines", 140, None)
+    shared = margin_map._machine_rows([both, rec((None, 150), (230, None), machine="C64-07")], None)[-1]
+    assert shared["down"]["kind"] == "fails", "one machine with no clean value below: no shared window there"
+    rows = margin_map._machine_rows([both, rec((120, 115), (240, 245), machine="C64-07"),
+                                     rec((100, 95), (250, 255), image="minimal")], {"88f5c805aa": "main"})
+    assert [r["name"] for r in rows] == ["C64 NTSC (1), main", "C64 NTSC (2), main",
+                                         "MinimalBoot, C64 NTSC (2), main", "All machines, main, main image"]
 
 
 def test_the_map_opens_with_an_overview_of_each_machine(tmp_path: Path):

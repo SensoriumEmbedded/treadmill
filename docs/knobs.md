@@ -166,7 +166,9 @@ from the Phi2 rise, a section per firmware routine; then, collapsed, a row per
 record, its clean
 window and every value probed beneath it; `--mermaid` for a PR;
 `treadmill margins svg --out <folder>` a static SVG per knob for a public
-doc, rows by machine model and standard), and
+doc, a row per machine from its tightest ends and a row for the window the
+machines on the main image share, with `--release` and `--band` for the release value and an
+old wait's landing), and
 `treadmill margins suggest --station <id> --commit <sha>`
 prints the `[margins]` floors to copy into the station file, from the records
 of the commit that ships only (and with `--port-setup`, of one port setup:

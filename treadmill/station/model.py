@@ -170,6 +170,14 @@ class Station:
         defines = tuple(c[len("fw:"):] for c in self.caps if c.startswith("fw:"))
         return replace(st, caps=capabilities(st, listener_on="tcp" in self.caps, fw_defines=defines))
 
+    def with_machine(self, machine: Machine) -> "Station":
+        """The station with what is known about its machine changed (a C64
+        Ultimate's Kernal ROM, read from it); the caps follow, the probe's
+        and the keyboard board's staying as they were."""
+        st = replace(self, machine=machine)
+        defines = tuple(c[len("fw:"):] for c in self.caps if c.startswith("fw:"))
+        return replace(st, caps=capabilities(st, listener_on="tcp" in self.caps, fw_defines=defines))
+
     def masked(self, removed: set[str]) -> "Station":
         """A station with capabilities taken away (--caps-mask), to prove the
         baseline tier on a richer rig."""

@@ -281,6 +281,57 @@ capability away with the others.
   that is off fails at open, saying so.
 - There is no plain `off`.
 
+What else the suite takes from a C64 Ultimate:
+
+- **Its settings, held at open.** A run, `exec`, `shell` or `sweep` on a
+  C64 Ultimate station reads the Ultimate's settings and holds them to the
+  TeensyROM repository's `docs/TeensyROM_C64U.cfg` (in the rig's firmware
+  checkout), and to Turbo Control `Off` and CPU Speed `1`, since a turbo
+  changes every bus timing. A SID socket the Ultimate reports as
+  `Unmapped` passes. A setting that differs refuses the open (exit 4),
+  naming each one, its value and the wanted one; run.json's `station.u64`
+  says `settings` held, or why they weren't checked. Calibrating, reading
+  the screen and switching power open without the check.
+- **Its Kernal ROM.** The station's `kernal:` capability comes from the
+  Ultimate's Kernal ROM setting when it opens (`kernal:stock` for its
+  built-in Kernal, `kernal:JiffyDOS` for a JiffyDOS file), not from the
+  station file. A test that takes the `u64_kernal` fixture switches it:
+  `u64_kernal("stock")`, `u64_kernal("JiffyDOS")` or one of the Ultimate's
+  ROM files, and the C64 reboots into it (REST's `machine:reboot`: a plain
+  reset keeps the Kernal it had). After the test the setting the Ultimate
+  had goes back. Only the Ultimate's memory changes, never its flash. On a
+  C64 Ultimate with firmware 1.1.0 a switch took 3.1 s, and `$F7F5` read
+  `$33` under JiffyDOS and `$84` under the built-in Kernal.
+- **A crash snapshot.** When a test fails and leaves a C64 Ultimate's
+  board away from its menu, or a test begins with it away, the Ultimate
+  holds the C64's CPU, reads all 64 KB by its own DMA, and lets it go
+  again, before the recovery ladder resets anything. A test that launched
+  a program and passed leaves the menu as a matter of course and gets
+  none. The test's folder gets `u64-snapshot/ram.bin` and `snapshot.json`.
+  With `run --u64-trace` it also gets `trace.bin` and `trace.txt`, the bus
+  cycles up to the snapshot; a power cycle stops the Ultimate's stream, so
+  the run starts it again, and a snapshot leaves out a trace that has
+  stopped rather than pass old cycles off as the lead-up.
+- **Its bus trace.** The Ultimate's debug stream sends one entry per bus
+  cycle by UDP to this host's port 11002, about 32 Mbit/s, over wired
+  Ethernet only. It is unsolicited UDP, so a host firewall drops it unless
+  a rule lets UDP 11002 in from the Ultimate's address (Windows on a Public
+  network does); a recorder that gets nothing within 2 s says so. Its
+  Debug Stream Mode must include the 6510 (`6510 Only`, as Data Streams
+  sets it). `run --u64-trace` records it for the run; `sweep --probe
+  u64trace` runs idread's cartridge and judges every read the CPU took of
+  its ROM and IO2 page from the trace instead of the C64's own counters,
+  naming the bits that came back wrong, with no DMA during a sample. A
+  sample whose cartridge reads a second fall under the sweeps' stall
+  share of the rate at the defaults stopped partway, and fails as a
+  collapse, as idread's own does; it uses the run's trace when
+  `--u64-trace` records one. On a
+  C64 Ultimate a CPU read is what its FPGA sampled, so a margin found this
+  way is that machine's, never the reference for another. The flags byte
+  on a C64 Ultimate with firmware 1.1.0 is not laid out as the Ultimate's
+  documentation says: `treadmill/observe/u64trace.py` has what a capture
+  showed.
+
 ## The hardware tests
 
 `tests/` holds one concern per file: identity and reset (`smoke/`), files to

@@ -431,6 +431,21 @@ def _open_fake(station: Station, *, attended: bool, fw_defines: tuple[str, ...],
     return Session(board, fake_frame_source(fake), cal, harvested_bank(cal))
 
 
+def guard_settings(board: Board, log=print, on_refusal=None) -> None:
+    """A C64 Ultimate station's settings held to the TeensyROM's, from the
+    rig's firmware checkout (``u64settings.guard``). ``on_refusal`` runs
+    before SettingsDrift leaves, to let go of the station."""
+    from treadmill.firmware.prepare import primary_checkout
+    from treadmill.station.u64settings import SettingsDrift, guard
+
+    try:
+        guard(board, primary_checkout(board.station), log)
+    except SettingsDrift:
+        if on_refusal is not None:
+            on_refusal()
+        raise
+
+
 def _log_latch(board: Board, log) -> None:
     if board.latch_cleared:
         log(f"[power] channel {board.power.channel} was latched off (power off --latch); turned it on")
@@ -439,23 +454,31 @@ def _log_latch(board: Board, log) -> None:
 def open_station(station_id: str, *, attended: bool = False, video: bool = True, chargen: str | None = None,
                  calibrate: bool = True, firmware: "FirmwareRun | None" = None,
                  caps_mask: set[str] | frozenset[str] = frozenset(), power_on_latched: bool = True,
-                 log=print) -> Session:
+                 settings_guard: bool = False, log=print) -> Session:
     """Lock, open and probe the station; open its capture and the video
     channel's calibration and bank where they exist. ``firmware`` is what
     ``prepare_firmware()`` put on the board, or found there: its defines
     become ``fw:`` capabilities and its hex gives the recovery ladder its
     reboot rung. A mains relay channel latched off is turned on, unless
-    ``power_on_latched`` is False (a status check), which refuses instead."""
+    ``power_on_latched`` is False (a status check), which refuses instead.
+    ``settings_guard``: a C64 Ultimate's settings are held to the
+    TeensyROM's (``u64settings.guard``), and the open refused when one
+    differs; for what runs tests or scripts, not for calibrating or
+    switching power."""
     station = load_station(station_id)
     fw_defines = tuple(firmware.defines) if firmware is not None else ()
     if fake_requested():
         session = _open_fake(station, attended=attended, fw_defines=fw_defines, caps_mask=caps_mask,
                                    video=video, power_on_latched=power_on_latched)
         _log_latch(session.board, log)
+        if settings_guard:
+            guard_settings(session.board, log, on_refusal=session.close)
         return session
     board = Board.open(station, attended=attended, fw_defines=fw_defines, caps_mask=caps_mask, firmware=firmware,
                        power_on_latched=power_on_latched)
     _log_latch(board, log)
+    if settings_guard:
+        guard_settings(board, log, on_refusal=board.close)
     line = keyboard_line(board.kbd, board.kbd_problem)
     if line:
         log(line)

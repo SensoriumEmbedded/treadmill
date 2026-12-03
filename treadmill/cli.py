@@ -275,6 +275,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             elif name == "idread":
                 probes.append(IdReadProbe(board, program("idread"), dwell=args.dwell, usb_load=args.usb_load,
                                           log=log))
+            elif name == "u64trace":
+                from treadmill.probes.u64trace import U64TraceProbe
+                probes.append(U64TraceProbe(board, program("idread"), dwell=args.dwell, log=log))
             elif name == "menu":
                 golden_dir = Path(args.golden_dir) if args.golden_dir else repo_root() / "tests" / "golden"
                 probes.append(MenuProbe(board, ns["screen"], Golden.load(golden_dir / "menu" / "root.screen.txt"),
@@ -1111,7 +1114,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
     s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "reuloop-ff00",
                                        "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread",
-                                       "regread", "regread-jobs", "regread-menu", "dblsample", "launch"],
+                                       "regread", "regread-jobs", "regread-menu", "dblsample", "launch", "u64trace"],
                    action="append",
                    help="idread (default), menu, zpattern (z###, needs Dbg_SerDMA), reuloop or reuloop-sprites (the "
                         "C64's REU loop; Special IO is set to the REU for the sweep and put back), reuloop-ff00 (that "
@@ -1131,8 +1134,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "TeensyROM menu's IO1 handler, read by code put in the menu's place by DMA; nS_PLAprop "
                         "only), dblsample (beside another probe: a DbgDoubleSample build's own count of the "
                         "bus reads it took too early, read with tq), launch (the --game file as the load, "
-                        "launched fresh for every point and judged on nothing, for dblsample to count under); "
-                        "repeat it for several probes at each point")
+                        "launched fresh for every point and judged on nothing, for dblsample to count under), "
+                        "u64trace (idread's cartridge on a C64 Ultimate, its reads judged from the Ultimate's bus "
+                        "trace, with the wrong bits named; no DMA during a sample; needs UDP 11002 let in from the "
+                        "Ultimate); repeat it for several probes at each point")
     s.add_argument("--z-pages", type=int, default=100, help="zpattern and cpuwatch: z### pages a sample (default 100)")
     s.add_argument("--game", metavar="FILE|sd:/PATH",
                    help="game and launch probes: the cartridge, a file here (pushed to the card) or one on "

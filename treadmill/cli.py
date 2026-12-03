@@ -246,6 +246,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                                "only --probe idread", EXIT_USAGE)
         if "launch" in names and not args.game:
             raise CommandError("the launch probe needs --game: the file to launch", EXIT_USAGE)
+        if args.past_cap and not board.station.has("power"):
+            raise CommandError(f"--past-cap walks to where the board can go silent until a power cycle: station "
+                               f"{board.station.id} has no mains relay", EXIT_USAGE)
         if names == ["noise"]:
             raise CommandError("the noise probe runs beside another: add --probe idread, zpattern, reuloop, "
                                "reuloop-sprites, cpuwatch or regread", EXIT_USAGE)
@@ -292,7 +295,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             elif name == "game":
                 probes.append(GameProbe(board, ns["video"], getattr(ns["screen"], "calib", None), args.game,
                                         kbd=ns.get("kbd"), keys=args.game_keys, settle=args.game_settle,
-                                        crops=args.game_crops, artifacts=h.folder, log=log))
+                                        crops=args.game_crops, artifacts=h.folder,
+                                        dbg=dbg if args.past_cap else None, log=log))
             elif name == "launch":
                 probes.append(LaunchProbe(board, args.game, kbd=ns.get("kbd"), keys=args.game_keys,
                                           settle=args.game_settle, dwell=args.dwell, log=log))
@@ -329,7 +333,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                         if args.image == "minimal" and board.banner else None)
             restart = board.restart_teensy if board.reboot_hook else None
             margin = Sweep(dbg, knob, probes, spec, hold=args.hold, fixed=fixed, standard=standard, restart=restart,
-                           log=log).run()
+                           past_cap=args.past_cap, log=log).run()
         record = margins.build(margin.to_dict(), margins.context_for(board, h.firmware.record if h.firmware else None,
                                                                      image=args.image))
         h.run_dir.write_json(margins.NAME, record, h.folder)
@@ -1112,6 +1116,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--game-settle", type=float, default=8.0,
                    help="game and launch probes: seconds from the launch to its title or attract screen (default 8; "
                         "the default game waits for its instructions page instead)")
+    s.add_argument("--past-cap", action="store_true",
+                   help="walk up past the knob's cap (nS_VICDHold above its default) with the game probe, which "
+                        "then asks for the knob listing after every crop: a board gone silent fails the point and "
+                        "the station's ladder brings it back; a station with the mains relay only")
     s.add_argument("--game-crops", type=int, default=10,
                    help="game probe: crops of its picture a sample, 0.8 s apart, after half as many at the defaults "
                         "half a second apart for its reference (default 10: Jupiter Lander's page lasts about 15 s)")

@@ -513,7 +513,7 @@ class Sweep:
     def __init__(self, dbg: DebugCommands, knob: Knob, probes: Probe | Sequence[Probe], spec: SearchSpec, *,
                  standard: str | None = None, hold: bool | None = None, fixed: dict[str, int] | None = None,
                  restart: Callable[[], None] | None = None, log=print,
-                 on_point: Callable[[Point], None] | None = None):
+                 on_point: Callable[[Point], None] | None = None, past_cap: bool = False):
         self.dbg = dbg
         self.knob = knob
         self.probes = list(probes) if isinstance(probes, (list, tuple)) else [probes]
@@ -540,6 +540,14 @@ class Sweep:
             raise usage_error(f"only nS_DMASetup moves with sums held, not {knob.name}")
         if spec.grid is not None and knob.letter != "e":
             raise usage_error(f"a grid is nS_DMASetup by nS_DMADataHold, not {knob.name}")
+        self.past_cap = past_cap
+        if past_cap:
+            if knob.past_cap is None:
+                raise usage_error(f"{knob.name} has no cap to walk past")
+            deaf = [p.name for p in self.probes if not getattr(p, "listens", False)]
+            if deaf:
+                raise usage_error(f"past {knob.name}'s cap the board can go silent: the {', '.join(deaf)} probe "
+                                  f"does not listen for that (the game probe with the board's listing does)")
         self.fixed = dict(fixed or {})
         # Knobs a probe needs held while its program runs, through every td of the sweep (restore()).
         self.pins: dict[str, int] = {}
@@ -672,7 +680,8 @@ class Sweep:
         for letter, v in setting.items():
             # Each knob's limits follow the others' values; its own counts at its default.
             at = {**self.defaults, **{other: x for other, x in setting.items() if other != letter}}
-            low, high = knobs.limits(KNOBS[letter], self.standard, at)
+            low, high = knobs.limits(KNOBS[letter], self.standard, at,
+                                     past_cap=self.past_cap and letter == self.knob.letter)
             if not (KNOBS[letter].fits(v) and low <= v <= high):
                 return False
         return True

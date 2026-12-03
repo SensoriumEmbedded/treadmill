@@ -10,11 +10,19 @@ against a reference taken at the defaults, so it needs video and not DMA:
 it runs on a plain TR too. Each knob walks down and up to the knob table's
 limits, each edge is bisected, the defaults come back, and the edges go in
 ``margins.json``; one short of the station's floor fails the test, one that
-shrank against an earlier build is a warning."""
+shrank against an earlier build is a warning.
+
+``nS_VICDHold``'s upper limit is a cap at its default, for a fault that
+silences a TR+ (BACKLOG 39 and 59), so vicrom never walks above it. On a
+station with the mains relay the game probe walks past it: Jupiter Lander's
+ship judged against itself at the defaults, the board asked for its knob
+listing after every crop, a silent board counted as the point failing and
+brought back by the relay. The firmware fault stays its own item."""
 
 import pytest
 
 from treadmill.knobs import KNOBS
+from treadmill.probes.game import GameProbe
 from treadmill.probes.vicrom import VicRomProbe
 from treadmill.sweeps import SearchSpec, Sweep
 
@@ -35,5 +43,20 @@ def test_vic_margin(letter, at_menu, dbg, video, calibration, programs, request,
     margin = Sweep(dbg, knob, probe, spec, restart=restart, log=print).run()
     print(margin.describe())
     assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails: "
+                                         f"{'; '.join(margin.points[0].notes)}")
+    margin_check(margin, board)
+
+
+@pytest.mark.needs("power")
+@pytest.mark.duration(12)
+def test_vicdhold_past_its_cap_under_the_game(at_menu, dbg, video, calibration, pace, artifacts, margin_check, restart):
+    board = at_menu
+    knob = KNOBS["i"]
+    probe = GameProbe(board, video, calibration, crops=pace.game_crops, every=pace.game_every,
+                      ref_every=pace.game_every, artifacts=artifacts, dbg=dbg, log=print)
+    spec = SearchSpec(stop=knob.past_cap, step=pace.slow_step, fine=pace.slow_fine, repeat=pace.slow_repeat)
+    margin = Sweep(dbg, knob, probe, spec, restart=restart, past_cap=True, log=print).run()
+    print(margin.describe())
+    assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails the game: "
                                          f"{'; '.join(margin.points[0].notes)}")
     margin_check(margin, board)

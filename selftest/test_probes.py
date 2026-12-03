@@ -13,10 +13,12 @@ import pytest
 import treadmill.link.dbgcmds as dbgcmds
 from selftest.fake_board import KNOB_DEFAULTS, start_fake_board
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
+from selftest.test_power_ladder import power_lab  # noqa: F401  (a rig with the mains relay)
+from selftest.test_station_keyboard import kb_lab  # noqa: F401
 from treadmill.board import Board
 from treadmill.c64.keys import KernalKeys
 from treadmill.c64.settings import REU, Settings, SettingsError
-from treadmill.link import DebugCommands, Link
+from treadmill.link import DebugCommands, Link, LinkError
 from treadmill.observe.channels import ScreenChannel
 from treadmill.probes.cpuwatch import CpuWatchProbe
 from treadmill.probes.krread import KrReadProbe, ksense_mode, probe_kernal
@@ -667,6 +669,54 @@ def test_a_page_that_never_comes_up_stops_the_sweep(fake_station, tmp_path: Path
               log=lambda m: None).run()
     assert "never held its instructions page" in str(e.value)
     assert fake.knobs == KNOB_DEFAULTS
+
+
+def test_a_board_gone_silent_past_the_cap_fails_and_the_relay_brings_it_back(power_lab, monkeypatch):  # noqa: F811
+    """nS_VICDHold walked past its cap with the game probe listening: past
+    the fake's threshold the TR+ answers nothing (BACKLOG 59), the point
+    fails as a hang, the ladder climbs to the mains relay, and the walk
+    bisects back to the last value the board answered at."""
+    from selftest.synth import calibrated, fake_frame_source
+    from treadmill.probes.game import GameProbe
+    from treadmill.session import fake_keyboard, fake_power
+    monkeypatch.setattr(dbgcmds, "TEXT_REPLY", (1.0, 0.05, 20.0))
+    fake, stream = start_fake_board(debug_defines=set(DEFINES))
+    station = load_station("kb")
+    board = Board.open(station, link_factory=lambda: Link(stream), fw_defines=tuple(DEFINES),
+                       kbd_factory=fake_keyboard(station, fake), power_factory=fake_power(station, fake))
+    board.reconnect_hook = lambda: Link(fake.host_stream)
+
+    def fails() -> None:
+        raise LinkError("no answer")
+    board._rung_reset = fails                       # a silent board takes no reset: straight to the relay
+    board.ext_reset = fails
+    try:
+        dbg = DebugCommands(lambda: board.link, DEFINES)
+        fake.faults["game_silent_above"] = 400
+        probe = GameProbe(board, fake_frame_source(fake), calibrated(), None, crops=4, every=0.02, ref_crops=4,
+                          ref_every=0.02, dbg=dbg, log=lambda m: None)
+        assert probe.listens
+        margin = Sweep(dbg, KNOBS["i"], probe, SearchSpec(stop=520, step=40, fine=10), past_cap=True,
+                       log=lambda m: None).run()
+        assert margin.limits[1] == KNOBS["i"].past_cap
+        assert (margin.last_clean, margin.first_fail) == (400, 410)
+        silent = [p for p in margin.points if p.hung]
+        assert silent and all("stopped answering" in p.notes[0] for p in silent)
+        assert "power-cycle" in board.recoveries and not fake.starved
+        assert margin.probe_info["game"]["silenced"] == len(silent) and fake.knobs == KNOB_DEFAULTS
+    finally:
+        board.close()
+
+
+def test_only_a_probe_that_listens_walks_past_a_cap(fake_station, tmp_path: Path):
+    fake, board, dbg = fake_station
+    for probe in (_game(fake, board, tmp_path, game=None), _vicrom(fake, board, tmp_path)):
+        with pytest.raises(SweepError) as e:
+            Sweep(dbg, KNOBS["i"], probe, SearchSpec(stop=450), past_cap=True)
+        assert "does not listen" in str(e.value)
+    with pytest.raises(SweepError) as e:
+        Sweep(dbg, KNOBS["v"], _game(fake, board, tmp_path, game=None, dbg=dbg), SearchSpec(stop=300), past_cap=True)
+    assert "no cap to walk past" in str(e.value)
 
 
 def test_the_game_probe_takes_a_file_or_a_path_on_the_board(fake_station, tmp_path: Path):

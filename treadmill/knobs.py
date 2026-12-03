@@ -50,6 +50,10 @@ class Knob:
     defaults: tuple = ()          # PAL, NTSC, NTSC C128
     low: int | None = None        # the sweep limits before couplings (limits())
     high: int | None = None
+    # How far a walk up may go past ``high`` where ``high`` is a cap for a fault that silences the board,
+    # not the knob's end: only with a probe that hears the board go silent, on a station with the mains
+    # relay to bring it back (``limits(past_cap=True)``).
+    past_cap: int | None = None
 
     @property
     def command(self) -> str:
@@ -90,7 +94,9 @@ KNOBS: dict[str, Knob] = {k.letter: k for k in (
     # 320 left a TR+ on NTSC answering nothing on USB until a power cycle (backlog 39); 310 was clean.
     _k("v", "nS_VICStart", 3, "vic", "fall", 215, 60, 310, images=BOTH_IMAGES),
     # Common_Defs.h: higher than the default breaks Ultimax cartridges on NTSC; down only until 39 sets the cap.
-    _k("i", "nS_VICDHold", 3, "vic", "fall", 370, 250, 370),
+    # Past it, Jupiter Lander's ship on one PAL machine stayed right up to 470 and went wrong at 480, the
+    # board answering throughout; a VIC-cycle hold has silenced a TR+ (BACKLOG 39, 59).
+    _k("i", "nS_VICDHold", 3, "vic", "fall", 370, 250, 370, past_cap=520),
     _k("a", "nS_DMAAssert", 3, "dma", "fall", 40, 0, 420, readback_at_defaults=True),
     _k("b", "nS_DMABAWait", 3, "dma", "fall", 200, 60, 400, readback_at_defaults=True),
     _k("e", "nS_DMASetup", 3, "dma", "fall", (454, 430, 460), 330, 520, readback_at_defaults=True),
@@ -150,14 +156,17 @@ def parse_listing(text: str) -> dict[str, int]:
     return {by_name[name]: int(value) for name, value in _LISTED.findall(text) if name in by_name}
 
 
-def limits(knob: Knob, standard: str, current: Mapping[str, int]) -> tuple[int, int]:
+def limits(knob: Knob, standard: str, current: Mapping[str, int], *, past_cap: bool = False) -> tuple[int, int]:
     """How far a sweep may take ``knob``, lowest and highest, with the other
     knobs at ``current`` (the listing at the defaults). Past these a value
     either does nothing (``nS_PLAprop`` below ``nS_RWnReady``) or is known
-    to wedge the machine (a DMA release that reaches the next Phi2 fall)."""
+    to wedge the machine (a DMA release that reaches the next Phi2 fall).
+    ``past_cap``: up to ``knob.past_cap`` instead of its cap."""
     cycle = CYCLE_NS[standard]
     low = 0 if knob.low is None else knob.low
     high = 10 ** knob.digits - 1 if knob.high is None else knob.high
+    if past_cap and knob.past_cap is not None:
+        high = knob.past_cap
     c = current
     if knob.letter == "m":
         low = cycle - MAXADJ_BELOW_CYCLE

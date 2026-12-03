@@ -61,7 +61,7 @@ knob's value; the cycle is 1015 ns on PAL and 978 ns on NTSC.
 | `nS_DataSetup` | 0 | 480 | no lower edge is expected: the wait has run out by the time a handler reads the data |
 | `nS_DataHold` | 250 | 520 | a Phi2 check caps the drive near fall plus 50 anyway |
 | `nS_VICStart` | 60 | 310 | at 320 a TR+ on NTSC stopped answering on USB until a power cycle (BACKLOG 39) |
-| `nS_VICDHold` | 250 | its default, 370 | higher breaks Ultimax cartridges on NTSC (`Common_Defs.h`); down only until BACKLOG 39 sets the cap |
+| `nS_VICDHold` | 250 | its default, 370; 520 with `--past-cap` | higher breaks Ultimax cartridges on NTSC (`Common_Defs.h`), and a VIC-cycle hold has silenced a TR+ (BACKLOG 39, 59); vicrom stops at the cap, and only the game probe walks past it, listening for a silent board, on a station with the mains relay |
 | `nS_DMAAssert` | 0 | 420 | |
 | `nS_DMABAWait` | 60 | 400, and below `nS_DMASetup` | |
 | `nS_DMASetup` | 330 | 520, and the held sums inside the cycle | |
@@ -106,7 +106,7 @@ is recorded that way too, rather than left out.
 | `nS_DataSetup` | write latched before the data is valid | latched after the fall | idread (a wrong IO2 write is a wrong IO2 read; a wrong `$DE00` write a pass of wrong ROM reads) | the same two |
 | `nS_DataHold` | data released before the C64 latches | drive into the VIC's half (capped) | idread | the same two |
 | `nS_VICStart` | ROMH sampled before the VIC's address is valid | the VIC latches before the data arrives | vicrom; dblsample beside it, for the lower edge | `test_vic_margins.py` |
-| `nS_VICDHold` | released before the VIC latches | drives into the CPU's half | vicrom; vicrom-cpu counts the CPU's wrong reads before the C64 hangs | `test_vic_margins.py` |
+| `nS_VICDHold` | released before the VIC latches | drives into the CPU's half; past its cap the board can go silent until a power cycle | vicrom; vicrom-cpu counts the CPU's wrong reads before the C64 hangs; up past the cap, game with the board's listing after every crop | `test_vic_margins.py` (past the cap on a station with the mains relay) |
 | `nS_DMAAssert` | in the Phi2 interrupt nothing: the wait has run out before the code reaches it; in `DirectREU` and `KDS_Begin`, where it is live, /DMA too soon after the write that started the transfer | /DMA lands in the CPU's cycle | zpattern, cpuwatch, noise; for the lower edge reuloop-ff00 (the write that starts the transfer goes to RAM, so an early assert can spoil it), reuloop and krread (a C128's DMA sense) | `test_dma_margins.py` |
 | `nS_DMABAWait` | wrong steal decision on badline and sprite cycles | the same | zpattern, reuloop-sprites, noise | `test_dma_margins.py` |
 | `nS_DMASetup` | the drive lands in the VIC's half: noise first, 30-50 ns before data errors | R/W and address late: write errors | zpattern, reuloop, noise | `test_dma_margins.py` |

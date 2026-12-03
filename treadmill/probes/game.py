@@ -46,6 +46,14 @@ The judge sees only the picture: a C64 that hangs on a picture that is
 still right passes the point. Motion is no witness of a hang here, since
 Jupiter Lander's page is nearly still a few seconds after it comes up. It
 resets the C64 to relaunch, so it is not for a knob that times DMA.
+
+Given the board's debug commands (``dbg``), it also asks for the knob
+listing after every crop of a sample, and a listing that does not come
+fails the point as a hang: the board went silent (a VIC-cycle hold past
+its edge has silenced a TR+, BACKLOG 39 and 59), and the station's
+recovery ladder brings it back, through the mains relay where that is the
+only way. That makes it the probe that may walk ``nS_VICDHold`` past its
+cap (``Sweep(past_cap=True)``).
 """
 
 from __future__ import annotations
@@ -57,8 +65,10 @@ import cv2
 import numpy as np
 
 from treadmill.board import Board
+from treadmill.knobs import parse_listing
 from treadmill.observe.calibrate import Calibration
 from treadmill.observe.capture import FrameSource
+from treadmill.errors import TreadmillError
 from treadmill.sweeps import Sample, Setting, SweepError, at_defaults
 
 LANDER = "teensy:/Games/Jupiter Lander"     # the default game, in the TeensyROM's own menu
@@ -131,7 +141,7 @@ class GameProbe:
     def __init__(self, board: Board, video: FrameSource | None, calibration: Calibration | None,
                  game: str | None = None, *, kbd=None, keys: str | None = None, settle: float = 8.0,
                  crops: int = CROPS, every: float | None = None, ref_crops: int | None = None,
-                 ref_every: float | None = None, artifacts: Path | None = None, log=print):
+                 ref_every: float | None = None, artifacts: Path | None = None, dbg=None, log=print):
         self.board = board
         self.video = video
         self.calibration = calibration
@@ -145,13 +155,21 @@ class GameProbe:
         self.ref_crops = max(2, crops // 2) if ref_crops is None else ref_crops
         self.ref_every = REF_EVERY if ref_every is None else ref_every
         self.artifacts = Path(artifacts) if artifacts is not None else None
+        self.dbg = dbg
         self.log = log
         self.reference: list[np.ndarray] | None = None
         self.fresh = False            # a launch whose reference no sample has used yet
+        self.pending: str | None = None   # the board went silent as a relaunch set the value
         self.ready_after: float | None = None
         self.launches = 0
         self.sheets: list[str] = []
+        self.silenced = 0             # samples in which the board stopped answering
         self.retaken = 0              # samples taken again for too few crops on the page
+
+    @property
+    def listens(self) -> bool:
+        """It hears the board go silent: the listing is asked for after every crop."""
+        return self.dbg is not None
 
     @property
     def min_judged(self) -> int:
@@ -168,18 +186,30 @@ class GameProbe:
             return frame.image[int(y + r0 * ch):int(y + r1 * ch), int(x + c0 * cw):int(x + c1 * cw)].copy()
         return frame.image[int(y):int(y + h), int(x):int(x + w)].copy()
 
-    def _take(self, count: int, every: float) -> tuple[list[np.ndarray], list[bool]]:
-        """``count`` crops ``every`` seconds apart, and for each whether it
-        shows the page (always, for another game)."""
+    def _take(self, count: int, every: float, listen: bool = False) -> tuple[list[np.ndarray], list[bool],
+                                                                             str | None]:
+        """``count`` crops ``every`` seconds apart, kept to that pace whatever
+        a listing costs; for each, whether it shows the page (always, for
+        another game); and, ``listen``ing, why the board stopped answering its
+        listing after one, which ends the crops there."""
         crops, on_page, last = [], [], None
         t0 = time.monotonic()
         while len(crops) < count:
             last = self.video.next_frame(after=last, timeout=FRAME_WAIT_S)
             crops.append(self._view(last))
             on_page.append(is_page(last.image) if self.lander else True)
+            if listen:
+                try:
+                    listed = parse_listing(self.dbg.listing())
+                except TreadmillError as e:
+                    listed, why = {}, f"{type(e).__name__}: {e}"
+                else:
+                    why = "no knob listing came"
+                if not listed:
+                    return crops, on_page, f"after crop {len(crops)} of {count}: {why}"
             if len(crops) < count:
                 time.sleep(max(0.0, t0 + len(crops) * every - time.monotonic()))
-        return crops, on_page
+        return crops, on_page, None
 
     # -- the C64 ------------------------------------------------------------------------
 
@@ -209,7 +239,7 @@ class GameProbe:
                 if self.keys:
                     self.kbd.type(self.keys)
                     time.sleep(1.0)
-                crops, on_page = self._take(self.ref_crops, self.ref_every)
+                crops, on_page, _ = self._take(self.ref_crops, self.ref_every)
                 reference = [c for c, ok in zip(crops, on_page) if ok]
                 if len(reference) >= 2:
                     self.reference, self.fresh = reference, True
@@ -217,10 +247,33 @@ class GameProbe:
             self.log(f"[sweep] game: no page to take a reference from at the defaults (launch {attempt})")
         raise SweepError(f"game: {self.remote} never held its instructions page at the defaults for a reference")
 
-    def _relaunch(self, setting: Setting | None) -> None:
-        """A fresh launch at the defaults, the value set again once the reference is taken."""
-        with at_defaults(setting, always=True):        # a CPU knob past its edge may not boot the menu
-            self._launch()
+    def _answers(self) -> bool:
+        try:
+            return bool(parse_listing(self.dbg.listing()))
+        except TreadmillError:
+            return False
+
+    def _relaunch(self, setting: Setting | None) -> str | None:
+        """A fresh launch at the defaults, the value set again once the reference
+        is taken; listening, why the board went silent as the value went in
+        under the game, else None."""
+        try:
+            with at_defaults(setting, always=True):    # a CPU knob past its edge may not boot the menu
+                self._launch()
+        except SweepError as e:
+            if not self.listens or self._answers():
+                raise
+            return f"as the value went in under the game ({e})"
+        return None
+
+    def _park(self, setting: Setting | None) -> None:
+        """Listening: the C64 back at the menu, the value set there, so the
+        sweep's next value never goes in under the game, where it could
+        silence the board before a listing hears it."""
+        if self.listens:
+            with at_defaults(setting, always=True):
+                self.board.reset()
+                self.board.wait_for_menu()
 
     def setup(self) -> None:
         if self.video is None or self.calibration is None:
@@ -237,22 +290,29 @@ class GameProbe:
 
     def prepare(self, label: str, setting: Setting | None = None) -> None:
         """A fresh launch and its reference at the defaults, before the point's first sample."""
-        self._relaunch(setting)
+        self.pending = self._relaunch(setting)
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
         for attempt in (1, 2):
-            if not self.fresh:                          # each sample its own launch: the page does not last
-                self._relaunch(setting)
+            if self.pending is None and not self.fresh:     # each sample its own launch: the page does not last
+                self.pending = self._relaunch(setting)
+            if self.pending is not None:
+                why, self.pending = self.pending, None
+                return self._silent(label, why, [], [])
             self.fresh = False
-            crops, on_page = self._take(self.crops, self.every)
+            crops, on_page, silent = self._take(self.crops, self.every, listen=self.listens)
+            if silent is not None:
+                return self._silent(label, silent, crops, on_page)
             judged = [c for c, ok in zip(crops, on_page) if ok]
             if len(judged) >= self.min_judged:
                 break
             self.retaken += 1
             self.log(f"[sweep] game: {len(judged)} of {len(crops)} crops on the page at {label}; taking it again")
         else:
+            self._park(setting)
             return Sample(1, 1, f"the instructions page was gone in {len(crops) - len(judged)} of {len(crops)} "
                                 f"crops, twice", measure={"page_crops": len(judged), "crops": len(crops)})
+        self._park(setting)
         got = judge(self.reference, judged)
         got.update(page_crops=len(judged), crops=len(crops))
         note = None
@@ -263,6 +323,15 @@ class GameProbe:
         elif not self.sheets:
             self._sheet(label, judged, got)              # one clean sheet, to see what the probe compared
         return Sample(int(got["wrong"]), 1, note, measure=got)
+
+    def _silent(self, label: str, silent: str, crops: list, on_page: list[bool]) -> Sample:
+        """The board stopped answering: back through the station's ladder, the mains relay if nothing else."""
+        self.silenced += 1
+        self.fresh = False
+        self.log(f"[sweep] game: the board stopped answering at {label} ({silent}); bringing it back")
+        self.board.ensure_menu()
+        return Sample(1, 1, f"the board stopped answering {silent}", hung=True,
+                      measure={"silent": silent, "crops": len(crops), "page_crops": sum(on_page)})
 
     def _sheet(self, label: str, crops: list[np.ndarray], got: dict) -> None:
         """The reference on top, the sample's crops below, for a person to look at."""
@@ -282,7 +351,7 @@ class GameProbe:
         self.sheets.append(out.name)
 
     def teardown(self) -> None:
-        self.reference, self.fresh = None, False
+        self.reference, self.fresh, self.pending = None, False, None
         self.board.reset()
         self.board.wait_for_menu()
 
@@ -291,4 +360,4 @@ class GameProbe:
                 else "text area", "crops": self.crops, "every": self.every, "ref_crops": self.ref_crops,
                 "ref_every": self.ref_every, "launches": self.launches, "ready_after": self.ready_after,
                 "levels": LEVELS, "margin": MARGIN, "wrong_min": WRONG_MIN, "wrong_x": WRONG_X,
-                "sheets": self.sheets, "retaken": self.retaken}
+                "sheets": self.sheets, "listens": self.listens, "silenced": self.silenced, "retaken": self.retaken}

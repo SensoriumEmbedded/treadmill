@@ -613,7 +613,11 @@ trust rests on a known-bad value: on the TeensyROM release values a C64 in
 NTSC garbles the ship at `nS_RWnReady` 63, which the judge scores 1,563
 while every value a person called clean scores 0
 (`selftest/fixtures/lander`). It sees only the picture, so a C64 that
-hangs on a picture still right passes.
+hangs on a picture still right passes. `--past-cap` has it walk
+`nS_VICDHold` above its cap (its default, kept for a fault that silences a
+TR+, BACKLOG 39 and 59) on a station with the mains relay: the probe asks
+for the knob listing after every crop, a board that stops answering fails
+the point, and the station's ladder brings it back through the relay.
 `krread` times Kernal Replace's HIRAM sense (`Cyc_KernProp` for Skoe,
 `nS_KSenseSample` for the DMA method): its KERNAL is the machine's own, read
 by DMA, with its longest filler run inverted, chosen as the Kernal Replace

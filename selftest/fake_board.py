@@ -251,6 +251,7 @@ class FakeBoard:
     banner: str = BANNER
     busy: bool = False                   # a launched program's handler is active
     silent: bool = False                 # an extension image: answers nothing
+    starved: bool = False                # silent until the power is cut: faults["game_silent_above"]
     deaf: bool = False                   # TR BASIC's handler: the port's bytes go to the C64 program until a reset
     dma: bool = True                     # a TR+; a plain TR has no DMA commands at all
     memory: bytearray = field(default_factory=lambda: bytearray(b"\x20" * 0x10000))
@@ -545,6 +546,8 @@ class FakeBoard:
 
     def power_off(self) -> None:
         self.powered = False
+        self.starved = False
+        self.knobs = dict(KNOB_DEFAULTS)            # the Teensy starts again at its compiled values
         self.unblocked.set()
         if self.end is not None:
             self.end.close()
@@ -731,7 +734,10 @@ class FakeBoard:
             starve = self.faults.get("vicrom_high_silent_above")
             if starve is not None and self.vicrom_high and self.ultimax_since is not None and self.knobs["i"] > starve:
                 self.silent = True                  # a TR+ under vicrom-high past its nS_VICDHold threshold (BACKLOG 59)
-            if self.silent or self.deaf:
+            quiet = self.faults.get("game_silent_above")
+            if quiet is not None and self.game and self.ultimax_since is not None and self.knobs["i"] > quiet:
+                self.starved = True                 # a VIC-cycle hold past this silences the TR+ (BACKLOG 39, 59)
+            if self.silent or self.deaf or self.starved:
                 continue
             if first != b"d":                       # 0x64: a token follows; anything else is a letter
                 self._letter(end, first.decode("latin-1"))

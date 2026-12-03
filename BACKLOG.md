@@ -858,3 +858,14 @@ cost or a wart with a known, small fix.
    silence a TR+ as vicrom-high does (59). The released `nS_VICStart` and
    `nS_RWnReady` were settled without it. Fix: rebase it onto main, check
    the registers on one TR+, then one review and the full suite.
+80. **low** A krread self-test fails when the host is busy.
+   `test_a_krread_that_stops_partway_fails_as_a_collapse`
+   (`selftest/test_probes.py`) has the fake C64 hang 0.6 s after the probe
+   first counts it past the value, and expects passes before the hang. The
+   probe's first read takes two frames of the fake's screen that agree; on a
+   loaded host those take longer than 0.6 s, so the read ends after the
+   hang, the sample counts no passes and says "the C64 hung", and the test
+   fails though the probe did what it should. It failed that way on main
+   and two earlier commits on 2026-12-03 and passed the day before. Fix: a
+   hang time the two-frame read cannot overrun, or the fake's clock started
+   from the read's last frame.

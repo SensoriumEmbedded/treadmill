@@ -37,6 +37,8 @@ MAX_ITEMS = 40              # more Downs than any menu has items: the walk has g
 POWER_CYCLE = ("Power & Reset", "Power Cycle")
 # The video standard, in the configs API: category and item (``/v1/configs/U64 Specific Settings/System Mode``).
 SYSTEM_MODE = ("U64 Specific Settings", "System Mode")
+# The Kernal ROM setting: a file name, "" for the built-in Kernal (a C64 Ultimate, firmware 1.1.0, lists both as presets).
+KERNAL_ROM = ("C64 and Cartridge Settings", "Kernal ROM")
 
 KEYS = {"F1": b"\x1b[11~", "UP": b"\x1b[A", "DOWN": b"\x1b[B", "RIGHT": b"\x1b[C", "LEFT": b"\x1b[D",
         "ENTER": b"\r"}
@@ -66,15 +68,20 @@ def _errors(body: bytes) -> str:
 
 
 class U64:
-    """The Ultimate's REST API at ``url``. ``telnet_port`` and ``telnet_quiet`` are for a fake."""
+    """The Ultimate's REST API at ``url``. ``telnet_port``, ``telnet_quiet``,
+    and ``trace_host`` and ``trace_port`` (where its debug stream goes, when
+    not this host's address on the route to it, port 11002) are for a fake."""
 
     def __init__(self, url: str, password: str | None = None, *, timeout: float = REST_S,
-                 telnet_port: int = TELNET_PORT, telnet_quiet: float = QUIET_S):
+                 telnet_port: int = TELNET_PORT, telnet_quiet: float = QUIET_S, trace_host: str | None = None,
+                 trace_port: int | None = None):
         self.url = url.rstrip("/")
         self.password = password
         self.timeout = timeout
         self.telnet_port = telnet_port
         self.telnet_quiet = telnet_quiet
+        self.trace_host = trace_host
+        self.trace_port = trace_port
 
     @property
     def host(self) -> str:
@@ -130,6 +137,55 @@ class U64:
 
     def poweroff(self) -> None:
         self._request("PUT", "/v1/machine:poweroff")
+
+    def reboot(self) -> None:
+        """``machine:reboot``: the C64 reset with its cartridge and system
+        ROMs set up again, which is when a changed Kernal ROM setting is
+        loaded (``C64::init_system_roms``); a plain reset keeps the old one."""
+        self._request("PUT", "/v1/machine:reboot")
+
+    def pause(self) -> None:
+        """``machine:pause``: the C64's CPU held, everything in memory as it was."""
+        self._request("PUT", "/v1/machine:pause")
+
+    def resume(self) -> None:
+        self._request("PUT", "/v1/machine:resume")
+
+    def config_category(self, category: str) -> dict:
+        """``GET /v1/configs/<category>``: every item's current value, by name."""
+        path = f"/v1/configs/{quote(category)}"
+        body = self._request("GET", path)
+        try:
+            items = json.loads(body)[category]
+        except (ValueError, KeyError, TypeError):
+            items = None
+        if not isinstance(items, dict):
+            raise U64Error(f"the C64 Ultimate's {path} did not list the category: {body[:120]!r}", answered=True)
+        return items
+
+    def set_config(self, category: str, item: str, value: str) -> None:
+        """One setting, in memory: nothing here writes the Ultimate's flash,
+        so a power cycle brings back what its owner saved."""
+        self._request("PUT", f"/v1/configs/{quote(category)}/{quote(item)}", {"value": value})
+
+    def stream_start(self, stream: str, target: str) -> None:
+        """``streams/<stream>:start``: ``video``, ``audio`` or ``debug`` sent
+        by UDP to ``target`` (``address:port``), over wired Ethernet only.
+        Video and debug share hardware: starting video stops debug."""
+        self._request("PUT", f"/v1/streams/{stream}:start", {"ip": target})
+
+    def stream_stop(self, stream: str) -> None:
+        """Stopping a stream that is not running is not an error."""
+        self._request("PUT", f"/v1/streams/{stream}:stop")
+
+    def kernal_rom(self) -> str:
+        """The Kernal ROM setting: a file in the Ultimate's ROM folder, or
+        ``""`` for its built-in Kernal."""
+        return str(self.config_item(*KERNAL_ROM)["current"])
+
+    def kernal_presets(self) -> list[str]:
+        """The Kernal ROM files the Ultimate offers, ``""`` (its built-in one) among them."""
+        return [str(p) for p in self.config_item(*KERNAL_ROM).get("presets") or []]
 
     def read_memory(self, address: int, length: int = 256) -> bytes:
         """``machine:readmem``: ``length`` bytes from ``address`` by the

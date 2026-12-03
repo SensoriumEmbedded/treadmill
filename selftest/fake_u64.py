@@ -17,12 +17,21 @@ a closed connection, no reply. Power Cycle brings both back on its own, on
 the real one's timing times ``time_scale``; after a power off only
 ``press_power_button()`` does.
 
-The configs API has the one category treadmill reads, ``U64 Specific
-Settings``, with System Mode as firmware 1.1.0 lists it. Setting it reclocks
+The configs API has the categories treadmill reads, set as a TeensyROM
+needs them (the TeensyROM repository's ``docs/TeensyROM_C64U.cfg``, the
+sockets empty), with System Mode and the Kernal ROM as firmware 1.1.0
+lists them; ``settings`` is the fake's own copy, for a test to change. A
+Kernal ROM set is loaded by ``machine:reboot``, not by a reset, and shows
+at $F7F5 ($33 for JiffyDOS). Pause and resume are counted. The debug stream
+sends datagrams to wherever ``streams/debug:start`` names, as the real one
+lays them out: entries from ``trace_source`` (a callable giving one
+datagram's entries as bytes; a quiet loop when None), ``drop`` datagram
+numbers left out as a network would lose them, nothing at all with
+``stream_silent``. Setting System Mode reclocks
 the fake TeensyROM's C64 at once (its banner says the new standard from the
 next version reply on, as the real one's does once the C64 is reset), and
 lives in memory: a Power Cycle brings back ``saved_mode``, the one "in
-flash". ``ignores_mode=True`` is an Ultimate that answers the PUT and stays
+flash", and ``saved_kernal``, and stops the debug stream. ``ignores_mode=True`` is an Ultimate that answers the PUT and stays
 in its standard; ``configs=False`` one whose firmware has no configs route.
 """
 
@@ -52,10 +61,29 @@ OFF_AT, TR_BACK_AT, REST_BACK_AT = 1.0, 4.5, 10.8
 SELECTED, OTHER = b"\x1b[0;37;1m\x1b[27m", b"\x1b[27m\x1b[0;31;2m"
 INFO = {"product": "C64 Ultimate", "firmware_version": "1.1.0", "fpga_version": "122", "core_version": "1.49",
         "hostname": "C64-Ultimate-FAKE", "unique_id": "000000", "errors": []}
-CATEGORIES = ["Audio Mixer", "U64 Specific Settings", "C64 and Cartridge Settings", "Network Settings"]
+CATEGORIES = ["Audio Mixer", "SID Addressing", "U64 Specific Settings", "C64 and Cartridge Settings",
+              "Network Settings", "Modem Settings"]
 SYSTEM_MODES = ["PAL", "NTSC", "PAL-60", "NTSC-50", "PAL-60/L", "NTSC-50/L"]
-U64_SETTINGS = {"C64U Model": "Starlight Edition", "HDMI Scan Resolution": "PC 1024 x 768", "Turbo Control": "Off",
-                "CPU Speed": " 1"}
+KERNALS = ["", "JiffyDOS_C64.bin"]
+JIFFY_AT, JIFFY = 0xF7F5, 0x33       # what JiffyDOS has at $F7F5 and a stock Kernal does not
+SETTINGS = {
+    "U64 Specific Settings": {"C64U Model": "Starlight Edition", "HDMI Scan Resolution": "PC 1024 x 768",
+                              "Turbo Control": "Off", "CPU Speed": " 1"},
+    "C64 and Cartridge Settings": {"Cartridge Preference": "External", "Bus Operation Mode": "Writes",
+                                   "Fast Reset": "Enabled", "Kernal ROM": "JiffyDOS_C64.bin",
+                                   "RAM Expansion Unit": "Disabled", "Map Ultimate Audio $DF20-DFFF": "Disabled",
+                                   "Command Interface": "Disabled"},
+    "Modem Settings": {"ACIA (6551) Mapping": "Off"},
+    "Data Streams": {"Stream Debug to": "239.0.1.66:11002", "Debug Stream Mode": "6510 Only"},
+    "SID Addressing": {"SID Socket 1 Address": "Unmapped", "SID Socket 2 Address": "Unmapped",
+                       "UltiSID 1 Address": "$D400", "UltiSID 2 Address": "$D420"},
+}
+
+
+def _free_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def _at(y: int, x: int) -> bytes:
@@ -103,6 +131,17 @@ class FakeUltimate:
         self.latched = False                      # powered off until the button
         self.calls: list[tuple[str, str]] = []
         self.memory = bytearray(65536)          # what machine:readmem answers from
+        self.settings = {cat: dict(items) for cat, items in SETTINGS.items()}
+        self.saved_kernal = self.settings["C64 and Cartridge Settings"]["Kernal ROM"]    # the one in flash
+        self._load_kernal(self.saved_kernal)
+        self.paused = False
+        self.pauses: list[str] = []                 # pause and resume, in order
+        self.trace_port = _free_udp_port()           # where its clients have the debug stream sent
+        self.trace_source = None                    # one datagram's entries as bytes; a quiet loop when None
+        self.drop: set[int] = set()                 # datagram sequence numbers a network loses
+        self.stream_silent = False                  # answers the start and sends nothing (a firewall's view)
+        self.streams: list[str] = []                # every start and stop, with its target
+        self._streaming = threading.Event()
         self.chosen: list[str] = []
         self.keys: list[str] = []
         self._conns: list[socket.socket] = []
@@ -133,6 +172,7 @@ class FakeUltimate:
         return self
 
     def stop(self) -> None:
+        self._streaming.clear()
         for server in (self._http, self._telnet):
             if server is not None:
                 server.shutdown()
@@ -148,7 +188,37 @@ class FakeUltimate:
         return self._telnet.server_address[1] if self._telnet is not None else self._dead_port
 
     def client(self) -> U64:
-        return U64(self.url, self.password, telnet_port=self.telnet_port, timeout=1.0, telnet_quiet=0.05)
+        return U64(self.url, self.password, telnet_port=self.telnet_port, timeout=1.0, telnet_quiet=0.05,
+                   trace_host="127.0.0.1", trace_port=self.trace_port)
+
+    # -- the debug stream ------------------------------------------------------------------------
+
+    def stream_start(self, target: str) -> None:
+        self.streams.append(f"start {target}")
+        self.stream_stop(record=False)
+        host, _, port = target.rpartition(":")
+        self._streaming.set()
+        threading.Thread(target=self._stream, args=((host, int(port)),), name="fake-u64-debug", daemon=True).start()
+
+    def stream_stop(self, record: bool = True) -> None:
+        if record:
+            self.streams.append("stop")
+        self._streaming.clear()
+        time.sleep(0.01)
+
+    def _stream(self, target: tuple[str, int]) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        quiet = bytes.fromhex("cde5a5ff") * 360   # a read of $E5CD, the KERNAL's wait for a key
+        seq = 0
+        try:
+            while self._streaming.is_set():
+                if not self.stream_silent and seq not in self.drop:
+                    body = self.trace_source() if self.trace_source is not None else quiet
+                    sock.sendto(bytes((seq & 0xFF, seq >> 8 & 0xFF, 0, 0)) + body, target)
+                seq = (seq + 1) & 0xFFFF
+                time.sleep(0.001)
+        finally:
+            sock.close()
 
     # -- the machine's power ----------------------------------------------------------------
 
@@ -164,6 +234,7 @@ class FakeUltimate:
 
     def _machine_off(self) -> None:
         self.up = False
+        self._streaming.clear()                       # the real one's streams do not survive a restart
         self._drop_sessions()
         if self.tr is not None:
             self.tr.power_off()
@@ -184,6 +255,7 @@ class FakeUltimate:
             self._machine_off()
             time.sleep((TR_BACK_AT - OFF_AT) * s)
             self._apply_mode(self.saved_mode)
+            self._load_kernal(self.saved_kernal)
             self._tr_on()
             time.sleep((REST_BACK_AT - TR_BACK_AT) * s)
             self.up = True
@@ -224,15 +296,39 @@ class FakeUltimate:
                 return None
         return f"Value '{value}' is not a valid choice for item System Mode"
 
-    def config_values(self) -> dict:
-        return {"U64 Specific Settings": {**U64_SETTINGS, "System Mode": self.system_mode}}
+    def config_values(self, category: str) -> dict:
+        items = dict(self.settings[category])
+        if category == "U64 Specific Settings":
+            items["System Mode"] = self.system_mode
+        return {category: items}
 
-    def config_item(self, item: str) -> dict | None:
-        if item == "System Mode":
+    def config_item(self, category: str, item: str) -> dict | None:
+        if (category, item) == ("U64 Specific Settings", "System Mode"):
             return {"current": self.system_mode, "values": list(SYSTEM_MODES), "default": "PAL"}
-        if item in U64_SETTINGS:
-            return {"current": U64_SETTINGS[item], "default": U64_SETTINGS[item]}
+        if (category, item) == ("C64 and Cartridge Settings", "Kernal ROM"):
+            return {"current": self.settings[category][item], "presets": list(KERNALS), "default": ""}
+        if item in self.settings[category]:
+            return {"current": self.settings[category][item], "default": self.settings[category][item]}
         return None
+
+    def set_config(self, category: str, item: str, value: str) -> str | None:
+        """A PUT other than System Mode: the error the firmware would answer with, or None."""
+        if item not in self.settings[category]:
+            return f"Item '{item}' not found in this configuration category [{category}]."
+        if item == "Kernal ROM" and value not in KERNALS:
+            return f"Value '{value}' is not a valid choice for item Kernal ROM"
+        self.settings[category][item] = value
+        return None
+
+    def _load_kernal(self, rom: str) -> None:
+        self.settings["C64 and Cartridge Settings"]["Kernal ROM"] = rom
+        self.kernal_loaded = rom
+        self.memory[JIFFY_AT] = JIFFY if "jiffy" in rom.lower() else 0x20
+
+    def reboot(self) -> None:
+        """``machine:reboot``: the Kernal ROM setting loaded, then the C64 reset."""
+        self._load_kernal(self.settings["C64 and Cartridge Settings"]["Kernal ROM"])
+        self.reset()
 
     # -- the telnet menu ---------------------------------------------------------------------
 
@@ -270,7 +366,7 @@ class _Http(BaseHTTPRequestHandler):
             return
         split = urlsplit(self.path)
         path = unquote(split.path)
-        query = {k: v[-1] for k, v in parse_qs(split.query).items()}
+        query = {k: v[-1] for k, v in parse_qs(split.query, keep_blank_values=True).items()}
         ult.calls.append((method, path))
         if path.startswith("/v1/configs") and ult.configs:
             self._configs(method, path[len("/v1/configs"):].strip("/").split("/") if path != "/v1/configs" else [],
@@ -287,6 +383,22 @@ class _Http(BaseHTTPRequestHandler):
             self._reply(200, {"errors": []})
         elif (method, path) == ("GET", "/v1/machine:readmem"):
             self._readmem(query)
+        elif (method, path) == ("PUT", "/v1/machine:reboot"):
+            ult.reboot()
+            self._reply(200, {"errors": []})
+        elif (method, path) == ("PUT", "/v1/streams/debug:start"):
+            if "ip" not in query:
+                self._reply(400, {"errors": ["Function start requires parameter ip"]})
+            else:
+                ult.stream_start(query["ip"])
+                self._reply(200, {"errors": []})
+        elif (method, path) == ("PUT", "/v1/streams/debug:stop"):
+            ult.stream_stop()
+            self._reply(200, {"errors": []})
+        elif method == "PUT" and path in ("/v1/machine:pause", "/v1/machine:resume"):
+            ult.paused = path.endswith("pause")
+            ult.pauses.append(path.rsplit(":", 1)[1])
+            self._reply(200, {"errors": []})
         else:
             self._reply(404, None)
 
@@ -323,19 +435,20 @@ class _Http(BaseHTTPRequestHandler):
         if method == "GET":
             if not parts:
                 self._reply(200, {"categories": CATEGORIES, "errors": []})
-            elif parts[0] != "U64 Specific Settings":
+            elif parts[0] not in ult.settings:
                 self._reply(404, {"errors": [f"No configuration category matches '{parts[0]}'."]})
             elif len(parts) == 1:
-                self._reply(200, {**ult.config_values(), "errors": []})
+                self._reply(200, {**ult.config_values(parts[0]), "errors": []})
             else:
-                item = ult.config_item(parts[1])
-                self._reply(200, {"U64 Specific Settings": {parts[1]: item} if item else {}, "errors": []})
+                item = ult.config_item(parts[0], parts[1])
+                self._reply(200, {parts[0]: {parts[1]: item} if item else {}, "errors": []})
         elif method == "PUT" and len(parts) == 2 and "value" in query:
-            if parts[0] != "U64 Specific Settings":
+            if parts[0] not in ult.settings:
                 self._reply(404, {"errors": [f"There is no config category that matches '{parts[0]}'"]})
-            elif parts[1] != "System Mode":
-                self._reply(404, {"errors": [(f"Item '{parts[1]}' not found in this configuration category "
-                                              "[U64 Specific Settings].")]})
+            elif parts != ["U64 Specific Settings", "System Mode"]:
+                error = ult.set_config(parts[0], parts[1], query["value"])
+                self._reply((404 if "not found" in error else 400) if error else 200,
+                            {"errors": [error] if error else []})
             else:
                 error = ult.set_system_mode(query["value"])
                 self._reply(400 if error else 200, {"errors": [error] if error else []})

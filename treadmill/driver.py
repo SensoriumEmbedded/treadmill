@@ -284,7 +284,7 @@ class Harness:
             self.run_dir.meta["firmware"] = fw.record
             mask = {c for c in opts.caps_mask.split(",") if c}
             self.session = open_station(opts.station, attended=opts.attended, video=not opts.no_video,
-                                        firmware=fw, caps_mask=mask, log=self.log)
+                                        firmware=fw, caps_mask=mask, settings_guard=True, log=self.log)
             board = self.session.board
             if opts.to_menu:
                 board.ensure_menu()

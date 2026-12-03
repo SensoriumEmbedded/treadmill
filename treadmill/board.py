@@ -22,7 +22,8 @@ so the rung puts both back once the menu is up.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from treadmill.errors import TreadmillError
@@ -35,12 +36,15 @@ from treadmill.link.unsolicited import EventLog
 from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigLock
-from treadmill.station.model import Station
+from treadmill.station.model import Machine, Station
 from treadmill.station.power import Power, PowerUnavailable, SerialRelayPower, U64Power, make_power
 from treadmill.station.u64 import U64, U64Error
+from treadmill.station.u64settings import kernal_name
+from treadmill.station.u64snap import take as take_u64_snapshot
 
 if TYPE_CHECKING:
     from treadmill.firmware.prepare import FirmwareRun
+    from treadmill.observe.u64trace import TraceRecorder
 
 BOOT_POLL_S = 0.5
 C128_RESET_HOLD_S = 0.25        # no DMA within ~80 ms of a C128 reset release (Constraints.md); margin on top
@@ -143,6 +147,11 @@ class Board:
     u64: U64 | None = None               # the C64 Ultimate the machine is, when its REST answered at open
     u64_problem: str | None = None       # why it isn't, when the rig names one
     u64_info: dict = field(default_factory=dict)    # its /v1/info at open
+    u64_settings: str | None = None      # held | drifted | not checked: why; None until the guard ran
+    # Armed by the caller for one ladder climb: a C64 Ultimate's crash snapshot goes there before the first rung.
+    snapshot_to: Path | None = None
+    snapshot_why: str = ""
+    u64_trace: "TraceRecorder | None" = None    # the Ultimate's bus trace, when the run records it
     close_hooks: list[Callable[[], None]] = field(default_factory=list)    # run last by close() (a fake's servers)
     _power_on_at: float = 0.0
 
@@ -237,10 +246,18 @@ class Board:
         client = factory() if factory is not None else U64(rig.u64_url, rig.u64_password)
         try:
             self.u64_info = client.info()
+            rom = client.kernal_rom() if self.station.machine.is_c64u else None
         except U64Error as e:
             self.drop_u64(str(e))
             return
         self.u64 = client
+        if rom is not None:
+            self.set_machine(replace(self.station.machine, kernal=kernal_name(rom)))
+
+    def set_machine(self, machine: Machine) -> None:
+        """What is known about the machine changed (its Kernal ROM): the
+        caps follow, and the run's mask still holds."""
+        self.station = self.station.with_machine(machine).masked(self.caps_mask)
 
     def drop_u64(self, why: str) -> None:
         """Go on without the Ultimate's REST: ``u64_api`` and the region
@@ -409,7 +426,10 @@ class Board:
         raise LinkError(f"the menu was not ready after {timeout:g} s (last: {last})")
 
     def ensure_menu(self) -> None:
-        """The recovery ladder: cheapest rung first, up to the station's limit."""
+        """The recovery ladder: cheapest rung first, up to the station's limit.
+        A snapshot armed in ``snapshot_to`` is taken before the first rung,
+        and the arm is used up either way."""
+        folder, self.snapshot_to = self.snapshot_to, None
         if self.wedged_reason:
             raise Wedged(self.wedged_reason)
         try:
@@ -417,6 +437,8 @@ class Board:
                 return
         except (LinkError, TransportError):
             pass
+        if self.u64 is not None and folder is not None:
+            take_u64_snapshot(self.u64, folder, self.snapshot_why, trace=self.u64_trace)
         rungs: list[tuple[str, Callable[[], None]]] = []
         deaf = self.events.current_handler() in SERIAL_DEAF_HANDLERS
         if self.reconnect_hook and self.link.stream.ended and not deaf:
@@ -515,8 +537,11 @@ class Board:
         System Mode saved in its flash."""
         if self._power_on_at:
             self.power_timings["menu_s"] = round(time.monotonic() - self._power_on_at, 2)
-        if isinstance(self.power, U64Power) and self.u64 is not None and not self.power.wait_up():
-            self.drop_u64("its REST did not answer again after the power cycle")
+        if isinstance(self.power, U64Power) and self.u64 is not None:
+            if self.power.wait_up():
+                self._after_u64_restart()
+            else:
+                self.drop_u64("its REST did not answer again after the power cycle")
         if self.station.keyboard is not None:
             if self.kbd is not None:
                 self.kbd.close()
@@ -529,6 +554,21 @@ class Board:
                 self.drop_keyboard(f"its TOD line was not set after the power cycle: {e}")
         if self.region and self.station.standard != self.region:
             set_standard(self, self.region)
+
+    def _after_u64_restart(self) -> None:
+        """A C64 Ultimate back from a power cycle runs the Kernal saved in
+        its flash, whatever a test had switched, and has stopped its debug
+        stream: the ``kernal:`` capability is read again and a trace the run
+        records started again, or dropped when it won't come back."""
+        try:
+            self.set_machine(replace(self.station.machine, kernal=kernal_name(self.u64.kernal_rom())))
+        except U64Error:
+            pass
+        if self.u64_trace is not None and self.u64_trace.running:
+            try:
+                self.u64_trace.restart()
+            except U64Error:
+                self.u64_trace = None
 
     def power_cycle(self, off_seconds: float | None = None) -> dict[str, float | None]:
         """One power cycle through the ladder's own rung, then the menu back

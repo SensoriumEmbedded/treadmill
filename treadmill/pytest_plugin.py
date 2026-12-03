@@ -35,9 +35,10 @@ from treadmill.report import (
     RunDir, describe_board, describe_station, host_record, render_report, write_board_artifacts,
 )
 from treadmill.session import (  # noqa: F401
-    FAKE_ENV, dbg_for, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate, keyboard_line, keys_for,
-    load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
+    FAKE_ENV, dbg_for, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate, guard_settings,
+    keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
 )
+from treadmill.station.u64settings import SettingsDrift, set_kernal
 from treadmill.station.power import PowerUnavailable
 from treadmill.station.u64 import U64Error
 from treadmill.station import ConfigError, load_station
@@ -98,6 +99,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                 help="record video-vs-DMA disagreement but never fail a test on it")
     g.addoption("--golden-dir", action="store", default=None,
                 help="where the screen goldens live (default: <rootdir>/tests/golden)")
+    g.addoption("--u64-trace", action="store_true", default=False,
+                help="on a C64 Ultimate station, record its bus trace (the debug stream) for the whole run, so "
+                     "a crash snapshot carries the cycles before the crash; needs UDP 11002 let in from the "
+                     "Ultimate")
     g.addoption("--power-check", action="store_true", default=False,
                 help="one power cycle before the first test, through the ladder's own rung: proves the "
                      "station's recovery by mains before an unattended run")
@@ -307,6 +312,12 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
         _log(f"[power] off: {b.power_problem}")
     if b.u64_problem:
         _log(f"[u64] the C64 Ultimate's REST is off: {b.u64_problem}")
+    try:
+        guard_settings(b, _log, on_refusal=b.close)
+    except SettingsDrift as e:
+        pytest.exit(str(e), returncode=EXIT_NO_STATION)
+    if request.config.getoption("--u64-trace"):
+        _start_trace(b)
     region = request.config.getoption("--region")
     if region:
         try:
@@ -333,12 +344,37 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     b.close()
 
 
+def _start_trace(b: Board) -> None:
+    """The run's bus trace on a C64 Ultimate station; a station without
+    one, or a trace that won't start, runs on without it, saying why."""
+    if b.u64 is None:
+        _log(f"[u64] --u64-trace: no trace, the station has no C64 Ultimate REST"
+             f"{': ' + b.u64_problem if b.u64_problem else ''}")
+        return
+    from treadmill.observe.u64trace import TraceRecorder
+
+    trace = TraceRecorder(b.u64)
+    try:
+        trace.start()
+    except U64Error as e:
+        _log(f"[u64] --u64-trace: no trace: {e}")
+        return
+    b.u64_trace = trace
+    b.close_hooks.insert(0, trace.stop)
+    _log("[u64] recording the bus trace for crash snapshots")
+
+
 @pytest.fixture
 def at_menu(request: pytest.FixtureRequest, board: Board, run_dir: RunDir):
     """Before: the board at the menu, by the recovery ladder if needed. After:
-    the test's artifacts written and the invariants checked."""
+    the test's artifacts written and the invariants checked. On a C64
+    Ultimate a crash snapshot is armed for the ladder before the test, when
+    the board is found away from its menu, and after it only when it failed:
+    a test that launched a program leaves the menu as a matter of course."""
     if board.wedged_reason:
         pytest.skip(f"station wedged: {board.wedged_reason}")
+    folder = run_dir.for_test(request.node.nodeid)
+    board.snapshot_to, board.snapshot_why = folder, "the board was away from its menu when the test began"
     try:
         board.ensure_menu()
     except Wedged as e:
@@ -346,9 +382,11 @@ def at_menu(request: pytest.FixtureRequest, board: Board, run_dir: RunDir):
     t0 = time.monotonic()
     mark = len(board.link.stream.tap.chunks)
     yield board
-    events = write_board_artifacts(run_dir.for_test(request.node.nodeid), board, t0, mark)
+    events = write_board_artifacts(folder, board, t0, mark)
     kinds = {e.kind for e in events}
     broken = [k for k in ("crash_report", "boot_banner", "unknown_command") if k in kinds]
+    if getattr(request.node, "rep_failed", False):
+        board.snapshot_to, board.snapshot_why = folder, "the test failed, and its board was away from its menu"
     try:
         board.ensure_menu()
     except Wedged as e:
@@ -524,6 +562,27 @@ def kbd(at_menu: Board) -> KeyboardBoard:
     yield at_menu.kbd
     at_menu.kbd.abort()
     at_menu.apply_tod()
+
+
+@pytest.fixture
+def u64_kernal(at_menu: Board):
+    """Switch a C64 Ultimate's Kernal ROM for the test: call it with a
+    Kernal's name (``stock``, ``JiffyDOS``) or one of the Ultimate's ROM
+    files, and the C64 reboots into it. After the test the setting it had
+    goes back, and the C64 reboots into that. The station's ``kernal:``
+    capability follows each switch."""
+    if not at_menu.station.has("c64u", "u64_api"):
+        pytest.skip(_lacks(at_menu, [c for c in ("c64u", "u64_api") if not at_menu.station.has(c)]))
+    before: list[str] = []
+
+    def switch(want: str) -> None:
+        previous = set_kernal(at_menu, want, log=_log)
+        if not before:
+            before.append(previous)
+
+    yield switch
+    if before:
+        set_kernal(at_menu, before[0], log=_log)
 
 
 @pytest.fixture

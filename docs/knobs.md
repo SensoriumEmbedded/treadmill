@@ -83,7 +83,12 @@ the default `nS_RWnReady` (143) the address read already lands where the
 selects are read, so the walk stops there; with `--set nS_RWnReady=0` it goes
 down to 0. A record made that way carries `set`, is compared only with
 records that set the same, and gives no floor. `test_cpu_margins.py` sweeps
-`nS_PLAprop` down that way as a case of its own, with `nS_RWnReady` at 0.
+`nS_PLAprop` down that way as a case of its own, with the bus read probe and
+with the game. It holds `nS_RWnReady` a fine step above the lowest value the
+machine is clean at with the same probe (the same run's sweep of it, else one
+made first), or at 0 when it is clean all the way down: a machine can fail on
+the address read before the selects, as a C64 in NTSC does under the game at
+`nS_RWnReady` 63, and a hold below that fails `nS_PLAprop` at its default.
 
 A side that walked to its limit and stayed clean has no edge: its record
 says `limit` with the value and gives no `margin`, and the table's `limit`

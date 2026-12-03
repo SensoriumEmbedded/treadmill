@@ -28,9 +28,14 @@ without load.
 
 ``nS_PLAprop``'s floor is ``nS_RWnReady``, which at its default already lands
 where the selects are read, so its walk down stops 7 ns below its default.
-It is swept down once more with ``nS_RWnReady`` set to 0 for the sweep, to
-the PLA's own edge or wherever the C64 fails first. That record carries
-``set``, so it is held to no floor.
+It is swept down once more with ``nS_RWnReady`` held low for the sweep, to
+the PLA's own edge or wherever the C64 fails first: a fine step above the
+lowest ``nS_RWnReady`` the machine is clean at with the same probe (this
+run's sweep of it, else one made first), since a machine can fail on the
+address read before the selects (a C64 in NTSC garbles Jupiter Lander's
+ship at ``nS_RWnReady`` 63), or at 0 when it is clean all the way down. That
+record carries ``set``, so it is held to no floor.
+It runs with the bus read probe and with the game.
 
 idread's IO2 page is the EasyFlash handler's, about the shortest read the
 firmware has, so on a TR+ ``nS_PLAprop`` is also swept on the slower ones
@@ -49,6 +54,7 @@ import contextlib
 
 import pytest
 
+from treadmill import margins
 from treadmill.c64.settings import REU, Settings
 from treadmill.knobs import KNOBS
 from treadmill.probes import IdReadProbe, MenuProbe
@@ -70,6 +76,10 @@ HANDLERS = [pytest.param("regread", id="nS_PLAprop-regread"),
             pytest.param("regread-jobs", id="nS_PLAprop-regread-jobs", marks=pytest.mark.alike),
             pytest.param("regread-menu", id="nS_PLAprop-regread-menu")]
 # A game sample relaunches the game, waits for its page and takes fifteen crops: about 25 s.
+# nS_PLAprop down with nS_RWnReady held: the bus read probe (idread, else the menu), and the game.
+PLAPROP_HELD = [pytest.param("bus", id="nS_PLAprop-down-held"),
+                pytest.param("game", id="nS_PLAprop-down-held-game",
+                             marks=[pytest.mark.needs("video"), pytest.mark.duration(8)])]
 # regread-jobs runs here the path its nS_PLAprop case takes, with another knob.
 RWNREADY = [pytest.param("regread-jobs", id="nS_RWnReady-regread-jobs",
                          marks=[pytest.mark.needs("dma"), pytest.mark.alike]),
@@ -151,18 +161,48 @@ def test_rwnready_margin(probe_name, at_menu, dbg, programs, request, pace, arti
     margin_check(margin, board)
 
 
-def test_plaprop_down_with_rwnready_at_0(at_menu, dbg, screen, programs, goldens, artifacts, request, pace,
-                                         margin_check, restart):
+def held_rwnready(run_dir, probe: str, fine: int, sweep_down) -> tuple[int, str]:
+    """``nS_RWnReady`` for ``nS_PLAprop``'s walk down: a fine step above the
+    machine's lowest clean ``nS_RWnReady`` under the same probe, so the
+    address read is not what fails first; 0, its limit, when it is clean all
+    the way down. From this run's own sweep of it, else measured here first
+    (``sweep_down``, a walk down from its default)."""
+    records = [r for r in margins.load(run_dir.path) if (r.get("knob") or {}).get("name") == "nS_RWnReady"
+               and r.get("probes") == [probe] and not r.get("set")]
+    if records:
+        down = margins.edge(records[-1], "down") or {}
+        clean, fail, where = down.get("clean_to"), down.get("first_fail"), "in this run"
+    else:
+        edge = sweep_down().edges["down"]
+        clean, fail, where = edge.clean_to, edge.first_fail, "measured for this hold"
+    if fail is None or clean is None:
+        return 0, f"{probe} found no lower edge of nS_RWnReady {where}"
+    return clean + fine, f"{probe} was clean down to nS_RWnReady {clean} {where}"
+
+
+@pytest.mark.parametrize("probe_name", PLAPROP_HELD)
+def test_plaprop_down_with_rwnready_held(probe_name, at_menu, dbg, screen, programs, goldens, artifacts, request,
+                                         pace, run_dir, margin_check, restart):
     board = at_menu
     knob = KNOBS["p"]
-    if board.station.has("dma"):
+    repeat = pace.repeat
+    if probe_name == "game":
+        probe = GameProbe(board, request.getfixturevalue("video"), request.getfixturevalue("calibration"),
+                          crops=pace.game_crops, every=pace.game_every,
+                          ref_every=pace.game_every, artifacts=artifacts, log=print)
+        repeat = pace.slow_repeat
+    elif board.station.has("dma"):
         request.getfixturevalue("sd_card")
         probe = IdReadProbe(board, programs("idread"), dwell=pace.dwell, log=print)
     else:
         probe = MenuProbe(board, screen, goldens.load("menu/root"), artifacts)
-    spec = SearchSpec(stop=0, step=STEPS["p"], fine=pace.fine, repeat=pace.repeat)
-    margin = Sweep(dbg, knob, probe, spec, fixed={"r": 0}, restart=restart, log=print).run()
+    hold, why = held_rwnready(run_dir, probe.name, pace.fine, lambda: Sweep(
+        dbg, KNOBS["r"], probe, SearchSpec(stop=0, step=STEPS["r"], fine=pace.fine, repeat=repeat), restart=restart,
+        log=print).run())
+    print(f"nS_RWnReady held at {hold}: {why}")
+    spec = SearchSpec(stop=hold, step=STEPS["p"], fine=pace.fine, repeat=repeat)
+    margin = Sweep(dbg, knob, probe, spec, fixed={"r": hold}, restart=restart, log=print).run()
     print(margin.describe())
     assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails the {probe.name} probe "
-                                         f"with nS_RWnReady at 0: " + "; ".join(margin.points[0].notes))
+                                         f"with nS_RWnReady at {hold} ({why}): " + "; ".join(margin.points[0].notes))
     margin_check(margin, board, floor=False)

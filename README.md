@@ -485,7 +485,10 @@ below it the knob changes nothing), and `nS_DMASetup` moves with
 latch, as the board's defaults put them, stay where they are (`--free` moves
 it alone). `--set KNOB=VALUE` holds another knob at a value of its own for
 the whole sweep, and the limits follow it: `nS_PLAprop`'s lower edge lies
-below the default `nS_RWnReady`, so it is swept with `--set nS_RWnReady=0`.
+below the default `nS_RWnReady`, so it is swept with `nS_RWnReady` held low:
+`--set nS_RWnReady=0`, or a few ns above a machine's own lowest clean
+`nS_RWnReady` where the address read fails first (the margin test's rule,
+`docs/knobs.md`).
 Such a record carries `set`, is compared only with records that set the
 same, and gives no floor. A spec past the limits is refused. `KSenseMode` is
 a mode, set with `tx`, not swept, and `td` leaves it where it was.

@@ -118,6 +118,10 @@ class SnoopTake:
 SNOOP_HEADER = struct.Struct("<IIIIBH")
 SNOOP_ENTRY = struct.Struct("<IHBB")
 SNOOP_TAKE, SNOOP_ARM, SNOOP_STOP = 0, 1, 2
+# A Remote Launch loads the file, then resets the C64 and releases it; a C128 whose bus sees DMA
+# in the first ~80 ms after that release can hang its boot (Constraints.md), and the load comes
+# first, so the hold runs from the launch's ack. Board.reset's own hold covers a plain reset.
+C128_LAUNCH_HOLD_S = 1.0
 
 
 class Link:
@@ -126,6 +130,7 @@ class Link:
         self._s = stream
         self.dma_allowed = dma_allowed
         self.c128 = False
+        self.dma_hold_until = 0.0          # no DMA command before this (a C128 after a launch)
         self._on_unsolicited = on_unsolicited or (lambda data: None)
         # False: every command first waits out its drain time and discards what came. True: a
         # command goes at once when nothing is waiting, else after the stray bytes have stopped.
@@ -215,6 +220,8 @@ class Link:
         self._ack("launch")
         self._s.write(target)
         self._ack(f"launch {path}")
+        if self.c128:
+            self.dma_hold_until = time.monotonic() + C128_LAUNCH_HOLD_S
 
     # -- memory (TR+ main image only) --------------------------------------
 
@@ -222,6 +229,9 @@ class Link:
         if not self.dma_allowed:
             raise NotAllowed(f"{what}: DMA commands need a TeensyROM+ running its main image; "
                              "probe() first, and never send them to a plain TR")
+        left = self.dma_hold_until - time.monotonic()
+        if left > 0:
+            time.sleep(left)
 
     def read_memory(self, address: int, length: int, *, drain: float = DRAIN_S) -> bytes:
         """``drain``: how long to wait for stray bytes before the command. A

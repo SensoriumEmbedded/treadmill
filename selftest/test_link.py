@@ -307,3 +307,20 @@ def test_a_write_the_port_refuses_is_a_transport_error():
             stream.write(b"d")
     finally:
         stream.close()
+
+
+def test_a_launch_on_a_c128_holds_the_next_dma_command(board_and_link, monkeypatch):
+    """A Remote Launch resets the C64 itself, and a C128 whose boot sees DMA in its
+    first ~80 ms can hang: the link holds the next memory command for the launch
+    hold after a launch on a C128, and not at all on a C64."""
+    board, link, _ = board_and_link
+    link.probe()
+    slept = []
+    monkeypatch.setattr(trlink.time, "sleep", lambda s: slept.append(s))
+    link.launch("/treadmill/x.crt")
+    link.read_memory(0x0400, 1)
+    assert not any(s > 0.5 for s in slept)
+    link.c128 = True
+    link.launch("/treadmill/x.crt")
+    link.read_memory(0x0400, 1)
+    assert 0.9 < max(slept) <= trlink.C128_LAUNCH_HOLD_S

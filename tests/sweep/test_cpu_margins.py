@@ -36,7 +36,14 @@ idread's IO2 page is the EasyFlash handler's, about the shortest read the
 firmware has, so on a TR+ ``nS_PLAprop`` is also swept on the slower ones
 (``treadmill.probes.regread``): the REU's registers (Special IO set to the
 REU and put back), the same beside the host's DMA write jobs, and the
-TeensyROM menu's own IO1 handler."""
+TeensyROM menu's own IO1 handler.
+
+``nS_RWnReady`` is swept once more by the two methods its release value was
+chosen on: the REU's registers beside the host's DMA jobs (a TR+), and the
+game probe on the TeensyROM's own Jupiter Lander, its ship judged by video
+against itself at the defaults (any TR with video). The game is what the
+knob is finally for: a C64 in NTSC garbled the ship at 63 on the release
+values while the bus reads counted nothing wrong there."""
 
 import contextlib
 
@@ -45,6 +52,7 @@ import pytest
 from treadmill.c64.settings import REU, Settings
 from treadmill.knobs import KNOBS
 from treadmill.probes import IdReadProbe, MenuProbe
+from treadmill.probes.game import GameProbe
 from treadmill.probes.regread import MenuReadProbe, RegReadProbe
 from treadmill.sweeps import SearchSpec, Sweep
 
@@ -61,6 +69,11 @@ CASES = [pytest.param(letter, load, id=KNOBS[letter].name + ("-usbload" if load 
 HANDLERS = [pytest.param("regread", id="nS_PLAprop-regread"),
             pytest.param("regread-jobs", id="nS_PLAprop-regread-jobs", marks=pytest.mark.alike),
             pytest.param("regread-menu", id="nS_PLAprop-regread-menu")]
+# A game sample relaunches the game, waits for its page and takes fifteen crops: about 25 s.
+# regread-jobs runs here the path its nS_PLAprop case takes, with another knob.
+RWNREADY = [pytest.param("regread-jobs", id="nS_RWnReady-regread-jobs",
+                         marks=[pytest.mark.needs("dma"), pytest.mark.alike]),
+            pytest.param("game", id="nS_RWnReady-game", marks=[pytest.mark.needs("video"), pytest.mark.duration(8)])]
 
 
 @pytest.mark.parametrize("letter, load", CASES)
@@ -106,6 +119,30 @@ def test_handler_margin(probe_name, at_menu, dbg, screen, keys, programs, pace, 
                              jobs=probe_name == "regread-jobs", log=print)
         special = Settings(screen, keys, log=print).special_io(REU)
     spec = SearchSpec(both=True, step=STEPS["p"], fine=pace.fine, repeat=pace.repeat)
+    with special:
+        margin = Sweep(dbg, knob, probe, spec, restart=restart, log=print).run()
+    print(margin.describe())
+    assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails the {probe.name} probe: "
+                                         + "; ".join(margin.points[0].notes))
+    margin_check(margin, board)
+
+
+@pytest.mark.parametrize("probe_name", RWNREADY)
+def test_rwnready_margin(probe_name, at_menu, dbg, programs, request, pace, artifacts, margin_check, restart):
+    board = at_menu
+    knob = KNOBS["r"]
+    if probe_name == "game":
+        probe = GameProbe(board, request.getfixturevalue("video"), request.getfixturevalue("calibration"),
+                          crops=pace.game_crops, every=pace.game_every,
+                          ref_every=pace.game_every, artifacts=artifacts, log=print)
+        special = contextlib.nullcontext()
+        repeat = pace.slow_repeat
+    else:
+        probe = RegReadProbe(board, programs("reureadback_hammer"), dwell=pace.dwell, jobs=True, log=print)
+        special = Settings(request.getfixturevalue("screen"), request.getfixturevalue("keys"),
+                           log=print).special_io(REU)          # the game needs neither: it runs on any TR
+        repeat = pace.repeat
+    spec = SearchSpec(both=True, step=STEPS["r"], fine=pace.fine, repeat=repeat)
     with special:
         margin = Sweep(dbg, knob, probe, spec, restart=restart, log=print).run()
     print(margin.describe())

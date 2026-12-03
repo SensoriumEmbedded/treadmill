@@ -1,31 +1,51 @@
-"""game: a game cartridge judged by its picture, with what moves on its own masked out.
+"""game: a game cartridge judged by its picture against itself at the defaults.
 
 A game is what the timing knobs are finally for, but it is not a test
-program: its title or attract screen moves by itself, so a plain reference
-picture would fail it at the defaults. The probe launches the cartridge,
-waits ``settle`` seconds, types ``keys`` through the keyboard board if
-given (a game whose sprites appear only in play), and learns over ``learn``
-seconds at the defaults which pixels of the text area move on their own:
-each pixel whose level ranges by more than ``LEVEL`` over those frames,
-grown by ``GROW`` pixels, is masked. The reference is the median of the
-same frames. A sample is the worst frame over ``dwell`` seconds, counted as
-the pixels outside the mask off the reference by more than ``LEVEL``, and
-fails past ``FACTOR`` times the baseline (the same count over a dwell at the
-defaults) and ``FLOOR`` above it, as vicrom judges. When the masked pixels
-moved while learning and a sample's median motion there falls under a tenth
-of it, the game has stopped (the median, since a broken picture's stray
-pixels can land in the mask). It may have stopped at an earlier value, so
-the probe relaunches it, with the defaults back for the reset and the menu,
-and samples again at this value; still not moving, the point is a hang. A game that hangs at a value whose picture is broken
-anyway may not look stopped: that point fails on its pixels, and the next
-point relaunches the game.
+program: its picture moves by itself, so the probe never compares it with a
+stored reference. Every sample starts from a fresh launch at the defaults
+(``prepare`` for the first of a point, a relaunch for each one after): the
+C64 is reset to the menu, the game is launched, and once it is ready
+``ref_crops`` crops of its view are taken ``ref_every`` seconds apart as the
+sample's reference. Only then is the point's value set, so the value
+changes what the game draws and nothing of its launch, and ``crops`` crops
+are taken ``every`` seconds apart.
 
-A game's picture is a weaker witness than vicrom's: an attract sequence can
-change screens, and a mask that learned one screen fails the next. So the
-probe is trusted on a machine only once it has failed at a value where
-vicrom fails on the same machine; until then its edges are notes, not
-margins. It resets the C64 to relaunch, so it is not for a knob that times
-DMA.
+The judge: the pixels whose level spans more than ``LEVELS`` across the
+reference's own crops move by themselves; they are masked, grown by
+``MARGIN`` pixels. "Changed" counts the pixels outside the mask whose median
+over the sample's crops is more than ``LEVELS`` from their median over the
+reference's; the noise is the same count between the reference's two
+halves. A sample is wrong when changed passes max(``WRONG_MIN``,
+``WRONG_X`` x noise) and at least half its crops pass it on their own: a
+torn capture frame or two cannot make a sample wrong, and a real failure is
+in every frame.
+
+The default game is the TeensyROM's own Jupiter Lander (``/Games`` in
+Teensy memory, an 8K Ultimax image), viewed as the ship on its blue
+instructions page: the ship, its three red thrusters (animated) and their
+key labels. It is ready once that page is up. The page goes about 15 s
+later, so the reference (five crops half a second apart) and the sample
+(ten 0.8 s apart) fit inside it, only crops that show the page are judged,
+and a sample with fewer than half its crops on the page is taken again from
+a fresh launch; a second one fails the point, since at the defaults the
+page holds that long. The judge was proved on 18 saved runs of these
+stills from five machines: on the TeensyROM release values
+(``nS_RWnReady`` 135, ``nS_PLAprop`` 178) a C64 in NTSC garbles the ship at
+``nS_RWnReady`` 63, which scores 1,563, and every value a person called
+clean scores 0, with the reference from another launch than the value, so
+in another phase of the animation. That known-bad value is what the
+probe's trust rests on: a sweep of ``nS_RWnReady`` on that machine has to
+fail at 63, and a sweep that does not is a broken probe, not a margin.
+
+Another game (``--game``) is viewed over the whole text area, is ready
+``settle`` seconds after its launch, and has every crop judged. Its picture
+has to hold one screen for the reference and the sample, or it fails at
+the defaults, which the sweep reports.
+
+The judge sees only the picture: a C64 that hangs on a picture that is
+still right passes the point. Motion is no witness of a hang here, since
+Jupiter Lander's page is nearly still a few seconds after it comes up. It
+resets the C64 to relaunch, so it is not for a knob that times DMA.
 """
 
 from __future__ import annotations
@@ -39,86 +59,168 @@ import numpy as np
 from treadmill.board import Board
 from treadmill.observe.calibrate import Calibration
 from treadmill.observe.capture import FrameSource
-from treadmill.probes.noise import FACTOR, FLOOR, LEVEL
 from treadmill.sweeps import Sample, Setting, SweepError, at_defaults
 
-GROW = 3                          # px the motion mask grows by: a moving edge's blur and the capture's jitter
-FRAME_WAIT_S = 2.0
-ACTIVE_MIN = 50                   # px changing between frames inside the mask for a hang to be judged at all
-HUNG_SHARE = 0.1                  # a sample whose motion falls under this share of the learned motion has hung
+LANDER = "teensy:/Games/Jupiter Lander"     # the default game, in the TeensyROM's own menu
+# The ship's part of the instructions page, in C64 character cells: columns, then rows, as (from, to). The
+# stills the judge was proved on took (380, 150)-(900, 380) of a 1280x720 frame, which on the C64 that
+# failed in NTSC is these cells.
+SHIP_CELLS = (9.5, 4.9, 30.6, 14.0)
+PAGE_WAIT_S = 25.0                # from the launch to the instructions page
+# The page goes about 15 s after it comes up: the reference, the value's setting and the sample fit inside.
+CROPS, EVERY = 10, 0.8            # the sample
+REF_EVERY = 0.5                   # the reference: half as many crops
+LEVELS, MARGIN, WRONG_MIN, WRONG_X = 60, 7, 100, 4
+FRAME_WAIT_S = 10.0
 
 
 def game_source(spec: str) -> tuple[Path | None, str, str]:
     """``--game``: a file on the host (pushed to the card), or a file already
-    on the board's card or stick as ``sd:/path`` or ``usb:/path``. Returns
-    (local file or None, drive, path on the drive)."""
+    on the board as ``sd:/path``, ``usb:/path`` or ``teensy:/path`` (its own
+    menu). Returns (local file or None, drive, path on the drive)."""
     drive, sep, rest = spec.partition(":")
-    if sep and drive.lower() in ("sd", "usb") and rest.startswith("/"):
+    if sep and drive.lower() in ("sd", "usb", "teensy") and rest.startswith("/"):
         return None, drive.lower(), rest
     return Path(spec), "sd", "/treadmill/game.crt"
 
 
+def is_page(image: np.ndarray) -> bool:
+    """Jupiter Lander's instructions page: the frame's middle is blue."""
+    h, w = image.shape[:2]
+    blue, green, red = (float(c) for c in np.median(image[h // 3:2 * h // 3, w // 4:3 * w // 4].reshape(-1, 3),
+                                                    axis=0))
+    return blue > red + 60 and blue > green + 60
+
+
+# -- the judge --------------------------------------------------------------------------
+
+def gray(crops) -> np.ndarray:
+    return np.stack([cv2.cvtColor(c, cv2.COLOR_BGR2GRAY).astype(np.int16) if c.ndim == 3 else c.astype(np.int16)
+                     for c in crops])
+
+
+def moving_mask(reference) -> np.ndarray:
+    """The pixels whose level spans more than LEVELS across the reference's crops, grown by MARGIN."""
+    g = gray(reference)
+    mask = ((g.max(axis=0) - g.min(axis=0)) > LEVELS).astype(np.uint8)
+    return cv2.dilate(mask, np.ones((2 * MARGIN + 1, 2 * MARGIN + 1), np.uint8)) > 0
+
+
+def changed(reference, crops, mask) -> int:
+    """Pixels outside ``mask`` whose median over ``crops`` is more than LEVELS from their median over ``reference``."""
+    diff = np.abs(np.median(gray(crops), axis=0) - np.median(gray(reference), axis=0)) > LEVELS
+    return int(np.count_nonzero(diff & ~mask))
+
+
+def judge(reference, crops) -> dict:
+    mask = moving_mask(reference)
+    half = len(reference) // 2
+    noise = changed(reference[:half], reference[half:], mask)
+    got = changed(reference, crops, mask)
+    limit = max(WRONG_MIN, WRONG_X * noise)
+    per_crop = [changed(reference, [c], mask) for c in crops]
+    bad = sum(1 for v in per_crop if v > limit)
+    return {"moving": int(np.count_nonzero(mask)), "noise": noise, "changed": got, "limit": limit,
+            "per_crop": per_crop, "bad_crops": bad, "wrong": got > limit and 2 * bad >= len(crops)}
+
+
 class GameProbe:
     name = "game"
-    resets = True                 # a hang is relaunched through a reset
+    resets = True                 # every sample relaunches through a reset
 
-    def __init__(self, board: Board, video: FrameSource | None, calibration: Calibration | None, game: str,
-                 *, kbd=None, keys: str | None = None, settle: float = 8.0, learn: float = 5.0,
-                 dwell: float = 2.0, log=print):
+    def __init__(self, board: Board, video: FrameSource | None, calibration: Calibration | None,
+                 game: str | None = None, *, kbd=None, keys: str | None = None, settle: float = 8.0,
+                 crops: int = CROPS, every: float | None = None, ref_crops: int | None = None,
+                 ref_every: float | None = None, artifacts: Path | None = None, log=print):
         self.board = board
         self.video = video
         self.calibration = calibration
-        self.local, self.drive, self.remote = game_source(game)
+        self.lander = game is None
+        self.local, self.drive, self.remote = game_source(LANDER if game is None else game)
         self.kbd = kbd
         self.keys = keys
         self.settle = settle
-        self.learn = learn
-        self.dwell = dwell
+        self.crops = crops
+        self.every = EVERY if every is None else every
+        self.ref_crops = max(2, crops // 2) if ref_crops is None else ref_crops
+        self.ref_every = REF_EVERY if ref_every is None else ref_every
+        self.artifacts = Path(artifacts) if artifacts is not None else None
         self.log = log
-        self.reference: np.ndarray | None = None
-        self.mask: np.ndarray | None = None          # True where the game moves on its own
-        self.baseline: int | None = None
-        self.motion: float = 0.0                     # median pixels changing between frames inside the mask
+        self.reference: list[np.ndarray] | None = None
+        self.fresh = False            # a launch whose reference no sample has used yet
+        self.ready_after: float | None = None
+        self.launches = 0
+        self.sheets: list[str] = []
+        self.retaken = 0              # samples taken again for too few crops on the page
+
+    @property
+    def min_judged(self) -> int:
+        """Crops on the page a verdict needs: half the sample's, at least two."""
+        return max(2, (self.crops + 1) // 2)
 
     # -- the picture --------------------------------------------------------------------
 
-    def _text(self, frame) -> np.ndarray:
+    def _view(self, frame) -> np.ndarray:
         x, y, w, h = self.calibration.text_area
-        dx, dy = self.calibration.cell_w / 2, self.calibration.cell_h / 2
-        crop = frame.image[int(y + dy):int(y + h - dy), int(x + dx):int(x + w - dx)]
-        return cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        if self.lander:
+            cw, ch = self.calibration.cell_w, self.calibration.cell_h
+            c0, r0, c1, r1 = SHIP_CELLS
+            return frame.image[int(y + r0 * ch):int(y + r1 * ch), int(x + c0 * cw):int(x + c1 * cw)].copy()
+        return frame.image[int(y):int(y + h), int(x):int(x + w)].copy()
 
-    def _frames(self, seconds: float) -> list[np.ndarray]:
-        frames, last, end = [], None, time.monotonic() + seconds
-        while time.monotonic() < end:
+    def _take(self, count: int, every: float) -> tuple[list[np.ndarray], list[bool]]:
+        """``count`` crops ``every`` seconds apart, and for each whether it
+        shows the page (always, for another game)."""
+        crops, on_page, last = [], [], None
+        t0 = time.monotonic()
+        while len(crops) < count:
             last = self.video.next_frame(after=last, timeout=FRAME_WAIT_S)
-            frames.append(self._text(last))
-        return frames
-
-    def _off(self, frame: np.ndarray) -> int:
-        """Pixels outside the mask off the reference."""
-        return int(np.count_nonzero((cv2.absdiff(frame, self.reference) > LEVEL) & ~self.mask))
-
-    def _moving(self, frames: list[np.ndarray]) -> list[int]:
-        """Pixels changing inside the mask between each frame and the next."""
-        return [int(np.count_nonzero((cv2.absdiff(a, b) > LEVEL) & self.mask)) for a, b in zip(frames, frames[1:])]
-
-    def limit(self) -> int:
-        base = self.baseline or 0
-        return max(int(FACTOR * base), base + FLOOR)
+            crops.append(self._view(last))
+            on_page.append(is_page(last.image) if self.lander else True)
+            if len(crops) < count:
+                time.sleep(max(0.0, t0 + len(crops) * every - time.monotonic()))
+        return crops, on_page
 
     # -- the C64 ------------------------------------------------------------------------
 
+    def _ready(self) -> float | None:
+        """Seconds from the launch until the game is ready; None when its page never came up."""
+        t0 = time.monotonic()
+        if not self.lander:
+            time.sleep(self.settle)
+            return round(time.monotonic() - t0, 1)
+        last = None
+        while time.monotonic() - t0 < PAGE_WAIT_S:
+            last = self.video.next_frame(after=last, timeout=FRAME_WAIT_S)
+            if is_page(last.image):
+                return round(time.monotonic() - t0, 1)
+            time.sleep(0.25)
+        return None
+
     def _launch(self) -> None:
-        self.board.ensure_menu()
-        link = self.board.link
-        if self.local is not None:
-            link.push_file(self.local.read_bytes(), self.remote, self.drive)
-        link.launch(self.remote, self.drive)
-        time.sleep(self.settle)
-        if self.keys:
-            self.kbd.type(self.keys)
-            time.sleep(1.0)
+        """A fresh launch, ready, and the reference taken on the page: all at the defaults."""
+        for attempt in (1, 2):
+            self.board.reset()
+            self.board.wait_for_menu()
+            self.board.link.launch(self.remote, self.drive)
+            self.launches += 1
+            self.ready_after = self._ready()
+            if self.ready_after is not None:
+                if self.keys:
+                    self.kbd.type(self.keys)
+                    time.sleep(1.0)
+                crops, on_page = self._take(self.ref_crops, self.ref_every)
+                reference = [c for c, ok in zip(crops, on_page) if ok]
+                if len(reference) >= 2:
+                    self.reference, self.fresh = reference, True
+                    return
+            self.log(f"[sweep] game: no page to take a reference from at the defaults (launch {attempt})")
+        raise SweepError(f"game: {self.remote} never held its instructions page at the defaults for a reference")
+
+    def _relaunch(self, setting: Setting | None) -> None:
+        """A fresh launch at the defaults, the value set again once the reference is taken."""
+        with at_defaults(setting, always=True):        # a CPU knob past its edge may not boot the menu
+            self._launch()
 
     def setup(self) -> None:
         if self.video is None or self.calibration is None:
@@ -127,47 +229,66 @@ class GameProbe:
             raise SweepError(f"the game {self.local} is not a file")
         if self.keys and self.kbd is None:
             raise SweepError("the game probe types its keys through the keyboard board, which the station lacks")
-        self._launch()
-        frames = self._frames(self.learn)
-        if len(frames) < 2:
-            raise SweepError("game: no frames to learn from")
-        stack = np.stack(frames)
-        moves = (stack.max(axis=0).astype(np.int16) - stack.min(axis=0)) > LEVEL
-        grow = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * GROW + 1, 2 * GROW + 1))
-        self.mask = cv2.dilate(moves.astype(np.uint8), grow).astype(bool)
-        self.reference = np.median(stack, axis=0).astype(np.uint8)
-        self.motion = float(np.median(self._moving(frames)))
-        check = self._frames(self.dwell)
-        self.baseline = max((self._off(f) for f in check), default=0)
-        self.log(f"[sweep] game learned at the defaults: {int(self.mask.sum())} pixels move on their own "
-                 f"({self.mask.mean():.1%}), motion {self.motion:.0f}; baseline {self.baseline} pixels "
-                 f"(limit {self.limit()})" + ("" if self.motion >= ACTIVE_MIN else "; too still to tell a hang"))
+        if self.crops < 2 or self.ref_crops < 2:
+            raise SweepError("the game probe needs at least two crops a sample and two for its reference")
+        if self.local is not None:
+            self.board.ensure_menu()
+            self.board.link.push_file(self.local.read_bytes(), self.remote, self.drive)
 
-    def _stopped(self, frames: list[np.ndarray]) -> bool:
-        moving = self._moving(frames)
-        return self.motion >= ACTIVE_MIN and (float(np.median(moving)) if moving else 0.0) < HUNG_SHARE * self.motion
+    def prepare(self, label: str, setting: Setting | None = None) -> None:
+        """A fresh launch and its reference at the defaults, before the point's first sample."""
+        self._relaunch(setting)
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
-        frames = self._frames(self.dwell)
-        if self._stopped(frames):
-            self.log(f"[sweep] the game is not moving; relaunching it for {label}")
-            with at_defaults(setting, always=True):        # a CPU knob past its edge may not boot the menu
-                self.board.reset()
-                self.board.wait_for_menu()
-                self._launch()
-            frames = self._frames(self.dwell)
-            if self._stopped(frames):
-                return Sample(1, 1, "the game stopped moving: the C64 hung", hung=True)
-        worst = max((self._off(f) for f in frames), default=0)
-        if worst > self.limit():
-            return Sample(1, 1, f"{worst} still pixels off the reference, over the limit {self.limit()}")
-        return Sample(0, 1)
+        for attempt in (1, 2):
+            if not self.fresh:                          # each sample its own launch: the page does not last
+                self._relaunch(setting)
+            self.fresh = False
+            crops, on_page = self._take(self.crops, self.every)
+            judged = [c for c, ok in zip(crops, on_page) if ok]
+            if len(judged) >= self.min_judged:
+                break
+            self.retaken += 1
+            self.log(f"[sweep] game: {len(judged)} of {len(crops)} crops on the page at {label}; taking it again")
+        else:
+            return Sample(1, 1, f"the instructions page was gone in {len(crops) - len(judged)} of {len(crops)} "
+                                f"crops, twice", measure={"page_crops": len(judged), "crops": len(crops)})
+        got = judge(self.reference, judged)
+        got.update(page_crops=len(judged), crops=len(crops))
+        note = None
+        if got["wrong"]:
+            note = (f"{got['changed']} still pixels changed against the defaults, over the limit {got['limit']} "
+                    f"(noise {got['noise']}), and in {got['bad_crops']} of {len(judged)} crops on their own")
+            self._sheet(label, judged, got)
+        elif not self.sheets:
+            self._sheet(label, judged, got)              # one clean sheet, to see what the probe compared
+        return Sample(int(got["wrong"]), 1, note, measure=got)
+
+    def _sheet(self, label: str, crops: list[np.ndarray], got: dict) -> None:
+        """The reference on top, the sample's crops below, for a person to look at."""
+        if self.artifacts is None:
+            return
+        width = max(len(self.reference), 5)
+        rows = [self.reference] + [crops[i:i + width] for i in range(0, len(crops), width)]
+        blank = np.zeros_like(self.reference[0])
+        sheet = np.vstack([np.hstack([c.copy() for c in r] + [blank] * (width - len(r))) for r in rows])
+        band = np.zeros((40, sheet.shape[1], 3), dtype=sheet.dtype)
+        cv2.putText(band, f"{label}: changed {got['changed']} px (limit {got['limit']}, noise {got['noise']}), "
+                          f"{'WRONG' if got['wrong'] else 'right'}; top row at the defaults",
+                    (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        self.artifacts.mkdir(parents=True, exist_ok=True)
+        out = self.artifacts / f"game-{label}-{len(self.sheets) + 1:02d}.png"
+        cv2.imwrite(str(out), np.vstack([band, sheet]))
+        self.sheets.append(out.name)
 
     def teardown(self) -> None:
+        self.reference, self.fresh = None, False
         self.board.reset()
         self.board.wait_for_menu()
 
     def info(self) -> dict:
-        return {"baseline": self.baseline, "limit": self.limit(), "masked": float(self.mask.mean())
-                if self.mask is not None else None, "motion": self.motion, "level": LEVEL, "grow": GROW,
-                "game": self.remote if self.local is None else self.local.name}
+        return {"game": self.remote if self.local is None else self.local.name, "view": "ship" if self.lander
+                else "text area", "crops": self.crops, "every": self.every, "ref_crops": self.ref_crops,
+                "ref_every": self.ref_every, "launches": self.launches, "ready_after": self.ready_after,
+                "levels": LEVELS, "margin": MARGIN, "wrong_min": WRONG_MIN, "wrong_x": WRONG_X,
+                "sheets": self.sheets, "retaken": self.retaken}

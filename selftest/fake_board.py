@@ -76,6 +76,9 @@ SPRITE_CELLS = tuple(row * SCREEN_COLUMNS + col for row in (9, 10) for col in ra
 # faults["vic_flicker_cells"]: this many cells under vicrom alternate between two codes every frame at any
 # value, as a capture's jitter moves a glyph's edge pixels; they sit outside the sprites' box.
 FLICKER_CELLS = tuple(range(0, 8 * SCREEN_COLUMNS, 7))
+# The menu's Jupiter Lander: where its instructions page draws the ship, inside the game probe's view of it.
+LANDER_SHIP_ROWS = range(7, 12)
+LANDER_SHIP_COLUMNS = range(14, 26)
 
 
 @dataclass
@@ -296,6 +299,8 @@ class FakeBoard:
     vicrom_high: bool = False           # vicrom-high: its screen and sprites read while Phi2 is high
     vicread: IdRead | None = field(default=None, repr=False)    # vicrom-cpu/-high: the CPU's ROMH reads
     game: bool = False                   # a game: an Ultimax picture with a cell that moves on its own
+    lander: bool = False                 # the menu's Jupiter Lander: its blue instructions page, the ship in the middle
+    lander_r_low: int = 70               # below this nS_RWnReady the game's own code draws the ship wrong
     idread: IdRead | None = field(default=None, repr=False)
     idread_show: bool = False            # idread built with SHOW: its counters in hex on the top row
     host_stream: object = field(default=None, repr=False)   # the host's side of the pipe now (a re-enumeration
@@ -364,8 +369,20 @@ class FakeBoard:
             self.krloop = KrLoop(time.monotonic(), self.special_io == "Kernal Replace" and self.kernal_file is not None,
                                  first_miss=bool(self.faults.get("kr_first_read_miss")))
             self.memory[0xC104] = 0x5A
-        self.game = name.startswith("game")
-        if name.startswith(("vicrom", "game")):
+        self.lander = name == "jupiter lander"
+        self.game = name.startswith("game") or self.lander
+        if self.lander:
+            self.vicrom_high = False
+            self.vicread = None
+            page = bytearray(b" " * SCREEN_BYTES)
+            for row in LANDER_SHIP_ROWS:
+                page[row * 40 + LANDER_SHIP_COLUMNS.start:row * 40 + LANDER_SHIP_COLUMNS.stop] = bytes(
+                    (row * 7 + c) & 0x3F | 0x40 for c in LANDER_SHIP_COLUMNS)
+            self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = page
+            self.memory[0xD018] = 0x1C
+            self.ultimax_since = time.monotonic()
+            self.vic_stops = None
+        elif name.startswith(("vicrom", "game")):
             self.vicrom_high = "high" in path.lower()
             self.vicread = IdRead(time.monotonic()) if "-" in path.rsplit("/", 1)[-1] else None
             screen = bytes(i & 0xFF for i in range(SCREEN_BYTES))
@@ -620,6 +637,20 @@ class FakeBoard:
             return 0
         vic = max(0, *(max(lo - self.knobs[k], self.knobs[k] - hi) for k, (lo, hi) in self.vic_windows.items()))
         return max(vic, self.outside("rom")) if self.vicrom_high else vic
+
+    def game_wrong(self) -> int:
+        """A game running past an edge, in ns: its own code then draws cells of its picture wrong, the
+        same cells in every frame while the knobs stay put. The VIC knobs count as for vicrom; the menu's
+        Jupiter Lander also goes wrong below ``lander_r_low`` nS_RWnReady."""
+        if not self.game or self.ultimax_since is None:
+            return 0
+        return max(self.vic_outside(), self.lander_r_low - self.knobs["r"] if self.lander else 0, 0)
+
+    def game_cells(self) -> list[int]:
+        """The cells a game past its edge can draw wrong: the ship's, for Jupiter Lander."""
+        if self.lander:
+            return [r * 40 + c for r in LANDER_SHIP_ROWS for c in LANDER_SHIP_COLUMNS]
+        return list(range(SCREEN_BYTES))
 
     def vic_glitches(self) -> int:
         """How many screen cells the capture shows wrong in a frame."""

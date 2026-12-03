@@ -591,13 +591,26 @@ counted and judged on its own as well, with its own baseline. At
 the default `nS_VICDHold` a TR+ running it stops answering USB (BACKLOG 59),
 so a sweep holds `nS_VICDHold` at 280 from its launch to its teardown (the
 record's `set` says so) and will not sweep that knob with it. `game`
-judges a real game the same way (`--game` names the cartridge, a file here
-or `sd:/...` on the card): at the defaults it learns over `--game-learn`
-seconds which pixels of the title or attract screen move on their own,
-masks them, and counts the still pixels that change; `--game-keys` has the
-keyboard board start play for a game whose sprites appear only then. A
-game's picture is a weaker witness than vicrom's, so its edges count on a
-machine only once it has failed where vicrom fails there.
+judges a real game by its picture against itself: every sample relaunches
+it at the defaults, takes half of `--game-crops` crops half a second apart
+as its reference, and only then sets the value and takes `--game-crops`
+(10) 0.8 s apart, so both fit inside the 15 s Jupiter Lander's page lasts;
+only crops that show the page count, and a sample with fewer than half on
+it is taken again. The pixels that move between the reference's own crops
+are masked;
+a sample is wrong when more than max(100, 4 x the reference's own noise)
+still pixels changed against it, in its crops' median and in at least half
+its crops on their own. Its default game is the TeensyROM's own
+Jupiter Lander, judged on the ship of its blue instructions page and
+waiting for that page; `--game` names another (a file here, `sd:/...`,
+`usb:/...` or `teensy:/...` on the board), judged over the text area
+`--game-settle` seconds after its launch, and `--game-keys` has the
+keyboard board start play for a game whose sprites appear only then. Its
+trust rests on a known-bad value: on the TeensyROM release values a C64 in
+NTSC garbles the ship at `nS_RWnReady` 63, which the judge scores 1,563
+while every value a person called clean scores 0
+(`selftest/fixtures/lander`). It sees only the picture, so a C64 that
+hangs on a picture still right passes.
 `krread` times Kernal Replace's HIRAM sense (`Cyc_KernProp` for Skoe,
 `nS_KSenseSample` for the DMA method): its KERNAL is the machine's own, read
 by DMA, with its longest filler run inverted, chosen as the Kernal Replace

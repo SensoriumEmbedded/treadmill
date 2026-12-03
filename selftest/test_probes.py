@@ -579,58 +579,101 @@ def test_vicrom_cpu_counts_the_cpus_own_reads_of_romh(fake_station, tmp_path: Pa
     assert held.failures > 1 and "cpu " in held.note
 
 
-def _game(fake, board, tmp_path: Path, **kw) -> "GameProbe":
+def _game(fake, board, tmp_path: Path, game: str | None = "file", **kw) -> "GameProbe":
     from selftest.synth import calibrated, fake_frame_source
     from treadmill.probes.game import GameProbe
-    crt = tmp_path / "game.crt"
-    crt.write_bytes(b"C64 CARTRIDGE   " + bytes(64))
-    return GameProbe(board, fake_frame_source(fake), calibrated(), str(crt), settle=0.2, learn=1.0, dwell=0.3,
-                     log=lambda m: None, **kw)
+    if game == "file":
+        game = str(tmp_path / "game.crt")
+        Path(game).write_bytes(b"C64 CARTRIDGE   " + bytes(64))
+    # Four reference crops: the fake game's moving cell draws another glyph each frame, which two crops
+    # may not show enough of to mask.
+    return GameProbe(board, fake_frame_source(fake), calibrated(), game, settle=0.2, crops=4, every=0.02,
+                     ref_crops=4, ref_every=0.02, artifacts=tmp_path / "sheets", log=lambda m: None, **kw)
 
 
-def test_the_game_probe_masks_what_moves_on_its_own(fake_station, tmp_path: Path):
-    """The fake's game moves one cell by itself: learned at the defaults and
-    masked, it fails no point, and the VIC knobs' edges show as vicrom's do."""
+def test_jupiter_landers_ship_is_judged_against_itself_at_the_defaults(fake_station, tmp_path: Path):
+    """The default game is the menu's own Jupiter Lander, launched from Teensy
+    memory at the defaults for every point; the value goes in once its page
+    is up, and a ship drawn wrong below the fake's nS_RWnReady edge fails."""
+    fake, board, dbg = fake_station
+    probe = _game(fake, board, tmp_path, game=None)
+    knobs_at_launch = []
+    run = fake.run
+    fake.run = lambda path: (knobs_at_launch.append(fake.knobs["r"]), run(path))[1]
+    margin = Sweep(dbg, KNOBS["r"], probe, SearchSpec(both=True, step=20, fine=5), log=lambda m: None).run()
+    down, up = margin.edges["down"], margin.edges["up"]
+    assert down.first_fail < fake.lander_r_low <= down.clean_to <= down.first_fail + 5 and up.first_fail is None
+    # Every point and the check of the default after the walk: each a launch at the defaults.
+    assert set(knobs_at_launch) == {KNOB_DEFAULTS["r"]} and len(knobs_at_launch) == len(margin.points) + 1
+    assert set(fake.launched[-len(knobs_at_launch):]) == {(2, "/Games/Jupiter Lander")}
+    bad = next(p for p in margin.points if p.failed)
+    assert "still pixels changed against the defaults" in bad.notes[0]
+    measure = bad.measures["game"][0]
+    assert measure["wrong"] and measure["changed"] > measure["limit"] and measure["page_crops"] == 4
+    info = margin.probe_info["game"]
+    assert info["view"] == "ship" and info["game"] == "/Games/Jupiter Lander" and info["sheets"]
+    assert (tmp_path / "sheets" / info["sheets"][-1]).is_file()
+    assert fake.knobs == KNOB_DEFAULTS
+
+
+def test_the_judge_tells_the_garbled_ship_on_a_c64_from_the_clean_ones():
+    """Stills from a C64 in NTSC on the TeensyROM release values, the part of
+    the ship where it went wrong: ten crops a value, a second apart, the
+    value set once the instructions page was up. At nS_RWnReady 63 a person
+    saw the ship garbled (the whole crop scored 1,563, all of it in this
+    part); at 105 and 135 it was right. Each value comes from its own
+    launch, so the thrusters' animation is in another phase."""
+    import cv2
+    from treadmill.probes.game import judge
+    folder = Path(__file__).parent / "fixtures" / "lander"
+
+    def crops(value: int) -> list:
+        sheet = cv2.imread(str(folder / f"r{value:03d}.png"), cv2.IMREAD_GRAYSCALE)
+        h, w = sheet.shape[0] // 2, sheet.shape[1] // 5
+        return [sheet[r * h:(r + 1) * h, c * w:(c + 1) * w] for r in range(2) for c in range(5)]
+
+    clean, garbled = judge(crops(135), crops(105)), judge(crops(135), crops(63))
+    assert (clean["changed"], clean["noise"], clean["wrong"]) == (0, 0, False)
+    assert (garbled["changed"], garbled["limit"], garbled["bad_crops"], garbled["wrong"]) == (1563, 100, 10, True)
+    assert judge(crops(105), crops(63))["wrong"]
+
+
+def test_another_game_is_judged_over_the_text_area(fake_station, tmp_path: Path):
+    """A game file, pushed to the card: its picture over the whole text area,
+    ready after ``settle``. The fake's game draws cells wrong past the VIC
+    knobs' windows, so its edges are vicrom's; the cell it moves on its own
+    is masked and fails no point."""
     fake, board, dbg = fake_station
     probe = _game(fake, board, tmp_path)
-    margin = Sweep(dbg, KNOBS["v"], probe, SearchSpec(both=True, step=20, fine=5), log=lambda m: None).run()
+    margin = Sweep(dbg, KNOBS["v"], probe, SearchSpec(both=True, step=40, fine=5), log=lambda m: None).run()
     down, up = margin.edges["down"], margin.edges["up"]
-    assert (down.clean_to, down.first_fail, up.clean_to, up.first_fail) == (150, 145, 290, 295)
+    assert down.first_fail < 150 <= down.clean_to <= down.first_fail + 5
+    assert up.clean_to <= 290 < up.first_fail <= up.clean_to + 5
     info = margin.probe_info["game"]
-    assert 0 < info["masked"] < 0.05 and info["motion"] >= 50 and info["game"] == "game.crt"
-    bad = next(p for p in margin.points if p.failed)
-    assert "still pixels off the reference" in bad.notes[0]
+    assert info["view"] == "text area" and info["game"] == "game.crt"
+    assert fake.files.get("/treadmill/game.crt", b"").startswith(b"C64 CARTRIDGE")
     assert fake.ultimax_since is None and fake.knobs == KNOB_DEFAULTS
 
 
-def test_a_game_that_stops_moving_is_relaunched_and_a_hang_if_it_stays_still(fake_station, tmp_path: Path):
-    from treadmill.sweeps import Setting
+def test_a_page_that_never_comes_up_stops_the_sweep(fake_station, tmp_path: Path, monkeypatch):
+    """No instructions page at the defaults, twice: nothing the value did, so
+    the sweep stops rather than judge a point on it."""
+    import treadmill.probes.game as game
+    monkeypatch.setattr(game, "PAGE_WAIT_S", 0.3)
+    monkeypatch.setattr(game, "is_page", lambda image: False)
     fake, board, dbg = fake_station
-    probe = _game(fake, board, tmp_path)
-    sweep = Sweep(dbg, KNOBS["v"], probe, SearchSpec(stop=150), log=lambda m: None)
-    sweep.prepare()
-    reset, at_reset = board.reset, []
-    board.reset = lambda *a, **kw: (at_reset.append(fake.knobs["v"]), reset(*a, **kw))[1]
-    probe.setup()
-    try:
-        sweep.apply({"v": 200})
-        fake.game = False                        # its cell stops: it hung at some earlier value
-        got = probe.sample("tv200", Setting(sweep, {"v": 200}, bracket=False))
-        assert tuple(got)[:4] == (0, 1, None, False) and fake.game, "relaunched, moving, clean"
-        assert at_reset == [KNOB_DEFAULTS["v"]] and fake.knobs["v"] == 200, "relaunched at the defaults, then back"
-        sweep.restore()
-        probe.remote = "/treadmill/still.crt"    # a relaunch that never moves
-        fake.game = False
-        hung = probe.sample("tv215")
-        assert hung.hung and "stopped moving" in hung.note
-    finally:
-        probe.teardown()
+    with pytest.raises(SweepError) as e:
+        Sweep(dbg, KNOBS["r"], _game(fake, board, tmp_path, game=None), SearchSpec(stop=100),
+              log=lambda m: None).run()
+    assert "never held its instructions page" in str(e.value)
+    assert fake.knobs == KNOB_DEFAULTS
 
 
-def test_the_game_probe_takes_a_file_or_a_card_path(fake_station, tmp_path: Path):
+def test_the_game_probe_takes_a_file_or_a_path_on_the_board(fake_station, tmp_path: Path):
     from treadmill.probes.game import game_source
     assert game_source("sd:/Games/Lander.crt") == (None, "sd", "/Games/Lander.crt")
     assert game_source("USB:/x.crt")[1:] == ("usb", "/x.crt")
+    assert game_source("teensy:/Games/Jupiter Lander") == (None, "teensy", "/Games/Jupiter Lander")
     local, drive, remote = game_source(str(tmp_path / "g.crt"))
     assert local == tmp_path / "g.crt" and (drive, remote) == ("sd", "/treadmill/game.crt")
     fake, board, dbg = fake_station
@@ -869,9 +912,12 @@ def test_the_settings_keys_are_the_menus(top, source, comment, code):
     assert getattr(settings, code) == _pet(char), f"{source} compares '{char}', {_pet(char):#04x}"
 
 
-def test_sweep_command_with_vicrom_krread_and_a_game(lab: Path, capsys):  # noqa: F811
+def test_sweep_command_with_vicrom_krread_and_a_game(lab: Path, capsys, monkeypatch):  # noqa: F811
     from treadmill.cli import EXIT_OK, EXIT_USAGE, main
     import json
+    import treadmill.probes.game as game_module
+    monkeypatch.setattr(game_module, "EVERY", 0.02)
+    monkeypatch.setattr(game_module, "REF_EVERY", 0.02)
     base = ["--station", "s1", "--reports", str(lab / "reports"), "--fw-defines", "Dbg_SerTimChg", "--json",
             "--dwell", "0.3", "--both", "--step", "20", "--fine", "10", "--assume-warm"]
     assert main(["sweep", "v", "--probe", "vicrom", *base]) == EXIT_OK, capsys.readouterr().err
@@ -880,14 +926,14 @@ def test_sweep_command_with_vicrom_krread_and_a_game(lab: Path, capsys):  # noqa
     assert main(["sweep", "n", "--probe", "krread", *base]) == EXIT_OK, capsys.readouterr().err
     payload = json.loads(capsys.readouterr().out)
     assert payload["probes"] == ["krread"] and payload["edges"]["up"]["clean_to"] == 330
-    assert main(["sweep", "v", "--probe", "game", *base]) == EXIT_USAGE
+    assert main(["sweep", "v", "--probe", "launch", *base]) == EXIT_USAGE
     assert "needs --game" in _error_json(capsys.readouterr().err)["error"]
     game = lab / "game.crt"
     game.write_bytes(b"C64 CARTRIDGE   " + bytes(64))
-    assert main(["sweep", "v", "--probe", "game", "--game", str(game), "--game-settle", "0.2", "--game-learn", "1",
+    assert main(["sweep", "v", "--probe", "game", "--game", str(game), "--game-settle", "0.2", "--game-crops", "8",
                  *base]) == EXIT_OK, capsys.readouterr().err
     payload = json.loads(capsys.readouterr().out)
-    assert payload["probes"] == ["game"] and payload["probe_info"]["game"]["masked"] > 0
+    assert payload["probes"] == ["game"] and payload["probe_info"]["game"]["view"] == "text area"
 
 
 def test_sweep_command_under_minimalboot(lab: Path, capsys):  # noqa: F811

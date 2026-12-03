@@ -24,6 +24,8 @@ class Pace:
     slow_fine: int
     fine: int = 5                 # idread's CPU-cycle sweeps: the bisection grain
     slow_repeat: int = 1          # the slow knobs' samples a point
+    game_crops: int = 10          # game: crops of its picture a sample (its reference takes half as many)
+    game_every: float | None = None   # game: seconds between them, and between the reference's (None: the probe's)
 
 
 @pytest.fixture
@@ -33,7 +35,9 @@ def pace(request) -> Pace:
     none the next); z100, about 20 s; ten seconds of the REU loop, about
     1,400 rounds, as PR #99's sweeps ran; two seconds of video for vicrom
     and for idread under MinimalBoot, and of HIRAM toggling for krread;
-    the DMA and VIC knobs by 10 ns, bisected to 5. The fake: a fraction of
+    the DMA and VIC knobs by 10 ns, bisected to 5; a game's crops at the
+    probe's own pace (ten 0.8 s apart after a reference of five), as long as
+    Jupiter Lander's page lasts. The fake: a fraction of
     each, one sample, and twice the steps, since every DMA point costs about
     ten commands; its counts are a rate and its edges hold still, so the
     result is the same in far less time.
@@ -42,7 +46,8 @@ def pace(request) -> Pace:
     samples a point on every knob: 5 ns is enough for a build whose waits
     move in steps of about 12 ns, but a wait that converts to cycles once
     lands within about 4 ns, and 2 resolves it."""
-    pace = Pace(0.1, 1, 4, 0.2, 0.2, 0.3, 20, 10) if fake_requested() else Pace(1.0, 3, 100, 10.0, 2.0, 2.0, 10, 5)
+    pace = (Pace(0.1, 1, 4, 0.2, 0.2, 0.3, 20, 10, game_crops=8, game_every=0.02) if fake_requested()
+            else Pace(1.0, 3, 100, 10.0, 2.0, 2.0, 10, 5))
     fine = request.config.getoption("--margin-fine")
     if fine is None:
         return pace

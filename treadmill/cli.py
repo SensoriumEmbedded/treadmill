@@ -244,9 +244,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         if args.image == "minimal" and names != ["idread"]:
             raise CommandError("under MinimalBoot the probe is idread, read by video: leave out --probe or give "
                                "only --probe idread", EXIT_USAGE)
-        for name in ("game", "launch"):
-            if name in names and not args.game:
-                raise CommandError(f"the {name} probe needs --game: the file to launch", EXIT_USAGE)
+        if "launch" in names and not args.game:
+            raise CommandError("the launch probe needs --game: the file to launch", EXIT_USAGE)
         if names == ["noise"]:
             raise CommandError("the noise probe runs beside another: add --probe idread, zpattern, reuloop, "
                                "reuloop-sprites, cpuwatch or regread", EXIT_USAGE)
@@ -293,7 +292,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             elif name == "game":
                 probes.append(GameProbe(board, ns["video"], getattr(ns["screen"], "calib", None), args.game,
                                         kbd=ns.get("kbd"), keys=args.game_keys, settle=args.game_settle,
-                                        learn=args.game_learn, dwell=args.dwell, log=log))
+                                        crops=args.game_crops, artifacts=h.folder, log=log))
             elif name == "launch":
                 probes.append(LaunchProbe(board, args.game, kbd=ns.get("kbd"), keys=args.game_keys,
                                           settle=args.game_settle, dwell=args.dwell, log=log))
@@ -1090,8 +1089,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "(an Ultimax cartridge's glyphs fetched in VIC cycles, by video), vicrom-cpu (the same, "
                         "and the C64 counts its own reads of ROMH, by DMA on a TR+), vicrom-high (vicrom-cpu with "
                         "its screen and sprites fetched from ROMH too, while Phi2 is high; nS_VICDHold held at 280 "
-                        "while it runs), game (a game cartridge "
-                        "by video, what moves on its own masked out: --game), krread (Kernal Replace's "
+                        "while it runs), game (a game by video, judged against itself at the defaults, "
+                        "relaunched for every point: the TeensyROM's own Jupiter Lander unless --game), "
+                        "krread (Kernal Replace's "
                         "HIRAM sense, its counters read by video: the probe KERNAL, Special IO and KSenseMode are "
                         "set for the sweep and put back), regread (the C64 reads the REU's registers back in a loop, "
                         "a slower handler than idread's IO2 page; Special IO is set to the REU and put back), "
@@ -1104,14 +1104,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--z-pages", type=int, default=100, help="zpattern and cpuwatch: z### pages a sample (default 100)")
     s.add_argument("--game", metavar="FILE|sd:/PATH",
                    help="game and launch probes: the cartridge, a file here (pushed to the card) or one on "
-                        "the board's card or stick (sd:/Games/x.crt, usb:/...)")
+                        "the board (sd:/Games/x.crt, usb:/..., teensy:/Games/Jupiter Lander); the game probe's "
+                        "default is that Jupiter Lander, judged on the ship of its instructions page")
     s.add_argument("--game-keys", metavar="TEXT",
                    help="game and launch probes: keys the keyboard board types once the game is up, for a "
                         "game whose sprites appear only in play (its S syntax: {f1}, {return})")
     s.add_argument("--game-settle", type=float, default=8.0,
-                   help="game and launch probes: seconds from the launch to its title or attract screen (default 8)")
-    s.add_argument("--game-learn", type=float, default=5.0,
-                   help="game probe: seconds at the defaults to learn what moves on its own (default 5)")
+                   help="game and launch probes: seconds from the launch to its title or attract screen (default 8; "
+                        "the default game waits for its instructions page instead)")
+    s.add_argument("--game-crops", type=int, default=10,
+                   help="game probe: crops of its picture a sample, 0.8 s apart, after half as many at the defaults "
+                        "half a second apart for its reference (default 10: Jupiter Lander's page lasts about 15 s)")
     s.add_argument("--image", choices=["main", "minimal"], default="main",
                    help="minimal: sweep MinimalBoot's knobs (m r p s h v): idread with a bank-64 chip, which the "
                         "main image hands to MinimalBoot, its counters read by video")
@@ -1139,7 +1142,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--fine", type=int, default=1, help="bisect until clean and failing are this close (default 1)")
     s.add_argument("--repeat", type=int, default=1, help="samples a point, each probe (default 1)")
     s.add_argument("--dwell", type=float, default=1.0,
-                   help="idread, reuloop, vicrom, game, krread, regread: seconds of counting per sample (default 1)")
+                   help="idread, reuloop, vicrom, krread, regread: seconds of counting per sample (default 1)")
     s.set_defaults(func=cmd_sweep, screen_on=True)
 
     s = sub.add_parser("compare", help="one station's margins on a base build and a tip build, each standard, "

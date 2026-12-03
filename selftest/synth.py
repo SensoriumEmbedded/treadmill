@@ -14,6 +14,8 @@ from treadmill.observe.glyphs import GlyphBank, bootstrap_bank, harvest, synthet
 from treadmill.observe.normalize import distance_map, padded_cells
 from treadmill.observe.render import DARK_GREY, LIGHT_GREY, MEDIUM_GREY, Geometry, render_frame
 
+BLUE = 6
+
 FONT = synthetic_font(density=0.3)
 GEOMETRY = Geometry()
 REVERSE_SPACE = 0xA0
@@ -97,6 +99,13 @@ def fake_frame_source(fake):
                 fake.memory[0x0400 + 12 * 40 + 20] = int((time.monotonic() - fake.ultimax_since) * 120) & 0xFF
         codes = np.frombuffer(bytes(fake.memory[address:address + SCREEN_BYTES]), np.uint8)
         seed = next(seeds)
+        wrong = fake.game_wrong()
+        if wrong:                                # a game past its edge: cells drawn wrong, alike in every frame
+            cells = fake.game_cells()
+            rng = np.random.default_rng(wrong)
+            at = rng.choice(cells, min(len(cells), 3 * wrong), replace=False)
+            codes = codes.copy()
+            codes[at] = (codes[at].astype(np.int16) + rng.integers(1, 255, len(at))).astype(np.uint8)
         glitches, sprites = fake.vic_glitches(), fake.sprite_glitches()
         flicker = fake.faults.get("vic_flicker_cells", 0) if fake.ultimax_since is not None else 0
         if glitches or sprites or flicker:
@@ -117,6 +126,8 @@ def fake_frame_source(fake):
             charset = CHARSET_UPPER_GRAPHICS
         if fake.faults.get("black_capture"):     # a capture that shows nothing: no signal, or the wrong input
             return np.zeros_like(frame_of(codes, LIGHT_GREY, charset, seed=seed))
+        if fake.lander and fake.ultimax_since is not None:     # Jupiter Lander's instructions page is blue
+            return frame_of(codes, LIGHT_GREY, charset, seed=seed, background=BLUE)
         if fake.ultimax_since is not None:      # vicrom.a steps the border once a frame
             border = int((time.monotonic() - fake.ultimax_since) * 60) % 16
             return frame_of(codes, LIGHT_GREY, charset, seed=seed, border=border)

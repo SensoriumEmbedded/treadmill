@@ -9,9 +9,10 @@ table, CSV, a map, or the floors a station's runs support (``suggest``).
 
 A test holds each edge to the station's floor for that direction (below it
 the test fails) and compares it with the newest earlier record for the same
-station, knob, edge, probes and set knobs on another build: a shrink past
-``shrink_limit`` is a warning, not a failure, since machines drift (PR #99's
-C128s moved 10x between passes).
+station, knob, edge, probes and set knobs on another build, warm with warm and
+cold with cold: a shrink past ``shrink_limit`` is a warning, not a failure,
+since machines drift (PR #99's C128s moved 10x between passes). A cold pass's
+records (``cold``) stay out of the floors ``suggest`` offers and the charts.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import csv
 import io
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -46,7 +47,11 @@ class Floor:
 
 def build(body: Mapping, context: Mapping) -> dict:
     """A schema-1 record: the sweep's own ``Margin.to_dict()`` with the
-    station, machine, board and firmware it ran on (``context_for``)."""
+    station, machine, board and firmware it ran on (``context_for``). A
+    cold pass's sweep that started after the warm-up ended says warm."""
+    if context.get("warm_up") and body.get("seconds") is not None:
+        started = datetime.now() - timedelta(seconds=float(body["seconds"]))
+        context = {**context, "warm_up": warmup.as_started(context["warm_up"], started)}
     return {"schema": SCHEMA, "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             **context, **body}
 
@@ -116,8 +121,14 @@ def limit_of(e: Mapping) -> int | None:
     return e.get("stop") if clean and e.get("clean_to") is not None and e.get("clean_to") == e.get("stop") else None
 
 
+def cold(record: Mapping) -> bool:
+    """Made in a cold pass, before the machine's warm-up ended."""
+    return (record.get("warm_up") or {}).get("how") == warmup.COLD
+
+
 def _same(a: Mapping, b: Mapping, way: str) -> bool:
     return (a.get("station") == b.get("station")
+            and cold(a) == cold(b)
             and (a.get("knob") or {}).get("name") == (b.get("knob") or {}).get("name")
             and sorted(a.get("probes") or []) == sorted(b.get("probes") or [])
             and (a.get("firmware") or {}).get("image") == (b.get("firmware") or {}).get("image")
@@ -148,7 +159,8 @@ def floor_problems(record: Mapping, floor: Floor | None) -> list[str]:
 
 def shrinks(record: Mapping, earlier: Iterable[Mapping]) -> list[str]:
     """Each edge that sits more than ``shrink_limit`` inside the newest
-    earlier record of the same station, knob, edge and probes on another build."""
+    earlier record of the same station, knob, edge, probes and warm-up kind
+    (warm or cold) on another build."""
     name = (record.get("knob") or {}).get("name")
     mine = build_id(record)
     warnings = []
@@ -176,12 +188,12 @@ def under_load(record: Mapping) -> bool:
 def suggest(records: Iterable[Mapping], station: str, *, last: int = 5) -> dict[str, Floor]:
     """Floors a station's last ``last`` records of each knob support: one
     coarse step inside the worst edge each way, never past the default. A
-    station's floors are for its knobs without load and with the others at
-    their defaults, so sweeps made under USB load or with another knob set
-    are left out."""
+    station's floors are for its knobs without load, with the others at
+    their defaults and warm, so sweeps made under USB load, with another knob
+    set or in a cold pass are left out."""
     by_knob: dict[str, list[Mapping]] = {}
     for r in records:
-        if r.get("station") == station and not under_load(r) and not r.get("set"):
+        if r.get("station") == station and not under_load(r) and not r.get("set") and not cold(r):
             by_knob.setdefault((r.get("knob") or {}).get("name"), []).append(r)
     floors: dict[str, Floor] = {}
     for name, rs in sorted(by_knob.items()):
@@ -213,7 +225,8 @@ def floors_toml(floors: Mapping[str, Floor]) -> str:
     return "\n".join(lines) + "\n"
 
 
-COLUMNS = ("when", "station", "machine", "standard", "board", "port_setup", "build", "image", "knob", "probes", "set",
+COLUMNS = ("when", "station", "machine", "standard", "board", "port_setup", "warm_up", "build", "image", "knob", "probes",
+           "set",
            "mode", "passes", "default", "down_clean", "down_fail", "up_clean", "up_fail", "drifting", "open", "limit",
            "path")
 
@@ -232,7 +245,8 @@ def rows(records: Iterable[Mapping]) -> list[dict]:
         out.append({
             "when": r.get("when"), "station": r.get("station"), "machine": m.get("id"),
             "standard": ("NTSC C128" if m.get("c128") and m.get("standard") == "NTSC" else m.get("standard")),
-            "board": r.get("board"), "port_setup": r.get("port_setup"), "build": build_id(r),
+            "board": r.get("board"), "port_setup": r.get("port_setup"),
+            "warm_up": (r.get("warm_up") or {}).get("how"), "build": build_id(r),
             "image": (r.get("firmware") or {}).get("image"),
             "knob": (r.get("knob") or {}).get("name"), "probes": "+".join(r.get("probes") or []),
             "set": set_text(r), "mode": r.get("mode"), "passes": r.get("passes"), "default": r.get("default"),

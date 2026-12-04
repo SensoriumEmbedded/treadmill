@@ -33,6 +33,52 @@ def test_with_nothing_said_and_no_relay_off_it_is_refused():
             warmup.warmup_for(now=NOW, minutes=30, relay_off=relay_off, machine="#24")
 
 
+def test_a_cold_pass_waits_nothing_and_only_before_the_warm_up_ends():
+    cold = warmup.warmup_for(now=NOW, minutes=30, since=NOW - timedelta(minutes=12), cold=True)
+    assert cold.wait_s == 0 and cold.record() == {"powered_since": "2026-11-27T14:48", "how": warmup.COLD,
+                                                  "cold_until": "2026-11-27T15:18:00"}
+    assert cold.describe() == "warm-up: powered since 2026-11-27T14:48, cold; on 12 of 30 min; no wait"
+    with pytest.raises(warmup.WarmupPast, match="#24 has been on 31 of 30 min"):
+        warmup.warmup_for(now=NOW, minutes=30, since=NOW - timedelta(minutes=31), cold=True, machine="#24")
+    with pytest.raises(warmup.WarmupUnknown, match="when was #24 switched on"):
+        warmup.warmup_for(now=NOW, minutes=30, relay_off=True, cold=True, machine="#24")
+
+
+def test_cold_is_asked_with_the_power_on_time_on_a_sweep_or_a_margin_run(monkeypatch, capsys):
+    from datetime import datetime as real
+    from treadmill import cli
+    monkeypatch.delenv(warmup.ENV, raising=False)
+    monkeypatch.setattr(warmup, "relay_is_off", lambda station: True)
+    for extra, match in ((["--assume-warm"], "not --assume-warm"), (["--powered-for", "0", "--warmup", "0"],
+                                                                      "not --assume-warm or --warmup 0"),
+                         ([], "when was s1 switched on"), (["--powered-for", "40"], "on 40 of 30 min")):
+        assert main(["sweep", "p", "--station", "s1", "--both", "--cold", *extra, "--json"]) == EXIT_USAGE, extra
+        assert match in json.loads(capsys.readouterr().err)["error"], extra
+    assert main(["run", "--station", "s1", "--tests", "tests/smoke", "--cold", "--json"]) == EXIT_USAGE
+    assert "needs no warm-up" in json.loads(capsys.readouterr().err)["error"]
+    args = cli.build_parser().parse_args(["run", "--station", "s1", "--tests", "tests/sweep", "--cold",
+                                          "--powered-for", "0", "--estimate"])
+    calls = []
+
+    class Reached(Exception):
+        pass
+
+    def estimate(opts, **kw):
+        calls.append(opts)
+        raise Reached
+    monkeypatch.setattr("treadmill.driver.run_regions", estimate)
+    with pytest.raises(Reached):
+        cli.cmd_run(args)
+    assert calls[0].estimate, "an estimate of a cold run is an estimate, not a refusal"
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["compare", "--station", "s1", "--base", "b", "--tip", "t", "--cold"])
+    capsys.readouterr()
+    on = (real.now() - timedelta(minutes=10)).isoformat(timespec="minutes")
+    monkeypatch.setenv(warmup.ENV, json.dumps({"powered_since": on, "how": warmup.STATED}))
+    w, _ = cli._settle_warmup(cli.build_parser().parse_args(["sweep", "p", "--station", "s1", "--cold"]))
+    assert (w.how, w.powered_since, w.wait_s) == (warmup.COLD, on, 0), "a cold step a compare started"
+
+
 def test_powered_since_is_a_time_today_or_a_full_date_and_never_the_future():
     assert warmup.parse_since("14:20", NOW) == datetime(2026, 11, 27, 14, 20)
     assert warmup.parse_since("2026-11-26T22:05", NOW) == datetime(2026, 11, 26, 22, 5)
@@ -165,6 +211,42 @@ def test_the_compare_waits_once_no_teensy_loader_is_open_and_before_its_first_st
     code = compare.run_steps(steps, tmp_path, runner=run, loader_open=lambda: True, log=said.append, warmup=wait,
                              sleep=slept.append)
     assert slept == [] and code != EXIT_OK, "a Teensy Loader open: the steps stop, with no half hour spent first"
+
+
+def test_cold_steps_run_in_the_warm_up_and_the_wait_is_what_they_left(monkeypatch, tmp_path):
+    from selftest.test_compare import _runner
+    clock, seen, slept = [1000.0], [], []
+    monkeypatch.setattr(compare.time, "monotonic", lambda: clock[0])
+
+    def cold(name):
+        return compare.Step(name, ["sweep", "r", "--cold"], "run", cold=True)
+
+    def run(step, out, err):
+        seen.append((step.name, sum(slept)))
+        clock[0] += 300 if step.cold else 0
+        if step.name == "refused":
+            err.write_text(json.dumps({"error": f"{warmup.PAST}: s1 has been on 30 of 30 min"}), encoding="utf-8")
+            out.write_text("", encoding="utf-8")
+            return EXIT_USAGE
+        return _runner({}, [])(step, out, err)
+    first, refused, late = cold("ship-cold"), cold("refused"), cold("jobs-cold")
+    warm = compare.Step("ship", ["sweep", "r"], "sweep")
+    wait = warmup.warmup_for(now=NOW, minutes=12, relay_off=True)
+    code = compare.run_steps([first, refused, warm, late], tmp_path, runner=run, loader_open=lambda: False,
+                             log=lambda m: None, warmup=wait, sleep=slept.append)
+    assert seen == [("ship-cold", 0), ("refused", 0), ("ship", 120)] and slept == [120], \
+        "two cold steps took 10 of the 12 minutes; the wait is the rest"
+    assert refused.status == "missed" and "past its warm-up" in refused.note, "a cold step that finds it over"
+    assert late.status == "missed" and code == EXIT_OK, "a cold step after the warm-up is missed, not failed"
+    clock[0] = 1000.0
+    long = [cold(f"cold{i}") for i in range(4)]
+    compare.run_steps(long, tmp_path, runner=run, loader_open=lambda: False, log=lambda m: None, warmup=wait,
+                      sleep=slept.append)
+    assert [s.status for s in long] == ["ok", "ok", "ok", "missed"], "cold steps that used up the warm-up"
+    quick = cold("ship-cold")
+    compare.run_steps([quick], tmp_path, runner=run, loader_open=lambda: False, log=lambda m: None,
+                      warmup=warmup.warmup_for(now=NOW, minutes=30, assume_warm=True), sleep=slept.append)
+    assert quick.status == "missed", "a machine assumed warm has no cold pass"
 
 
 def test_the_compare_switches_mains_that_are_off_on_before_its_steps(monkeypatch, tmp_path, capsys):

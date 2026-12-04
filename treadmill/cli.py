@@ -104,6 +104,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     if _margin_run(args):
         _warm_up(args, _log_for(args))
+    elif args.cold and not args.estimate:
+        raise CommandError("--cold is for a run that sweeps or soaks: this one needs no warm-up", EXIT_USAGE)
     opts = RunOptions(
         station=args.station, tests=tuple(args.tests or ()), reports=args.reports, caps_mask=args.caps_mask,
         region=args.region,
@@ -452,6 +454,7 @@ def cmd_margins(args: argparse.Namespace) -> int:
     elif args.what == "csv":
         _emit({"records": margins.rows(records)}, args.json, margins.to_csv(records).rstrip("\n"))
     elif args.what in ("map", "svg"):
+        records = [r for r in records if not margins.cold(r)]
         marks: dict[str, list[int]] = {}
         for text in args.mark or []:
             name, sep, value = text.partition("=")
@@ -919,7 +922,7 @@ def cmd_viewer(args: argparse.Namespace) -> int:
 
 # -- parser -----------------------------------------------------------------------
 
-def _warmup_args(s: argparse.ArgumentParser) -> None:
+def _warmup_args(s: argparse.ArgumentParser, *, cold: bool = False) -> None:
     g = s.add_argument_group("warm-up (margin runs: when the machine was switched on; one is required)")
     g.add_argument("--warmup", type=int, default=30, metavar="MIN",
                    help="minutes the machine is on before the first sweep (default 30; 0: no wait)")
@@ -930,6 +933,10 @@ def _warmup_args(s: argparse.ArgumentParser) -> None:
     on.add_argument("--powered-for", type=int, metavar="MIN", help="how many minutes the machine has been on")
     on.add_argument("--assume-warm", action="store_true",
                     help="no wait; the records say the machine was assumed warm")
+    if cold:
+        g.add_argument("--cold", action="store_true",
+                       help="run now, before the warm-up ends, with no wait: the records say cold, so no warm "
+                            "window, floor suggestion or chart takes them in (with --powered-since or --powered-for)")
 
 
 def _settle_warmup(args: argparse.Namespace, *, dry_run: bool = False):
@@ -937,11 +944,17 @@ def _settle_warmup(args: argparse.Namespace, *, dry_run: bool = False):
     else what a compare that started this step settled, else the relay
     (mains off: they go on and the whole warm-up is waited). Refused when
     nothing says how long the machine has been on; under --dry-run the
-    refusal comes back as text instead. Returns (Warmup or None, refusal)."""
+    refusal comes back as text instead. With --cold: the time stated, else
+    the power-on time a compare handed on, never the relay; refused once the
+    machine has been on the whole warm-up. Returns (Warmup or None, refusal)."""
     from treadmill import warmup as wu
     now = datetime.now()
+    cold = getattr(args, "cold", False)
     if args.powered_for is not None and args.powered_for < 0:
         raise CommandError(f"--powered-for {args.powered_for}: give 0 or more minutes", EXIT_USAGE)
+    if cold and (args.assume_warm or args.warmup <= 0):
+        raise CommandError("--cold runs before the warm-up ends: give when the machine went on, not --assume-warm "
+                           "or --warmup 0", EXIT_USAGE)
     try:
         since = (wu.parse_since(args.powered_since, now) if args.powered_since
                  else now - timedelta(minutes=args.powered_for) if args.powered_for is not None else None)
@@ -949,9 +962,11 @@ def _settle_warmup(args: argparse.Namespace, *, dry_run: bool = False):
         raise CommandError(str(e), EXIT_USAGE) from None
     if since is None and not args.assume_warm:
         inherited = wu.from_env(now, args.warmup)
-        if inherited is not None:
+        if inherited is not None and not cold:
             return inherited, None
-    ask_relay = since is None and not args.assume_warm and args.warmup > 0
+        if inherited is not None and inherited.powered_since:
+            since = datetime.fromisoformat(inherited.powered_since)
+    ask_relay = since is None and not args.assume_warm and args.warmup > 0 and not cold
     try:
         relay_off = wu.relay_is_off(args.station) if ask_relay else None
     except RigBusy as e:                          # the rig is in use: say so, not "when was it switched on?"
@@ -960,8 +975,8 @@ def _settle_warmup(args: argparse.Namespace, *, dry_run: bool = False):
         return None, str(e)
     try:
         return wu.warmup_for(now=now, minutes=args.warmup, since=since, assume_warm=args.assume_warm,
-                             relay_off=relay_off, machine=args.station), None
-    except wu.WarmupUnknown as e:
+                             relay_off=relay_off, machine=args.station, cold=cold), None
+    except (wu.WarmupUnknown, wu.WarmupPast) as e:
         if not dry_run:
             raise CommandError(str(e), EXIT_USAGE) from None
         return None, str(e)
@@ -1070,7 +1085,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="one power cycle before the first test, through the ladder's own rung: proves the "
                         "station can recover by mains before an unattended run")
     _firmware_args(s)
-    _warmup_args(s)
+    _warmup_args(s, cold=True)
     s.add_argument("pytest_args", nargs="*", help="after --: arguments for pytest")
     s.set_defaults(func=cmd_run, screen_on=True)
 
@@ -1110,7 +1125,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "TR, by video; not for a knob that times DMA). margins.json goes in the run folder.")
     _station_args(s)
     _harness_args(s)
-    _warmup_args(s)
+    _warmup_args(s, cold=True)
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
     s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "reuloop-ff00",
                                        "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread",

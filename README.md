@@ -830,7 +830,21 @@ tree on a build with `Dbg_SerTimChg`), take the same flags and refuse the same
 way; a step a compare started takes the compare's word and waits no more.
 Each run's `run.json` and every margin record carry what the warm-up rested on
 (`warm_up`: `powered_since`, and `how`: stated, switched on by the relay,
-assumed warm, or not needed).
+assumed warm, not needed, or cold).
+
+A cold pass measures the machine before it has warmed up: `--cold` on
+`treadmill sweep`, or on a `treadmill run` that sweeps or soaks, runs at once
+with no wait, needs the power-on time (`--powered-since`, `--powered-for 0`
+for a machine just switched on, or a compare's word), and is refused once the
+machine has been on `--warmup` minutes. Its records say `cold` (with
+`cold_until`, the warm-up's end), except a sweep that started after that end,
+which measured a warm machine and says `stated`: `margins suggest` and the
+charts leave cold records out, a shrink is checked cold against cold only, and
+`margins table` and `csv` keep them in their `warm_up` column. In a run of
+steps (`compare.run_steps`), a step marked cold (`Step.cold`) runs before the
+warm-up's wait, which is then what is left of the warm-up; one reached after
+the warm-up is over, or that refuses because it is, is missed, and fails
+nothing.
 
 Before its first step, a compare prints a preflight, and `compare.json` keeps
 it: the station and its system number, the port setup, both builds (each

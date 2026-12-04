@@ -67,6 +67,47 @@ def test_a_record_with_another_knob_set_stands_apart():
     assert len(margin_map._latest([plain, low_r])["C64 C64-14 NTSC, tr-plus"]) == 2
 
 
+def test_a_cold_pass_stands_apart_from_the_warm_records(tmp_path: Path, capsys):
+    """A cold pass's records are compared only with cold ones, offer no floor
+    and draw in no chart; the table and the CSV keep them, marked."""
+    from treadmill.cli import EXIT_OK, main
+
+    def rec(commit, when, up, how, down=(140, 139)):
+        return {**_record(commit=commit, when=f"2026-11-{when}T10:00:00+00:00", up=up, down=down),
+                "warm_up": {"powered_since": f"2026-11-{when}T09:50", "how": how}}
+    older_cold = rec("older", 16, (200, 205), "cold")
+    warm = rec("old", 17, (230, 235), "stated")
+    cold = rec("new", 19, (170, 175), "cold", down=(120, 119))
+    newer_warm = rec("newer", 20, (180, 185), "stated")
+    assert margins.cold(cold) and not margins.cold(warm) and not margins.cold(_record())
+    assert margins.shrinks(cold, [older_cold, warm]) == [
+        f"nS_PLAprop up: clean to 170, 30 ns inside 200 on older ({older_cold['when']})"], "cold with cold"
+    assert margins.shrinks(newer_warm, [older_cold]) == [], "a warm edge is not held to a cold one"
+    assert margins.shrinks(newer_warm, [warm]) != [], "but is to a warm one"
+    assert margins.suggest([older_cold, warm, cold], "s1") == margins.suggest([warm], "s1") == {
+        "nS_PLAprop": Floor(up=220, down=150)}, "the cold windows, narrower, move no floor"
+    assert [row["warm_up"] for row in margins.rows([warm, cold, _record()])] == ["stated", "cold", None]
+    margins.write(tmp_path / "w" / "t", warm)
+    margins.write(tmp_path / "c" / "t", cold)
+    assert main(["margins", "map", "--reports", str(tmp_path), "--mermaid"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "140-230" in out and "120-170" not in out, "the warm window only"
+    assert main(["margins", "csv", "--reports", str(tmp_path)]) == EXIT_OK
+    assert ",cold," in capsys.readouterr().out
+
+
+def test_a_cold_pass_s_sweep_that_started_after_the_warm_up_is_warm():
+    from datetime import datetime, timedelta
+    said = {"powered_since": "2026-11-19T09:50", "how": "cold"}
+    ends = datetime.now() - timedelta(minutes=5)
+    at = {"cold_until": ends.isoformat(timespec="seconds")}
+    early = margins.build({"seconds": 600}, {"warm_up": {**said, **at}})
+    late = margins.build({"seconds": 120}, {"warm_up": {**said, **at}})
+    assert early["warm_up"]["how"] == "cold", "started ten minutes ago, before the warm-up ended"
+    assert late["warm_up"] == {**said, **at, "how": "stated"}, "started two minutes ago: a warm machine"
+    assert margins.build({"seconds": 120}, {"warm_up": said})["warm_up"] == said, "no end known: as given"
+
+
 def test_records_round_trip_and_tabulate(tmp_path: Path):
     margins.write(tmp_path / "run1" / "t1", _record(when="2026-11-19T10:00:00+00:00"))
     margins.write(tmp_path / "run2" / "t1", _record(commit="bbb", when="2026-11-18T10:00:00+00:00", drifting=True))

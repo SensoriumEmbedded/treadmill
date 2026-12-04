@@ -28,13 +28,13 @@ import json
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 from treadmill.errors import EXIT_FAILED, EXIT_NO_STATION, EXIT_OK, EXIT_USAGE
-from treadmill.warmup import Warmup, wait_out
+from treadmill.warmup import PAST, Warmup, wait_out
 
 DEFINES = ("Dbg_SerTimChg", "Dbg_SerDMA")      # the margin set's knobs, the DMA ones included
 # Held for nS_PLAprop's walk down: at 0 the C64 hung on an early address read before the PLA's
@@ -57,9 +57,11 @@ class Step:
     timeout: float | None = None
     exit_code: int | None = None
     status: str = "pending"           # ok | failed | refused (a sweep the station cannot run) | timeout | skipped
+    #                                   | missed (a cold step reached once the warm-up was over; fails nothing)
     seconds: float | None = None
     run_dir: str | None = None
     note: str | None = None
+    cold: bool = False                # runs during the warm-up, its argv carrying --cold
 
 
 def plan(station: str, base: str, tip: str, *, regions: list[str | None], defines: list[str], fine: int,
@@ -165,13 +167,17 @@ def run_steps(steps: list[Step], folder: Path, *, runner: Runner = run_subproces
               preflight: dict | None = None,
               sleep: Callable[[float], None] | None = None) -> int:
     """Each step in turn, its output in ``folder``, the warm-up's wait before
-    the first run or sweep, once no Teensy Loader is open. A station that
+    the first run or sweep, once no Teensy Loader is open. A cold step runs
+    before that wait, and the wait is what is left of the warm-up after
+    them; one reached once the warm-up is over, or that refuses because it
+    is (its own clock can run a little ahead), is missed. A station that
     cannot be had (exit 4) or an open Teensy Loader stops the station's
     steps; the CSV and the power-off still run. ``compare.json`` is rewritten
     after every step, so a compare cut short still says how far it got."""
     folder.mkdir(parents=True, exist_ok=True)
     stop: str | None = None
     waited = warmup is None or warmup.wait_s <= 0
+    warm_at = time.monotonic() + (warmup.wait_s if warmup else 0.0)
     _write(folder, steps, warmup, preflight)
     for step in steps:
         if stop and step.kind in ("run", "sweep"):
@@ -182,9 +188,14 @@ def run_steps(steps: list[Step], folder: Path, *, runner: Runner = run_subproces
             step.status, step.note = "skipped", stop
             log(f"[compare] {stop}; the station's steps stop here")
             continue
-        if step.kind in ("run", "sweep") and not waited:      # after the loader check: never wait for nothing
-            log(f"[compare] {datetime.now():%H:%M} {warmup.describe()}")
-            wait_out(warmup, log, sleep)
+        if step.cold and (waited or time.monotonic() >= warm_at):
+            step.status, step.note = "missed", "the machine was past its warm-up: a cold step runs before it ends"
+            log(f"[compare] {step.name}: {step.note}")
+            continue
+        if step.kind in ("run", "sweep") and not step.cold and not waited:   # after the loader check
+            left = replace(warmup, wait_s=max(0.0, round(warm_at - time.monotonic())))
+            log(f"[compare] {datetime.now():%H:%M} {left.describe()}")
+            wait_out(left, log, sleep)
             waited = True
         out, err = folder / f"{step.name}.{'csv' if step.kind == 'csv' else 'json'}", folder / f"{step.name}.log"
         log(f"[compare] {datetime.now():%H:%M} {step.name}: {command_line(step)}")
@@ -197,10 +208,12 @@ def run_steps(steps: list[Step], folder: Path, *, runner: Runner = run_subproces
         step.seconds = round(time.monotonic() - t0, 1)
         if step.status != "timeout":
             step.status = ("ok" if step.exit_code == EXIT_OK
+                           else "missed" if step.cold and step.exit_code == EXIT_USAGE and _said(err, PAST)
                            else "refused" if step.kind == "sweep" and step.exit_code == EXIT_USAGE
                            else "failed")
         step.run_dir, error = _from_output(out) if step.kind != "csv" else (None, None)
-        step.note = step.note or error
+        step.note = step.note or error or ("the step found the machine past its warm-up"
+                                           if step.status == "missed" else None)
         log(f"[compare] {datetime.now():%H:%M} {step.name}: {step.status}"
             + (f" ({step.note})" if step.note else "") + f", {step.seconds:.0f} s")
         if step.exit_code == EXIT_NO_STATION:
@@ -208,6 +221,14 @@ def run_steps(steps: list[Step], folder: Path, *, runner: Runner = run_subproces
         _write(folder, steps, warmup, preflight)
     _write(folder, steps, warmup, preflight)
     return exit_code(steps)
+
+
+def _said(path: Path, words: str) -> bool:
+    """Whether a step's log holds ``words``."""
+    try:
+        return words in path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 def _from_output(path: Path) -> tuple[str | None, str | None]:

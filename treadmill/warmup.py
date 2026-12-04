@@ -7,6 +7,9 @@ mains off (latched or not) are switched on and the whole warm-up is waited;
 otherwise the run is refused, so the assumption is always stated. What it
 rested on rides in the environment to the steps a compare starts, and every
 run.json and margin record carries it (``warm_up``).
+
+A cold pass (``--cold``) runs once before the warm-up ends, with no wait:
+its records say ``cold``, so no warm window, floor or chart takes them in.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
 
 # A C64C was marginal only once it had warmed up, so a margin run starts on a machine on this long.
@@ -23,18 +26,25 @@ WARMUP_MIN = 30
 WAIT_LOG_S = 5 * 60                           # how often the wait says how much is left
 ENV = "TREADMILL_WARMUP"                      # a compare hands its steps what the warm-up rested on
 STATED, RELAY, ASSUMED, NOT_NEEDED = "stated", "switched on by the relay", "assumed warm", "not needed"
+COLD = "cold"
+PAST = "a cold pass runs before the warm-up ends"   # WarmupPast's words, which a run of steps looks for
 
 
 class WarmupUnknown(Exception):
     """Nobody said when the machine was switched on, and the relay cannot."""
 
 
+class WarmupPast(Exception):
+    """A cold pass asked of a machine already on the whole warm-up."""
+
+
 @dataclass
 class Warmup:
     powered_since: str | None         # when the machine was switched on (local time), when known
-    how: str                          # STATED, RELAY, ASSUMED or NOT_NEEDED
+    how: str                          # STATED, RELAY, ASSUMED, NOT_NEEDED or COLD
     note: str                         # what it rests on, in words
     wait_s: float                     # how long to wait before the first step
+    cold_until: str | None = None     # COLD: when the warm-up ends (local time); a sweep started later is warm
 
     def describe(self) -> str:
         since = f"powered since {self.powered_since}, " if self.powered_since else ""
@@ -43,7 +53,8 @@ class Warmup:
 
     def record(self) -> dict:
         """What run.json and the margin records carry."""
-        return {"powered_since": self.powered_since, "how": self.how}
+        said = {"powered_since": self.powered_since, "how": self.how}
+        return {**said, "cold_until": self.cold_until} if self.how == COLD else said
 
 
 def parse_since(text: str, now: datetime) -> datetime:
@@ -65,11 +76,22 @@ def _since(when: datetime, now: datetime, minutes: int, how: str, note: str) -> 
 
 
 def warmup_for(*, now: datetime, minutes: int, since: datetime | None = None, assume_warm: bool = False,
-               relay_off: bool | None = None, machine: str = "the machine") -> Warmup:
+               relay_off: bool | None = None, machine: str = "the machine", cold: bool = False) -> Warmup:
     """What to wait before the first step, and why. ``relay_off``: True when
     the station's mains relay has the machine off (it is switched on and the
     whole warm-up waited), None when there is no relay to ask. Raises
-    WarmupUnknown when nothing says how long the machine has been on."""
+    WarmupUnknown when nothing says how long the machine has been on.
+    ``cold``: no wait, from ``since`` only, and WarmupPast once the machine
+    has been on ``minutes``."""
+    if cold:
+        if since is None:
+            raise WarmupUnknown(f"when was {machine} switched on? A cold pass runs before it has been on {minutes} "
+                                f"min: give --powered-since HH:MM, or --powered-for MIN (0 if it just went on)")
+        on_min = (now - since).total_seconds() / 60
+        if on_min >= minutes:
+            raise WarmupPast(f"{PAST}: {machine} has been on {on_min:.0f} of {minutes} min")
+        return Warmup(since.isoformat(timespec="minutes"), COLD, f"cold; on {on_min:.0f} of {minutes} min", 0.0,
+                      (since + timedelta(minutes=minutes)).isoformat(timespec="seconds"))
     if minutes <= 0:
         return Warmup(None, NOT_NEEDED, "not needed (--warmup 0)", 0.0)
     if assume_warm:
@@ -111,6 +133,15 @@ def current() -> dict | None:
     except ValueError:
         return None
     return said if isinstance(said, dict) else None
+
+
+def as_started(said: dict | None, started: datetime) -> dict | None:
+    """What a record made by a sweep that started at ``started`` (local
+    time) says of its warm-up: a cold pass's sweep that started once the
+    warm-up was over measured a warm machine, so it says STATED."""
+    if not said or said.get("how") != COLD or not said.get("cold_until"):
+        return said
+    return {**said, "how": STATED} if started >= datetime.fromisoformat(said["cold_until"]) else said
 
 
 def relay_is_off(station: str) -> bool | None:

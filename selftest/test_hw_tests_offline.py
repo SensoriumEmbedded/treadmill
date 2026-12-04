@@ -55,3 +55,11 @@ def test_margin_fine_narrows_every_edge_with_three_samples(pytester: pytest.Pyte
     for edge in record["edges"].values():
         if edge["first_fail"] is not None:
             assert abs(edge["first_fail"] - edge["clean_to"]) <= 2, edge
+
+
+def test_a_soak_runs_its_video_probes_with_no_way_to_press_keys(pytester: pytest.Pytester, lab: Path):  # noqa: F811
+    """A plain TR with no keyboard board presses no keys; only setting Special IO
+    for the REU probes needs them, so a station with no keys still soaks its video probes."""
+    result = _run(pytester, lab, "--caps-mask", "keys_kernal", "--soak", "1", "-k", "test_soak and vicrom and not high")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("passed", 0) == 1, result.stdout.str()

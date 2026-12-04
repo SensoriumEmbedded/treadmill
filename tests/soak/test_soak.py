@@ -37,7 +37,7 @@ CASES = [pytest.param(name, id=name, marks=pytest.mark.needs(cap)) for name, cap
 
 
 @pytest.mark.parametrize("name", CASES)
-def test_soak(name, at_menu, screen, keys, video, calibration, programs, firmware, artifacts, request):
+def test_soak(name, at_menu, screen, video, calibration, programs, firmware, artifacts, request):
     board = at_menu
     minutes = request.config.getoption("--soak")
     request.getfixturevalue("sd_card")
@@ -58,7 +58,8 @@ def test_soak(name, at_menu, screen, keys, video, calibration, programs, firmwar
         probe = VicRomProbe(board, video, calibration, programs(name), name=name, cpu=name != "vicrom", log=print)
     else:
         probe = MinimalIdReadProbe(board, screen, programs("idread", SHOW=1), log=print)
-    reu = (Settings(screen, keys, log=print).special_io(REU)
+    # Only setting Special IO presses keys: a station with no way to press them still soaks the video probes.
+    reu = (Settings(screen, request.getfixturevalue("keys"), log=print).special_io(REU)
            if name.startswith("reuloop") or name in ("regread", "regread-jobs") else None)
     with reu or contextlib.nullcontext():
         result = soak(probe, minutes * 60, INTERVAL_S, log=print)

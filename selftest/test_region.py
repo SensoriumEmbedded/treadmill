@@ -180,3 +180,61 @@ def test_run_region_stops_a_station_that_cannot_switch(lab: Path, capsys):  # no
     out, err = capsys.readouterr()
     assert code == 2, err
     assert "lacks region_switch, so it cannot switch to PAL" in json.loads(out)["aborted"]
+
+
+def test_sweep_region_switches_before_the_sweep_and_counts_d_from_the_board(kb_lab: Path, capsys,  # noqa: F811
+                                                                           monkeypatch):
+    from treadmill.session import Session
+    matched = []
+    monkeypatch.setattr(Session, "match_standard", lambda s, log=print: matched.append(s.board.station.standard))
+    code = main(["sweep", "p", "--station", "kb", "--region", "PAL", "--fw-defines", "Dbg_SerTimChg",
+                 "--probe", "idread", "--to", "d+20", "--step", "10", "--fine", "5", "--dwell", "0.2",
+                 "--reports", str(kb_lab / "reports"), "--json", "--assume-warm"])
+    out, err = capsys.readouterr()
+    assert code == EXIT_OK, err
+    record = json.loads(out)
+    assert record["machine"]["standard"] == "PAL" and "the C64 runs PAL now" in err
+    assert record["edges"]["up"]["stop"] == record["default"] + 20
+    assert matched == ["PAL"], "the video's calibration and bank again, for the standard it switched to"
+    code = main(["sweep", "p", "--station", "s1", "--region", "PAL", "--fw-defines", "Dbg_SerTimChg",
+                 "--probe", "idread", "--to", "d+20", "--reports", str(kb_lab / "reports"), "--json",
+                 "--assume-warm"])
+    assert code == EXIT_USAGE
+    error = json.loads(capsys.readouterr().err.strip().splitlines()[-1])["error"]
+    assert "lacks region_switch, so it cannot switch to PAL" in error
+
+
+def test_match_standard_reloads_the_bank_and_calibration_for_the_standard_the_board_runs(monkeypatch):
+    import treadmill.session as ses
+    from types import SimpleNamespace
+    got = []
+    monkeypatch.setattr(ses, "fake_requested", lambda: False)
+    monkeypatch.setattr(ses, "load_bank",
+                        lambda st, chargen, log=print: got.append(st.standard) or f"bank-{st.standard}")
+    monkeypatch.setattr(ses, "load_or_calibrate",
+                        lambda board, video, bank, log=print: got.append(bank) or f"cal-{board.station.standard}")
+    board = SimpleNamespace(station=SimpleNamespace(standard="PAL"))
+    s = ses.Session(board, object(), "cal-NTSC", "bank-NTSC")
+    s.match_standard(log=lambda m: None)
+    assert (s.bank, s.calibration, got) == ("bank-PAL", "cal-PAL", ["PAL", "bank-PAL"])
+
+
+def test_match_standard_drops_video_when_the_new_standard_has_no_calibration(monkeypatch):
+    import treadmill.session as ses
+    from types import SimpleNamespace
+    from treadmill.observe.calibrate import CalibrationError
+    masked = []
+    monkeypatch.setattr(ses, "fake_requested", lambda: False)
+    monkeypatch.setattr(ses, "load_bank", lambda st, chargen, log=print: "bank")
+
+    def fails(board, video, bank, log=print):
+        raise CalibrationError("no calibration for PAL")
+    monkeypatch.setattr(ses, "load_or_calibrate", fails)
+    board = SimpleNamespace(station=SimpleNamespace(standard="PAL"), mask=masked.append)
+    s = ses.Session(board, object(), "cal-NTSC", "bank-NTSC")
+    s.match_standard(log=lambda m: None)
+    assert s.calibration is None and not s.has_video and masked == [{"video"}]
+    monkeypatch.setattr(ses, "load_bank", lambda st, chargen, log=print: None)
+    monkeypatch.setattr(ses, "load_or_calibrate", lambda board, video, bank, log=print: "cal-PAL")
+    s.match_standard(log=lambda m: None)
+    assert s.bank is None and masked == [{"video"}, {"video"}], "no bank for PAL: no video either"

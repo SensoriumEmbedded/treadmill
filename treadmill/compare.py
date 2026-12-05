@@ -147,7 +147,8 @@ def teensy_loader_open() -> bool:
     the bootloader with whatever hex it holds (backlog 64). Windows only."""
     if sys.platform != "win32":
         return False
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq teensy.exe"], capture_output=True, text=True).stdout
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq teensy.exe"], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True).stdout
     return "teensy.exe" in out.lower()
 
 
@@ -155,31 +156,72 @@ Runner = Callable[[Step, Path, Path], int]
 
 
 def run_subprocess(step: Step, out: Path, err: Path) -> int:
-    """``python -m treadmill <argv>``: stdout to ``out``, stderr to ``err``."""
+    """``python -m treadmill <argv>``: stdout to ``out``, stderr to ``err``.
+    No stdin: a parent with none to hand on (a background shell, pytest's
+    capture on Windows) would fail the start with WinError 6."""
+    return run_tree([sys.executable, "-m", "treadmill", *step.argv], out, err, step.timeout)
+
+
+def run_tree(cmd: list[str], out: Path, err: Path, timeout: float | None) -> int:
+    """``cmd`` to its end, or past ``timeout`` (or an interrupt) killed with
+    every process it started: a ``run`` step's pytest is its child, and
+    left running it would keep the rig lock and the port from the recovery."""
     with out.open("w", encoding="utf-8") as o, err.open("w", encoding="utf-8") as e:
-        proc = subprocess.run([sys.executable, "-m", "treadmill", *step.argv], stdout=o, stderr=e,
-                              timeout=step.timeout)
-    return proc.returncode
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=o, stderr=e,
+                                start_new_session=sys.platform != "win32")
+        try:
+            return proc.wait(timeout=timeout)
+        except BaseException:
+            kill_tree(proc)
+            raise
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                       capture_output=True)
+    else:
+        import os
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)       # its own session: the group is its tree
+        except OSError:
+            pass
+    proc.kill()
+    proc.wait()
+
+
+Recover = Callable[[Step, Path], "bool | None"]
 
 
 def run_steps(steps: list[Step], folder: Path, *, runner: Runner = run_subprocess,
               loader_open: Callable[[], bool] = teensy_loader_open, log=print, warmup: Warmup | None = None,
               preflight: dict | None = None,
-              sleep: Callable[[float], None] | None = None) -> int:
+              sleep: Callable[[float], None] | None = None,
+              recover: Recover | None = None, record: str = "compare.json") -> int:
     """Each step in turn, its output in ``folder``, the warm-up's wait before
     the first run or sweep, once no Teensy Loader is open. A cold step runs
     before that wait, and the wait is what is left of the warm-up after
     them; one reached once the warm-up is over, or that refuses because it
     is (its own clock can run a little ahead), is missed. A station that
     cannot be had (exit 4) or an open Teensy Loader stops the station's
-    steps; the CSV and the power-off still run. ``compare.json`` is rewritten
-    after every step, so a compare cut short still says how far it got."""
+    steps; the CSV and the power-off still run. ``recover``, given a step
+    and its log, brings a station a step wedged back: None when the step
+    did not wedge, True when the station is back (the steps go on, exit 4
+    or not), False when it is not, which stops every step after it but the
+    CSV, the mains left as they are. The record (``compare.json``) is
+    rewritten after every step, so a run cut short still says how far it
+    got."""
     folder.mkdir(parents=True, exist_ok=True)
     stop: str | None = None
+    halt: str | None = None
     waited = warmup is None or warmup.wait_s <= 0
     warm_at = time.monotonic() + (warmup.wait_s if warmup else 0.0)
-    _write(folder, steps, warmup, preflight)
+    _write(folder, steps, warmup, preflight, record)
     for step in steps:
+        if halt and step.kind != "csv":
+            step.status, step.note = "skipped", halt
+            continue
         if stop and step.kind in ("run", "sweep"):
             step.status, step.note = "skipped", stop
             continue
@@ -216,10 +258,14 @@ def run_steps(steps: list[Step], folder: Path, *, runner: Runner = run_subproces
                                            if step.status == "missed" else None)
         log(f"[compare] {datetime.now():%H:%M} {step.name}: {step.status}"
             + (f" ({step.note})" if step.note else "") + f", {step.seconds:.0f} s")
-        if step.exit_code == EXIT_NO_STATION:
+        back = recover(step, err) if recover and step.kind in ("run", "sweep") else None
+        if back is False:
+            halt = f"{step.name} wedged the station and the recovery did not bring it back"
+            log(f"[compare] {halt}: the steps stop here, the mains as they are")
+        elif back is None and step.exit_code == EXIT_NO_STATION:
             stop = f"{step.name}: the station could not be had"
-        _write(folder, steps, warmup, preflight)
-    _write(folder, steps, warmup, preflight)
+        _write(folder, steps, warmup, preflight, record)
+    _write(folder, steps, warmup, preflight, record)
     return exit_code(steps)
 
 
@@ -231,12 +277,26 @@ def _said(path: Path, words: str) -> bool:
         return False
 
 
+def read_output(path: Path) -> dict | None:
+    """The JSON a step printed, from its first line that opens one: a flash
+    can print a line of its own first."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    except OSError:
+        return None
+    for i, line in enumerate(lines):
+        if line.startswith("{"):
+            try:
+                payload = json.loads("".join(lines[i:]))
+            except ValueError:
+                continue
+            return payload if isinstance(payload, dict) else None
+    return None
+
+
 def _from_output(path: Path) -> tuple[str | None, str | None]:
     """A step's run folder and error, from the JSON it printed."""
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, None
+    payload = read_output(path) or {}
     return payload.get("run_dir"), payload.get("error")
 
 
@@ -248,8 +308,9 @@ def exit_code(steps: list[Step]) -> int:
     return EXIT_OK
 
 
-def _write(folder: Path, steps: list[Step], warmup: Warmup | None = None, preflight: dict | None = None) -> None:
-    (folder / "compare.json").write_text(json.dumps({"preflight": preflight, "warmup": asdict(warmup) if warmup else None,
+def _write(folder: Path, steps: list[Step], warmup: Warmup | None = None, preflight: dict | None = None,
+           record: str = "compare.json") -> None:
+    (folder / record).write_text(json.dumps({"preflight": preflight, "warmup": asdict(warmup) if warmup else None,
                                                      "steps": [asdict(s) for s in steps],
                                                      "exit_code": exit_code(steps)}, indent=2) + "\n",
                                          encoding="utf-8")

@@ -227,10 +227,15 @@ class HarnessOptions:
     to_menu: bool = True                       # bring the board to the menu before handing it over
     no_link: bool = False                      # open the rig, the capture and the keyboard board, never the TR
     firmware: FirmwareOptions = field(default_factory=FirmwareOptions)
+    region: str | None = None                  # PAL | NTSC: switched first; a power cycle's ladder puts it back
 
 
 class HarnessUsage(TreadmillError):
     code = EXIT_USAGE
+
+
+class HarnessStation(TreadmillError):
+    code = EXIT_NO_STATION
 
 
 class Harness:
@@ -266,6 +271,8 @@ class Harness:
         if opts.no_link and (asked.fw != "none" or asked.defines or asked.tag or asked.fw_defines):
             raise HarnessUsage("--no-link opens no TeensyROM, so it takes no firmware: leave out --fw, --define, "
                                "--tag and --fw-defines")
+        if opts.no_link and opts.region:
+            raise HarnessUsage("--region reads the standard back from the TeensyROM's banner: not with --no-link")
         self.run_dir = RunDir(Path(opts.reports).resolve())
         self.run_dir.meta.update({"command": self.name, **host_record(["treadmill", *sys.argv[1:]])})
         self._lock = RigLock(station.rig.id, wait=5.0).acquire()
@@ -275,8 +282,10 @@ class Harness:
                 return self
             declared = tuple(opts.firmware.fw_defines)
             if fake_requested():
-                fw = FirmwareRun(spec, defines=declared, primary=primary_checkout(station))
-                fw.record = {"spec": spec.describe(), "variant": spec.is_variant, "defines": declared}
+                # The fake carries what the build would, as well as what is declared.
+                carried = tuple(dict.fromkeys(spec.defines + declared))
+                fw = FirmwareRun(spec, defines=carried, primary=primary_checkout(station))
+                fw.record = {"spec": spec.describe(), "variant": spec.is_variant, "defines": carried}
             else:
                 fw = prepare_firmware(spec, station, declared_defines=declared,
                                       flash_board=not opts.firmware.no_flash, log=self.log)
@@ -288,6 +297,8 @@ class Harness:
             board = self.session.board
             if opts.to_menu:
                 board.ensure_menu()
+            if opts.region:
+                self._set_region(board, opts.region)
         except BaseException as e:
             # The folder exists already: leave the record of why nothing ran in it.
             self.run_dir.meta["aborted"] = str(e) or type(e).__name__
@@ -311,6 +322,24 @@ class Harness:
             "artifacts": self.folder, "run_dir": self.run_dir.path, "log": self.log,
         }
         return self
+
+    def _set_region(self, board, region: str) -> None:
+        """The C64 in ``region``, as a run's ``--region`` puts it: a station
+        that cannot switch is the request's fault, a switch that fails the
+        station's."""
+        from treadmill.link import LinkError, NotAllowed, TransportError
+        from treadmill.station.kbd import KbdError
+        from treadmill.station.region import RegionError, set_standard
+        from treadmill.station.u64 import U64Error
+        try:
+            if set_standard(board, region, log=self.log):
+                self.log(f"[region] the C64 runs {region} now")
+                self.session.match_standard(self.log)
+        except NotAllowed as e:
+            raise HarnessUsage(f"--region {region}: {e}") from e
+        except (RegionError, KbdError, LinkError, TransportError, U64Error) as e:
+            raise HarnessStation(f"--region {region}: {e}") from e
+        board.region = region
 
     def _open_linkless(self) -> None:
         """``no_link``: the rig held, the capture and the keyboard board open, no TR."""

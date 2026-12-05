@@ -502,7 +502,14 @@ until a probe fails, and each edge is bisected down to `--fine`. Without
 `--both` it walks one way, toward `--to` (default: the upper limit). `--scan
 LO:HI` probes every step of a range instead, with no bisection, and `--values
 A,B,...` only the values given, in their order, as a scan whose range they
-span (it must take in the default). `--passes N`
+span (it must take in the default). Any of those values, and `--from`, can
+be counted from the knob's default on the board instead: `d`, `d-120`,
+`d+52`, read from the board's `td` once the sweep has it open, so a range
+written that way still fits after a release moves the default. `--region
+PAL|NTSC` puts the machine in that standard before the sweep starts, as
+`run --region` does, on a station that can switch (a Kawari through the
+keyboard board, a C64 Ultimate over REST); a station that cannot is refused
+(exit 2). `--passes N`
 repeats the search or the scan, alternating which edge or which end goes
 first; a value counts as clean only if it was clean in every pass, and an
 edge that moves between passes is marked drifting. The defaults are restored
@@ -854,6 +861,75 @@ Before its first step, a compare prints a preflight, and `compare.json` keeps
 it: the station and its system number, the port setup, both builds (each
 ref and the commit it names), the defines, the standards, the warm-up, what
 happens to the mains at the end, and about how long the whole thing takes.
+
+### Surveys
+
+`treadmill survey --station <id> --fw ref=<ref> --powered-since 14:20` gives
+one station's picture of what its bus timing tolerates, on one build,
+unattended: every knob, measured the way `docs/knobs.md` says each is
+measured. Run it on a new machine to measure it, and again later, on a new
+build or the same one, to see what moved. It is a run of steps
+(`compare.run_steps`), each its own `treadmill` command with its own JSON
+and log in `<reports>/survey-<time>-<station>/`, in this order:
+
+1. A station check (`treadmill screen`), whose answer says what the board
+   can do now (a TR+ or a plain TR, a keyboard board that switches the
+   standard). The steps are chosen from that, not from the station file;
+   a step left out for a capability the station file gives (a capture
+   that did not open, a relay that did not answer) fails the survey.
+2. The cold pass: the steps marked cold (`jobs-r`, `ship-r`) once, while
+   the machine warms up (`--no-cold` for none).
+3. The warm pass from the end of the warm-up: every knob's steps, the sweeps
+   on `--fw` built with `Dbg_SerTimChg` and `Dbg_SerDMA`, bisected to 2 ns
+   with three samples a point. A machine that switches standards (a Kawari,
+   a C64 Ultimate whose region is switchable) runs them once in PAL and once
+   in NTSC (`--region` for one; a standard the C64 already runs needs no
+   switch). The `run` steps pass `--include-tolerant`, so a C64 Ultimate
+   runs the margin tests it would otherwise skip, and a `run` step whose
+   tests were all skipped fails.
+4. The acceptance soak (`tests/soak --soak 10`, with `--power-check` where
+   the station has power control) on `--fw` itself, which stays on the board.
+5. `margins.csv` of the station's records, then the mains latched off
+   (`--leave-on` to leave them).
+
+Ranges count from each knob's default on the board (`d-120`), so a release
+that moves a default moves the survey's ranges with it. `--set six` runs the
+six knobs the release measured best (`nS_RWnReady`, `nS_PLAprop`,
+`nS_DataSetup`, `nS_VICStart`, `nS_VICDHold`, `nS_DMAAssert`) and the soak;
+the default, `all`, adds the rest of `tests/sweep`'s cases for the other
+knobs. `nS_PLAprop`'s steps hold `nS_RWnReady` two above the lowest clean
+value the survey's own `nS_RWnReady` step found with the same probe (0 when
+it found no lower edge; refused when that step left no record or found no
+value at or below the default clean). `--only jobs-r,soak` runs the steps
+named, without the `cold-`, `pal-` or `ntsc-` the dry run puts before them;
+a held step needs the step it holds from (`--only jobs-p,jobs-r`).
+`--allow-dirty` builds a `--fw path=` checkout with uncommitted changes.
+
+A step that wedges the station (a timeout, a menu that did not come back, a
+station that could not be had) gets one power cycle through the station's
+own power control, where it has one, and a station check (the next step's
+`--region` puts the standard back); the survey goes on if it came back,
+and stops every step but the CSV, with the mains as they are, if it did not.
+A step that cannot have the station right after a recovery stops it the
+same way: the check opens less than a step does (no settings guard, no
+switch of standard), so what stopped the step outlasts a power cycle, as a
+C64 Ultimate's drifted settings do. A timed-out step is killed with every
+process it started.
+`survey.json` keeps the preflight, the station check, each step, each
+recovery, the records the steps left and, last, the drift: each edge
+compared with the station's previous survey (the same knob, probes, image,
+standard and held knobs, cold with cold and warm with warm) that moved more
+than max(2 x fine, 10 ns), or a scan's step (the widest gap of a `--values`
+list), in or out. A side that found no edge was clean as far as its range
+went, and the range moves with the default, so it counts only against a
+failure inside that range ("at least"). Each says whether the build was the same
+(the machine, its port setup or its warm-up changed) or another (the
+firmware). Drift is a warning. The survey exits 1 when a step failed, was
+refused or timed out, and 4 when a recovery failed. `--dry-run` prints the
+preflight and the steps and drives nothing; a real survey flashes and drives
+the station for hours (the preflight's estimate: about 6 for every knob on
+a TR+, 4.5 for `--set six`, the warm pass twice on a machine that switches
+standards), so it needs the go-ahead for the station.
 
 ## Manufacturing test
 

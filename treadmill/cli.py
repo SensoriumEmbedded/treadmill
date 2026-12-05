@@ -141,7 +141,8 @@ def _harness_options(args: argparse.Namespace):
 
     return HarnessOptions(station=args.station, reports=args.reports, attended=args.attended,
                           no_video=args.no_video, caps_mask=args.caps_mask, to_menu=not args.as_is,
-                          no_link=getattr(args, "no_link", False), firmware=_firmware_options(args))
+                          no_link=getattr(args, "no_link", False), firmware=_firmware_options(args),
+                          region=getattr(args, "region", None))
 
 
 def cmd_exec(args: argparse.Namespace) -> int:
@@ -183,6 +184,52 @@ def _scan_range(text: str, flag: str = "--scan") -> tuple[int, int]:
     raise CommandError(f"{flag} {text!r}: give the range as LO:HI", EXIT_USAGE)
 
 
+Position = tuple[bool, int]          # (from the default, the value or the offset)
+
+
+def _position(text: str, flag: str) -> Position:
+    """A sweep position: a value, or ``d``, ``d-120``, ``d+52`` counted from
+    the knob's default on the board, so a step written for one release
+    moves with the next one's defaults."""
+    import re
+    m = re.fullmatch(r"\s*(?:d([+-]\d+)?|(\d+))\s*", text)
+    if not m:
+        raise CommandError(f"{flag} {text!r}: give a value, or d, d-N or d+N from the knob's default", EXIT_USAGE)
+    return (True, int(m.group(1) or 0)) if m.group(2) is None else (False, int(m.group(2)))
+
+
+def _positions(args: argparse.Namespace) -> dict:
+    """``--from``, ``--to``, ``--scan`` and ``--values`` as positions."""
+    found: dict = {"start": None, "stop": None, "scan": None, "values": None}
+    if args.start is not None:
+        found["start"] = _position(args.start, "--from")
+    if args.to is not None:
+        found["stop"] = _position(args.to, "--to")
+    if args.scan:
+        low, sep, high = args.scan.partition(":")
+        if not sep:
+            raise CommandError(f"--scan {args.scan!r}: give the range as LO:HI", EXIT_USAGE)
+        found["scan"] = (_position(low, "--scan"), _position(high, "--scan"))
+    if args.values is not None:
+        found["values"] = tuple(_position(v, "--values") for v in args.values.split(","))
+    return found
+
+
+def _at(positions: dict, default: int) -> dict:
+    """The positions as values, the relative ones counted from ``default``."""
+    def value(p: Position) -> int:
+        return default + p[1] if p[0] else p[1]
+    return {"start": None if positions["start"] is None else value(positions["start"]),
+            "stop": None if positions["stop"] is None else value(positions["stop"]),
+            "scan": None if positions["scan"] is None else tuple(value(p) for p in positions["scan"]),
+            "values": None if positions["values"] is None else tuple(value(p) for p in positions["values"])}
+
+
+def _relative(positions: dict) -> bool:
+    flat = [positions["start"], positions["stop"], *(positions["scan"] or ()), *(positions["values"] or ())]
+    return any(p is not None and p[0] for p in flat)
+
+
 def cmd_sweep(args: argparse.Namespace) -> int:
     """Walk one timing knob until a probe fails, bisect the edge (one way, or
     both), or scan a range; restore the defaults; record the margin."""
@@ -207,22 +254,29 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.probes.zpattern import ZPatternProbe
     from treadmill.programs.build import AssembleError, assemble
     from treadmill.station.config import repo_root
+    from treadmill.knobs import parse_listing
     from treadmill.sweeps import SearchSpec, Sweep, SweepError, knob_named
 
-    scan = _scan_range(args.scan) if args.scan else None
+    positions = _positions(args)
     grid = _scan_range(args.grid, "--grid") if args.grid else None
-    try:
-        values = tuple(int(v) for v in args.values.split(",")) if args.values is not None else None
-    except ValueError:
-        raise CommandError(f"--values {args.values!r}: give whole numbers, as 221,101,0", EXIT_USAGE) from None
-    if sum((args.to is not None, args.both, scan is not None, values is not None)) > 1:
+    if sum((args.to is not None, args.both, args.scan is not None, args.values is not None)) > 1:
         raise CommandError("give one of --to, --both, --scan and --values", EXIT_USAGE)
+    relative = _relative(positions)
+    if relative and args.image == "minimal":
+        raise CommandError("d counts from the main image's defaults: give MinimalBoot's sweep values", EXIT_USAGE)
+
+    def spec_at(default: int) -> SearchSpec:
+        try:
+            return SearchSpec(step=args.step, fine=args.fine, repeat=args.repeat, both=args.both,
+                              passes=args.passes, grid=grid, **_at(positions, default))
+        except SweepError as e:
+            raise CommandError(str(e), EXIT_USAGE) from e
+
     try:
         knob = knob_named(args.knob)
-        spec = SearchSpec(stop=args.to, start=args.start, step=args.step, fine=args.fine, repeat=args.repeat,
-                          both=args.both, passes=args.passes, scan=scan, grid=grid, values=values)
     except SweepError as e:
         raise CommandError(str(e), EXIT_USAGE) from e
+    spec = spec_at(knob.defaults[0])            # the board's default replaces this once it is listed
     fixed: dict[str, int] = {}
     for text in args.set or []:
         name, _, value = text.partition("=")
@@ -246,6 +300,13 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             raise CommandError(f"the flashed build lacks {knob.define}: build with --fw ... --define {knob.define}, "
                                f"or name the defines a build flashed by other means carries with --fw-defines",
                                EXIT_USAGE)
+        if relative:
+            listed = parse_listing(dbg.restore_defaults())
+            if knob.letter not in listed:
+                raise CommandError(f"d is {knob.name}'s default, and the board's timing listing has none: does "
+                                   f"the build carry {knob.define}?", EXIT_USAGE)
+            spec = spec_at(listed[knob.letter])
+            log(f"[sweep] d is {knob.name}'s default on the board, {listed[knob.letter]}")
         names = list(dict.fromkeys(args.probe or ["idread"]))
         if args.image == "minimal" and names != ["idread"]:
             raise CommandError("under MinimalBoot the probe is idread, read by video: leave out --probe or give "
@@ -384,6 +445,57 @@ def cmd_compare(args: argparse.Namespace) -> int:
     payload = {**json.loads((folder / "compare.json").read_text(encoding="utf-8")), "folder": str(folder)}
     _emit(payload, args.json, "\n".join(f"{s.name}: {s.status}" + (f" ({s.note})" if s.note else "")
                                         for s in steps) + f"\n{folder}")
+    return code
+
+
+def cmd_survey(args: argparse.Namespace) -> int:
+    """What one station's bus timing tolerates, knob by knob, on one build,
+    step by step after a preflight; and what moved since its last survey."""
+    from treadmill import compare
+    from treadmill import survey as sv
+    from treadmill import warmup as wu
+    if not args.fw.startswith(("ref=", "path=")):
+        raise CommandError(f"--fw {args.fw}: give ref=<git ref> or path=<checkout>; the survey builds it with the "
+                           f"debug defines for the sweeps and without them for the soak", EXIT_USAGE)
+    try:
+        station = load_station(args.station)
+    except ConfigError as e:
+        raise CommandError(str(e), EXIT_USAGE) from e
+    standards = None if args.region is None else ["PAL", "NTSC"] if args.region == "BOTH" else [args.region]
+
+    def make(caps: set[str] | None = None):
+        return sv.plan(station, args.fw, caps=caps, set_name=args.set, standards=standards, cold=not args.no_cold,
+                       power_off=not args.leave_on, reports=args.reports,
+                       only=args.only.split(",") if args.only else None, allow_dirty=args.allow_dirty)
+    try:
+        survey = make()
+    except ValueError as e:
+        raise CommandError(str(e), EXIT_USAGE) from e
+    warm, refused = _settle_warmup(args, dry_run=args.dry_run)
+    said = warm.describe() if warm else f"warm-up: the survey would refuse: {refused}"
+    resolved = _resolve_ref(args.station, args.fw[len("ref="):]) if args.fw.startswith("ref=") else None
+    pre = sv.preflight(station, survey, warmup_said=said, resolved=resolved, warm_wait_s=warm.wait_s if warm else 0)
+    lines = sv.preflight_lines(pre, survey.steps)
+    if args.dry_run:
+        _emit({"preflight": pre, "steps": [s.argv for s in survey.steps]}, args.json,
+              "\n".join([*lines, *(compare.command_line(s) for s in survey.steps)]))
+        return EXIT_OK
+    if not pre["resolved"]:
+        raise CommandError(f"--fw {args.fw}: the firmware checkout has no such commit", EXIT_USAGE)
+    log = _log_for(args)
+    for line in lines:
+        log(line)
+    if warm.how == wu.RELAY:
+        log(f"[survey] {datetime.now():%H:%M} switching the mains on through the relay")
+        wu.switch_on(args.station)
+    wu.hand_on(warm)
+    folder = sv.folder_for(args.reports, args.station)
+    code = sv.run(station, make, folder, reports=args.reports, warmup=warm, preflight=pre, log=log)
+    payload = {**json.loads((folder / sv.RECORD).read_text(encoding="utf-8")), "folder": str(folder)}
+    _emit(payload, args.json, "\n".join([*(f"{s['name']}: {s['status']}" + (f" ({s['note']})" if s["note"] else "")
+                                           for s in payload.get("steps", [])),
+                                         *(f"drift: {line}" for line in sv.drift_lines(payload.get("drift", []))),
+                                         str(folder)]))
     return code
 
 
@@ -728,6 +840,7 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 def cmd_screen(args: argparse.Namespace) -> int:
     """Print the screen as the policy reads it (video unless --exact and DMA is allowed)."""
     from treadmill.observe.channels import ScreenError
+    from treadmill.report.artifacts import describe_station
     from treadmill.session import open_station
 
     log = _log_for(args)
@@ -739,8 +852,10 @@ def cmd_screen(args: argparse.Namespace) -> int:
         except ScreenError as e:
             raise CommandError(str(e), EXIT_NO_STATION) from e
         x = s.xchecks[-1] if s.xchecks else None
+        station = describe_station(s.board)
     payload = {"screen": read.rows(), **read.summary(),
-               "xcheck": None if x is None else {"disagreement": x.disagreement, "cells": x.cells[:50]}}
+               "xcheck": None if x is None else {"disagreement": x.disagreement, "cells": x.cells[:50]},
+               "station": station}
     text = "\n".join(f"|{r}|" for r in read.rows()) + f"\n({read.source}, charset {read.charset}, " \
            f"confidence {read.mean_confidence():.2f})"
     if x is not None:
@@ -1050,6 +1165,9 @@ def _harness_args(s: argparse.ArgumentParser) -> None:
     s.add_argument("--no-video", action="store_true", help="leave the capture device closed")
     s.add_argument("--as-is", action="store_true",
                    help="do not bring the board to the menu first; take it as it is")
+    s.add_argument("--region", type=str.upper, choices=("PAL", "NTSC"),
+                   help="the video standard to work in, switched first (needs region_switch); default: the one "
+                        "the C64 runs now")
     _firmware_args(s)
 
 
@@ -1185,13 +1303,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="idread: version requests as fast as the board answers while it counts (nS_MaxAdj's "
                         "upper edge needs interrupts that arrive late)")
     s.add_argument("--golden-dir", help="menu probe: where the screen goldens live (default: tests/golden)")
-    s.add_argument("--from", dest="start", type=int, help="the first value; default: the knob's default")
-    s.add_argument("--to", type=int, help="one edge: the last value to try; default: the knob's upper limit")
+    s.add_argument("--from", dest="start", metavar="N",
+                   help="the first value; default: the knob's default. Here and in --to, --scan and --values a "
+                        "value can be counted from the knob's default on the board: d, d-120, d+52")
+    s.add_argument("--to", metavar="N", help="one edge: the last value to try; default: the knob's upper limit")
     s.add_argument("--both", action="store_true", help="both edges, each to the knob's limit")
     s.add_argument("--scan", metavar="LO:HI", help="every --step from LO to HI, no bisection; takes in the default")
     s.add_argument("--values", metavar="A,B,...",
                    help="a scan of these values only, in this order (reversed on even passes); they take in the "
-                        "default, as 221,101,0")
+                        "default, as 221,101,0 or d,d-120,0")
     s.add_argument("--grid", metavar="LO:HI",
                    help="nS_DMASetup only, with --scan for its rows: nS_DMADataHold from LO to HI as the columns, "
                         "the latch held; a map, not edges")
@@ -1249,6 +1369,40 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("pytest_args", nargs="*", help="after --: arguments for pytest on both margin runs")
     s.set_defaults(func=cmd_compare, screen_on=True)
+
+    s = sub.add_parser("survey", help="what one station's bus timing tolerates, every knob, on one build, "
+                                      "unattended; and what moved since its last survey",
+                       description="A station check; a cold pass of the steps marked cold while the machine warms "
+                                   "up; every knob's steps (--set six: the six the release measured best) in each "
+                                   "standard the machine runs (PAL and NTSC on a Kawari or a C64 Ultimate that "
+                                   "switches), the sweeps on --fw built with Dbg_SerTimChg and Dbg_SerDMA; the "
+                                   "acceptance soak on --fw itself, which stays on the board; the margins CSV; the "
+                                   "mains latched off. Ranges count from each knob's default on the board. A step "
+                                   "that wedges the station gets one power cycle and a station check; a failed "
+                                   "recovery stops the survey with the mains as they are. survey.json lists each "
+                                   "edge that moved past max(2 x fine, 10 ns, a scan's step) since the station's "
+                                   "previous survey (a warning, not a failure). It flashes and drives the station "
+                                   "for hours: it "
+                                   "needs the go-ahead for the station. --dry-run prints the preflight and the "
+                                   "steps and drives nothing.")
+    s.add_argument("--station", required=True, help="the station id (data/stations/<id>.toml)")
+    s.add_argument("--fw", required=True, metavar="ref=REF|path=DIR", help="the build to survey")
+    s.add_argument("--set", choices=["all", "six"], default="all",
+                   help="all: every knob (default); six: the six knobs and the soak")
+    s.add_argument("--region", type=str.upper, choices=("PAL", "NTSC", "BOTH"),
+                   help="the standards; default: both on a machine that switches, else the one it runs")
+    s.add_argument("--only", metavar="STEP,STEP",
+                   help="these steps only, named without the cold-, pal- or ntsc- the dry run puts before them "
+                        "(jobs-r,soak); a held step needs the step it holds from (jobs-p,jobs-r)")
+    s.add_argument("--allow-dirty", action="store_true",
+                   help="with --fw path=: build a checkout with uncommitted changes (the build carries the dirty *)")
+    s.add_argument("--no-cold", action="store_true", help="no cold pass during the warm-up")
+    s.add_argument("--leave-on", action="store_true", help="leave the mains on at the end")
+    _warmup_args(s)
+    s.add_argument("--reports", default="reports", help="where run folders go (default: reports/)")
+    s.add_argument("--dry-run", action="store_true", help="print the preflight and the steps; drive nothing")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_survey, screen_on=True)
 
     s = sub.add_parser("margins", help="the margin records sweeps left: a table, CSV, the map, floors for a station",
                        description="Reads every margins.json under --reports. table: one line a record, the clean "

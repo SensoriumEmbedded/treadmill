@@ -255,7 +255,8 @@ def test_values_are_a_scan_of_those_values_in_their_order(fake_station, capsys):
             SearchSpec(**bad)
     with pytest.raises(SweepError, match=r"the values \[160, 200\] must take in the default 150"):
         Sweep(dbg, KNOBS["p"], Window(fake, "p", (143, 270)), SearchSpec(values=(160, 200)), log=lambda m: None).run()
-    for argv, words in ((["--values", "221,x"], "give whole numbers"), (["--values", ""], "give whole numbers"),
+    for argv, words in ((["--values", "221,x"], "give a value, or d, d-N or d+N"),
+                        (["--values", ""], "give a value, or d, d-N or d+N"),
                         (["--values", "1,2", "--scan", "1:2"], "one of --to, --both, --scan and --values")):
         assert main(["sweep", "s", "--station", "s1", *argv, "--assume-warm", "--json"]) == EXIT_USAGE
         assert words in json.loads(capsys.readouterr().err)["error"]

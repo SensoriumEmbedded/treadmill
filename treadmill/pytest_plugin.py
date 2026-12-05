@@ -264,8 +264,9 @@ def firmware(request: pytest.FixtureRequest, station, run_dir: RunDir) -> Firmwa
         pytest.exit(f"station {station.id}: {e}", returncode=e.code)
     try:
         if fake_requested():
-            run = FirmwareRun(spec, defines=declared, primary=primary_checkout(station))
-            run.record = {"spec": spec.describe(), "variant": spec.is_variant, "defines": declared}
+            carried = tuple(dict.fromkeys(spec.defines + declared))   # what the build would carry, too
+            run = FirmwareRun(spec, defines=carried, primary=primary_checkout(station))
+            run.record = {"spec": spec.describe(), "variant": spec.is_variant, "defines": carried}
         else:
             try:
                 run = prepare_firmware(spec, station, declared_defines=declared, flash_board=not opt("--no-flash"),

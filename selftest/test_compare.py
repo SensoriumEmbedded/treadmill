@@ -4,7 +4,12 @@ steps themselves are ``treadmill run``, ``sweep``, ``margins`` and ``power``,
 tested on their own; here a runner stands in for them."""
 
 import json
+import subprocess
+import sys
+import time
 from pathlib import Path
+
+import pytest
 
 from treadmill import compare
 from treadmill.cli import EXIT_OK, main
@@ -95,3 +100,29 @@ def test_the_dry_run_prints_the_steps_and_runs_nothing(capsys):
                      "--dry-run", "--json"]) == EXIT_OK
         base, tip = json.loads(capsys.readouterr().out)["steps"][:2]
         assert base[-3:] == tip[-3:] == ["--", "--margin-fine", "4"], (flag, base, tip)
+
+
+CHILD = """import subprocess, sys, time
+subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])
+time.sleep(60)
+"""
+BEAT = """import sys, time
+from pathlib import Path
+for i in range(600):
+    Path(sys.argv[1]).write_text(str(i))
+    time.sleep(0.1)
+"""
+
+
+def test_a_step_past_its_timeout_is_killed_with_what_it_started(tmp_path):
+    """A run step's pytest is its child: left alive it keeps the rig lock."""
+    child, beat, beats = tmp_path / "child.py", tmp_path / "beat.py", tmp_path / "beats.txt"
+    child.write_text(CHILD, encoding="utf-8")
+    beat.write_text(BEAT, encoding="utf-8")
+    with pytest.raises(subprocess.TimeoutExpired):
+        compare.run_tree([sys.executable, str(child), str(beat), str(beats)], tmp_path / "out", tmp_path / "err", 4)
+    assert beats.is_file(), "the grandchild ran"
+    time.sleep(0.5)
+    then = beats.read_text()
+    time.sleep(1.0)
+    assert beats.read_text() == then, "the grandchild still beats"

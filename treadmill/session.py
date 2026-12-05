@@ -375,6 +375,22 @@ class Session:
     def has_video(self) -> bool:
         return self.video is not None and self.calibration is not None and self.bank is not None
 
+    def match_standard(self, log=print) -> None:
+        """The bank and calibration again, for the standard the board runs
+        now. Both are kept per standard and loaded at the open, so a switch
+        after it (a sweep's ``--region``) would read with the other
+        standard's cell grid, whose frame size is the same."""
+        if self.video is None or fake_requested():
+            return
+        try:
+            self.bank = load_bank(self.board.station, None, log=log)
+            self.calibration = load_or_calibrate(self.board, self.video, self.bank, log=log)
+        except (CalibrationError, CaptureError, GlyphError) as e:
+            log(f"[video] {e}")
+            self.calibration = None
+        if self.bank is None or self.calibration is None:
+            self.board.mask({"video"})
+
     def screen_channel(self) -> ScreenChannel:
         return ScreenChannel(lambda: self.board.link, self.video if self.has_video else None, self.calibration,
                              self.bank, dma_allowed=self.board.dma_allowed, on_xcheck=self.xchecks.append)

@@ -500,7 +500,9 @@ finds a bus timing knob's margin each way: the knob (`p`, `tp` or
 then walks down to its lower limit and up to its upper one in `--step` steps
 until a probe fails, and each edge is bisected down to `--fine`. Without
 `--both` it walks one way, toward `--to` (default: the upper limit). `--scan
-LO:HI` probes every step of a range instead, with no bisection. `--passes N`
+LO:HI` probes every step of a range instead, with no bisection, and `--values
+A,B,...` only the values given, in their order, as a scan whose range they
+span (it must take in the default). `--passes N`
 repeats the search or the scan, alternating which edge or which end goes
 first; a value counts as clean only if it was clean in every pass, and an
 edge that moves between passes is marked drifting. The defaults are restored
@@ -553,7 +555,9 @@ IO1). Its writes are checked through what they leave: every pass it writes
 the IO2 page a new pattern and the bank register `$DE00` the other of two
 banks, whose ROM pages differ, so a write dropped or latched wrong shows as
 wrong IO2 reads or a pass of wrong ROM reads; `menu` resets, lets the menu boot and compares it with its golden
-(any TR, by video). `--probe` repeats for several probes at each point: the
+(any TR, by video), and `menu-dma` does the same with the menu's screen memory read by DMA once a C128's
+hold-off after the reset has passed (a TR+; for a station whose video read does not settle under the knob).
+`--probe` repeats for several probes at each point: the
 point fails if any fails, and the record keeps each one's counts. While a
 knob that times DMA (or `nS_MaxAdj`, which moves every cycle's start) is off
 its default, a probe reads its counters by DMA only with the defaults back

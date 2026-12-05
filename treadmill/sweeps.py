@@ -203,6 +203,7 @@ class SearchSpec:
     passes: int = 1
     scan: tuple[int, int] | None = None   # every step from LO to HI, no bisection
     grid: tuple[int, int] | None = None   # with scan, for nS_DMASetup: nS_DMADataHold's range, a column a step
+    values: tuple[int, ...] | None = None  # a scan of these values only, in this order; scan becomes their span
 
     def __post_init__(self) -> None:
         # The walk moves by step and the bisection ends at fine: at zero neither loop would end,
@@ -210,6 +211,12 @@ class SearchSpec:
         for name in ("step", "fine", "repeat", "passes"):
             if getattr(self, name) < 1:
                 raise usage_error(f"{name} must be at least 1, not {getattr(self, name)}")
+        if self.values is not None:
+            if not self.values or len(set(self.values)) != len(self.values):
+                raise usage_error(f"values {list(self.values)}: give at least one, each once")
+            if self.scan is not None or self.grid is not None or self.both or self.stop is not None:
+                raise usage_error("values are a scan of their own: not with a scan, a grid, both edges or a stop")
+            object.__setattr__(self, "scan", (min(self.values), max(self.values)))
         for name in ("scan", "grid"):
             span = getattr(self, name)
             if span is not None and span[0] > span[1]:
@@ -407,7 +414,8 @@ class Margin:
             "set": {KNOBS[l].name: v for l, v in self.fixed.items()},
             "limits": list(self.limits) if self.limits else None,
             "spec": {"stop": s.stop, "step": s.step, "fine": s.fine, "repeat": s.repeat,
-                     "scan": list(s.scan) if s.scan else None, "grid": list(s.grid) if s.grid else None},
+                     "scan": list(s.scan) if s.scan else None, "grid": list(s.grid) if s.grid else None,
+                     "values": list(s.values) if s.values else None},
             "passes": s.passes, "restored": self.restored, "seconds": round(self.seconds, 1),
             "edges": {way: e.to_dict(self.default) for way, e in self.edges.items()},
             "probe_info": self.probe_info, "after_walk": self.after, "stopped": self.stopped,
@@ -419,7 +427,8 @@ class Margin:
         how = {"one": f"from {self.start} toward {s.stop} by {s.step}, fine {s.fine}",
                "both": f"both ways from {self.start} by {s.step}, fine {s.fine}"
                        + (f", limits {self.limits[0]}..{self.limits[1]}" if self.limits else ""),
-               "scan": f"every {s.step} from {s.scan[0] if s.scan else ''} to {s.scan[1] if s.scan else ''}",
+               "scan": (f"at {', '.join(str(v) for v in s.values)}" if s.values else
+                        f"every {s.step} from {s.scan[0] if s.scan else ''} to {s.scan[1] if s.scan else ''}"),
                "grid": f"rows {s.scan} by nS_DMADataHold {s.grid}, every {s.step}"}[self.mode]
         held = f", {' and '.join(f'{k} {v}' for k, v in self.held.items())} held" if self.held else ""
         fixed = (", " + " and ".join(f"{KNOBS[l].name} set to {v}" for l, v in self.fixed.items())
@@ -849,9 +858,11 @@ class Sweep:
 
     def _scan(self, pass_no: int) -> list[Point]:
         low, high = self.spec.scan
-        values = steps(low, high, self.spec.step)
+        values = list(self.spec.values) if self.spec.values else steps(low, high, self.spec.step)
         if pass_no % 2 == 0:
             values.reverse()
+        if self.spec.values:
+            return self._values(values, pass_no)
         points: list[Point] = []
         collapses, seen_clean = 0, False
         for value in values:
@@ -862,6 +873,25 @@ class Sweep:
             if collapses >= 2 and seen_clean:
                 self.log(f"[sweep] two collapses in a row past the clean values: pass {pass_no} stops at {value}")
                 break
+        return points
+
+    def _values(self, values: list[int], pass_no: int) -> list[Point]:
+        """The values in the order given. They need not walk outward, so the
+        scan's stop is kept per side of the default: two collapses in a row
+        on a side skip that side's values further out than the nearer one."""
+        default = self.defaults[self.knob.letter]
+        hung: dict[int, list[int]] = {-1: [], 1: []}          # a side's collapses in a row, as distances
+        points: list[Point] = []
+        for value in values:
+            side, far = (value > default) - (value < default), abs(value - default)
+            run = hung.get(side, [])
+            if len(run) >= 2 and far > min(run):
+                self.log(f"[sweep] two collapses in a row nearer the default: pass {pass_no} skips {value}")
+                continue
+            point = self.walk_at(value, pass_no)
+            points.append(point)
+            if side:
+                hung[side] = run + [far] if point.hung else []
         return points
 
     def _start(self, probe: Probe, started: list[Probe]) -> None:
@@ -943,8 +973,8 @@ class Sweep:
             self.check(spec.scan[0], "the scan's low end")
             self.check(spec.scan[1], "the scan's high end")
             if not spec.scan[0] <= default <= spec.scan[1]:
-                raise usage_error(f"the scan {spec.scan[0]}:{spec.scan[1]} must take in the default {default}: "
-                                  f"the edges are measured from it")
+                what = f"the values {list(spec.values)}" if spec.values else f"the scan {spec.scan[0]}:{spec.scan[1]}"
+                raise usage_error(f"{what} must take in the default {default}: the edges are measured from it")
 
     def _after_walk(self, started: list[Probe]) -> dict:
         """After every walk, or after a failed point for a probe that

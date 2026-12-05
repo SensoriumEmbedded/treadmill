@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from treadmill.board import Board
 from treadmill.link import LinkError, TransportError
 from treadmill.observe.channels import ScreenChannel, ScreenError
 from treadmill.observe.golden import Golden, compare, save_golden
-from treadmill.sweeps import Sample, Setting, SweepError
+from treadmill.sweeps import Sample, Setting, SweepError, at_defaults
 
 MENU_BOOT_S = 20.0                # a knob that breaks the menu program never boots: do not wait the station's minute
 
@@ -21,22 +22,31 @@ class MenuProbe:
     (a C128 can hang on DMA right after a reset). The menu acts on what it
     reads over IO1, so reads past an edge can leave the TeensyROM's own
     state bad until the Teensy restarts (BACKLOG 53): a sweep checks the
-    default before each point that follows a failure (``leaves_state``)."""
+    default before each point that follows a failure (``leaves_state``).
+    ``by_dma`` (menu-dma): the screen memory read by DMA, once a C128's
+    hold-off after the reset has passed, for a station whose video read does
+    not settle under the knob (a PAL C64C's at low nS_DataSetup)."""
 
     name = "menu"
     resets = True
     leaves_state = True
 
     def __init__(self, board: Board, screen: ScreenChannel, golden: Golden, artifacts: Path | None = None,
-                 *, boot_timeout: float = MENU_BOOT_S, settle_timeout: float = 10.0):
+                 *, boot_timeout: float = MENU_BOOT_S, settle_timeout: float = 10.0, by_dma: bool = False):
         self.board = board
         self.screen = screen
         self.golden = golden
         self.artifacts = artifacts
         self.boot_timeout = boot_timeout
         self.settle_timeout = settle_timeout
+        self.by_dma = by_dma
+        if by_dma:
+            self.name = "menu-dma"
 
     def setup(self) -> None:
+        if self.by_dma and not self.board.dma_allowed():
+            raise SweepError("the menu-dma probe reads the screen memory by DMA: it needs a TR+ running its main "
+                             "image")
         if not self.screen.has_video and not self.board.dma_allowed():
             raise SweepError("the menu probe cannot read the screen: the station has no video channel "
                              "(capture, calibration and glyph bank) and no DMA")
@@ -47,8 +57,11 @@ class MenuProbe:
             self.board.wait_for_menu(timeout=self.boot_timeout)
         except (LinkError, TransportError) as e:
             return Sample(1, 1, f"the menu did not come back: {e}", hung=True)
+        if self.by_dma:
+            time.sleep(max(0.0, self.board.dma_hold_until - time.monotonic()))
         try:
-            read = self.screen.wait_settled(timeout=self.settle_timeout)
+            with at_defaults(setting if self.by_dma else None):    # nS_MaxAdj off its default: DMA reads go wrong
+                read = self.screen.wait_settled(timeout=self.settle_timeout, exact=self.by_dma)
         except ScreenError as e:
             return Sample(1, 1, f"the screen did not settle: {e}")
         mismatches = compare(read.rows(), self.golden)

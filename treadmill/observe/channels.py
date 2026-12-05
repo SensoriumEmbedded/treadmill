@@ -227,11 +227,12 @@ def xcheck(video: ScreenRead, dma: ScreenRead) -> XCheck:
 class ScreenChannel:
     """Reads and waits on the screen through the channel the policy picks."""
 
-    def __init__(self, link: Link | None, source: FrameSource | None, calib: Calibration | None,
-                 bank: GlyphBank | None, *, dma_allowed: Callable[[], bool] = lambda: False,
+    def __init__(self, link: Link | Callable[[], Link | None] | None, source: FrameSource | None,
+                 calib: Calibration | None, bank: GlyphBank | None, *, dma_allowed: Callable[[], bool] = lambda: False,
                  agree: int = 2, charset_hint: Callable[[], str | None] = lambda: None,
                  on_xcheck: Callable[[XCheck], None] | None = None):
-        self.link = link
+        # A link, or what gives the link now: a board's changes when the Teensy restarts or hands off.
+        self._link = link if callable(link) else (lambda: link)
         self.source = source
         self.calib = calib
         self.bank = bank
@@ -242,15 +243,20 @@ class ScreenChannel:
         self.last_xcheck: XCheck | None = None
 
     @property
+    def link(self) -> Link | None:
+        return self._link()
+
+    @property
     def has_video(self) -> bool:
         return self.source is not None and self.calib is not None and self.bank is not None
 
     def read_dma(self) -> ScreenRead:
-        if self.link is None:
+        link = self.link
+        if link is None:
             raise ScreenError("no link for a DMA screen read")
         if not self.dma_allowed():
             raise ScreenError("DMA screen reads are not allowed now (plain TR, MinimalBoot, post-reset hold-off or REU live)")
-        return from_dump(self.link.read_screen())
+        return from_dump(link.read_screen())
 
     def read_video(self, frame: Frame | None = None) -> ScreenRead:
         if not self.has_video:

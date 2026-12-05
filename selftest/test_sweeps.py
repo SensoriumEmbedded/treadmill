@@ -237,6 +237,127 @@ def test_a_scan_alternates_and_stops_past_two_collapses(fake_station):
     assert "must take in the default 150" in str(e.value)
 
 
+def test_values_are_a_scan_of_those_values_in_their_order(fake_station, capsys):
+    fake, board = fake_station
+    dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})
+    spec = SearchSpec(values=(150, 260, 290, 145), passes=2)
+    assert (spec.mode, spec.scan) == ("scan", (145, 290))
+    margin = Sweep(dbg, KNOBS["p"], Window(fake, "p", (148, 270)), spec, log=lambda m: None).run()
+    assert [(p.pass_no, p.value) for p in margin.points] == [
+        (1, 150), (1, 260), (1, 290), (1, 145), (2, 145), (2, 290), (2, 260), (2, 150)], "reversed on pass 2"
+    up, down = margin.edges["up"], margin.edges["down"]
+    assert (up.clean_to, up.first_fail, down.clean_to, down.first_fail) == (260, 290, 150, 145)
+    assert margin.to_dict()["spec"]["values"] == [150, 260, 290, 145] and "at 150, 260, 290, 145" in margin.describe()
+    for bad, words in (({"values": ()}, "at least one"), ({"values": (1, 1)}, "each once"),
+                       ({"values": (1, 2), "scan": (1, 2)}, "not with a scan"), ({"values": (1,), "both": True},
+                                                                                "both edges")):
+        with pytest.raises(SweepError, match=words):
+            SearchSpec(**bad)
+    with pytest.raises(SweepError, match=r"the values \[160, 200\] must take in the default 150"):
+        Sweep(dbg, KNOBS["p"], Window(fake, "p", (143, 270)), SearchSpec(values=(160, 200)), log=lambda m: None).run()
+    for argv, words in ((["--values", "221,x"], "give whole numbers"), (["--values", ""], "give whole numbers"),
+                        (["--values", "1,2", "--scan", "1:2"], "one of --to, --both, --scan and --values")):
+        assert main(["sweep", "s", "--station", "s1", *argv, "--assume-warm", "--json"]) == EXIT_USAGE
+        assert words in json.loads(capsys.readouterr().err)["error"]
+
+
+class Hangs:
+    """A probe that hangs outside ``clean`` on either side of the default."""
+    name = "hangs"
+
+    def __init__(self, fake, letter: str, clean: tuple[int, int]):
+        self.fake, self.letter, self.clean = fake, letter, clean
+
+    def setup(self) -> None:
+        pass
+
+    def sample(self, label: str, setting=None) -> Sample:
+        value = self.fake.knobs[self.letter]
+        if self.clean[0] <= value <= self.clean[1]:
+            return Sample(0, 1)
+        return Sample(1, 1, "hung", hung=True)
+
+    def teardown(self) -> None:
+        pass
+
+
+def test_values_stop_a_side_after_two_collapses_there_and_skip_only_what_is_further_out(fake_station):
+    fake, board = fake_station
+    dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})
+    d = KNOB_DEFAULTS["s"]
+    probe = Hangs(fake, "s", (d - 25, d + 25))
+    margin = Sweep(dbg, KNOBS["s"], probe, SearchSpec(values=(d, d - 50, d + 50, d - 20, d + 20)),
+                   log=lambda m: None).run()
+    assert [p.value for p in margin.points] == [d, d - 50, d + 50, d - 20, d + 20], "one collapse a side stops nothing"
+    margin = Sweep(dbg, KNOBS["s"], probe, SearchSpec(values=(d, d - 30, d - 50, d - 40, d - 20, d + 20)),
+                   log=lambda m: None).run()
+    assert [p.value for p in margin.points] == [d, d - 30, d - 50, d - 20, d + 20], (
+        "two below: only what is further out than d-30 is skipped")
+    assert (margin.edges["down"].clean_to, margin.edges["down"].first_fail) == (d - 20, d - 30)
+
+
+def test_menu_dma_reads_the_screen_memory_once_the_hold_off_has_passed(fake_station, monkeypatch):
+    import time
+    fake, board = fake_station
+    screen = ScreenChannel(board.link, None, None, None, dma_allowed=board.dma_allowed)
+    probe = MenuProbe(board, screen, Golden.load(ROOT_GOLDEN), by_dma=True)
+    assert probe.name == "menu-dma"
+    probe.setup()
+    reset = board.reset
+
+    def c128_reset(**kw):
+        reset(**kw)
+        board.dma_hold_until = time.monotonic() + 0.5            # a C128's hold-off after its reset
+    monkeypatch.setattr(board, "reset", c128_reset)
+    assert probe.sample("s220")[:3] == (0, 1, None), "read by DMA, after the hold-off, not refused during it"
+    fake.knobs["p"] = fake.windows["io"][1] + 40
+    assert "differ from the golden" in probe.sample("p250").note
+    fake.knobs["p"] = KNOB_DEFAULTS["p"]
+    board.mask({"dma"})
+    with pytest.raises(SweepError, match="menu-dma probe reads the screen memory by DMA"):
+        MenuProbe(board, screen, Golden.load(ROOT_GOLDEN), by_dma=True).setup()
+
+
+def test_menu_dma_reads_through_the_link_the_board_has_now(fake_station):
+    """A sweep restarts the Teensy after a value that leaves the menu's state
+    bad: the reads after it go over the new link."""
+    import threading
+    from treadmill.link.transport import open_pipe
+    from treadmill.session import Session
+    fake, board = fake_station
+    probe = MenuProbe(board, Session(board, None, None, None).screen_channel(), Golden.load(ROOT_GOLDEN),
+                      by_dma=True)
+    probe.setup()
+    assert probe.sample("before")[:2] == (0, 1)
+
+    def reconnect():                                   # restart_teensy's reconnect: a new Link
+        stream, far_end = open_pipe("fake-board-2")
+        fake.host_stream = stream
+        threading.Thread(target=fake.serve, args=(far_end,), daemon=True).start()
+        return Link(stream)
+    board.reconnect_hook = reconnect
+    board.reconnect()
+    board.wait_for_menu(timeout=5)
+    assert probe.sample("after")[:3] == (0, 1, None)
+
+
+def test_menu_dma_reads_with_nS_MaxAdj_at_its_default(fake_station):
+    fake, board = fake_station
+    dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})
+    screen = ScreenChannel(board.link, None, None, None, dma_allowed=board.dma_allowed)
+    probe = MenuProbe(board, screen, Golden.load(ROOT_GOLDEN), by_dma=True)
+    seen, read = [], board.link.read_memory
+
+    def spy(address, length, **kw):
+        seen.append(fake.knobs["m"])
+        return read(address, length, **kw)
+    board.link.read_memory = spy
+    d = KNOB_DEFAULTS["m"]
+    margin = Sweep(dbg, KNOBS["m"], probe, SearchSpec(values=(d, d - 20)), log=lambda m: None).run()
+    assert seen and set(seen) == {d} and margin.restored
+    assert [p.value for p in margin.points] == [d, d - 20]
+
+
 def test_dmasetup_holds_the_release_and_the_latch_and_reads_at_the_defaults(fake_station):
     fake, board = fake_station
     dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})
@@ -512,7 +633,7 @@ def test_sweep_command_against_the_fake(lab: Path, capsys):  # noqa: F811
                  "--to", "400", "--json", "--assume-warm"]) == EXIT_USAGE
     assert "past the sweep limits" in _error_json(capsys.readouterr().err)["error"]
     assert main(["sweep", "p", "--station", "s1", "--both", "--to", "200", "--json"]) == EXIT_USAGE
-    assert "one of --to, --both and --scan" in json.loads(capsys.readouterr().err)["error"]
+    assert "one of --to, --both, --scan and --values" in json.loads(capsys.readouterr().err)["error"]
     assert main(["sweep", "p", "--station", "s1", "--set", "r", "--json"]) == EXIT_USAGE
     assert "give KNOB=VALUE" in json.loads(capsys.readouterr().err)["error"]
     assert main(["sweep", "p", "--station", "s1", "--set", "r=60", "--set", "tr=70", "--json"]) == EXIT_USAGE

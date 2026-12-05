@@ -376,7 +376,7 @@ class Session:
         return self.video is not None and self.calibration is not None and self.bank is not None
 
     def screen_channel(self) -> ScreenChannel:
-        return ScreenChannel(self.board.link, self.video if self.has_video else None, self.calibration,
+        return ScreenChannel(lambda: self.board.link, self.video if self.has_video else None, self.calibration,
                              self.bank, dma_allowed=self.board.dma_allowed, on_xcheck=self.xchecks.append)
 
     def keys(self) -> Keys | None:

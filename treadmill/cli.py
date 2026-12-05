@@ -211,12 +211,16 @@ def cmd_sweep(args: argparse.Namespace) -> int:
 
     scan = _scan_range(args.scan) if args.scan else None
     grid = _scan_range(args.grid, "--grid") if args.grid else None
-    if sum((args.to is not None, args.both, scan is not None)) > 1:
-        raise CommandError("give one of --to, --both and --scan", EXIT_USAGE)
+    try:
+        values = tuple(int(v) for v in args.values.split(",")) if args.values is not None else None
+    except ValueError:
+        raise CommandError(f"--values {args.values!r}: give whole numbers, as 221,101,0", EXIT_USAGE) from None
+    if sum((args.to is not None, args.both, scan is not None, values is not None)) > 1:
+        raise CommandError("give one of --to, --both, --scan and --values", EXIT_USAGE)
     try:
         knob = knob_named(args.knob)
         spec = SearchSpec(stop=args.to, start=args.start, step=args.step, fine=args.fine, repeat=args.repeat,
-                          both=args.both, passes=args.passes, scan=scan, grid=grid)
+                          both=args.both, passes=args.passes, scan=scan, grid=grid, values=values)
     except SweepError as e:
         raise CommandError(str(e), EXIT_USAGE) from e
     fixed: dict[str, int] = {}
@@ -280,10 +284,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             elif name == "u64trace":
                 from treadmill.probes.u64trace import U64TraceProbe
                 probes.append(U64TraceProbe(board, program("idread"), dwell=args.dwell, log=log))
-            elif name == "menu":
+            elif name in ("menu", "menu-dma"):
                 golden_dir = Path(args.golden_dir) if args.golden_dir else repo_root() / "tests" / "golden"
                 probes.append(MenuProbe(board, ns["screen"], Golden.load(golden_dir / "menu" / "root.screen.txt"),
-                                        h.folder))
+                                        h.folder, by_dma=name == "menu-dma"))
             elif name == "zpattern":
                 probes.append(ZPatternProbe(board, dbg, pages=args.z_pages, log=log))
             elif name in ("reuloop", "reuloop-sprites"):
@@ -1127,11 +1131,14 @@ def build_parser() -> argparse.ArgumentParser:
     _harness_args(s)
     _warmup_args(s, cold=True)
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
-    s.add_argument("--probe", choices=["idread", "menu", "zpattern", "reuloop", "reuloop-sprites", "reuloop-ff00",
-                                       "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high", "game", "krread",
-                                       "regread", "regread-jobs", "regread-menu", "dblsample", "launch", "u64trace"],
+    s.add_argument("--probe", choices=["idread", "menu", "menu-dma", "zpattern", "reuloop", "reuloop-sprites",
+                                       "reuloop-ff00", "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high",
+                                       "game", "krread", "regread", "regread-jobs", "regread-menu", "dblsample",
+                                       "launch", "u64trace"],
                    action="append",
-                   help="idread (default), menu, zpattern (z###, needs Dbg_SerDMA), reuloop or reuloop-sprites (the "
+                   help="idread (default), menu, menu-dma (the menu's screen memory read by DMA once it settles, "
+                        "where a video read will not settle: a TR+), zpattern (z###, needs Dbg_SerDMA), "
+                        "reuloop or reuloop-sprites (the "
                         "C64's REU loop; Special IO is set to the REU for the sweep and put back), reuloop-ff00 (that "
                         "loop with each transfer started by a write to $FF00, read back and counted: "
                         "nS_DMAAssert's lower edge), cpuwatch (the "
@@ -1182,6 +1189,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--to", type=int, help="one edge: the last value to try; default: the knob's upper limit")
     s.add_argument("--both", action="store_true", help="both edges, each to the knob's limit")
     s.add_argument("--scan", metavar="LO:HI", help="every --step from LO to HI, no bisection; takes in the default")
+    s.add_argument("--values", metavar="A,B,...",
+                   help="a scan of these values only, in this order (reversed on even passes); they take in the "
+                        "default, as 221,101,0")
     s.add_argument("--grid", metavar="LO:HI",
                    help="nS_DMASetup only, with --scan for its rows: nS_DMADataHold from LO to HI as the columns, "
                         "the latch held; a map, not edges")

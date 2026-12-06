@@ -263,6 +263,21 @@ cost or a wart with a known, small fix.
    switches it by its System Mode with no one at the machine. Fix: a switch
    beside `KeyboardSwitch` that calls it when the station's machine is a
    C64U and the Ultimate answered, falling back to the operator otherwise.
+81. **low** The manufacturing test's `fresh_eeprom` is lost by a standard
+   switch through the keyboard board. `step_power_up()` in
+   `treadmill/mfg.py` reads it as the firmware's defaults line in
+   `c.serial_since(0)`, and the board that starts over after a `V` switch
+   has a new stream and tap, with the power-on's serial not in it. Only
+   `clock_problem()` uses it, so a new board whose clock is off by whole
+   half hours on such a pass is reported as a timezone setting. Fix: carry
+   the first attempt's value into the board's next attempt.
+82. **low** The manufacturing test's settings reset names 10 s and takes
+   up to 13. `reset_settings()` in `treadmill/mfg.py` sends the letter with
+   `DebugCommands.send()`, which waits up to 3 s for a first byte, before
+   `wait_serial()`'s `SETTINGS_RESET_S`, and the failure says "within 10
+   s". A `wait_serial()` timeout also says nothing of the board's state (on
+   USB, answering a ping). Fix: one deadline over both, and a ping in the
+   failure's wording.
 
 ## Video
 

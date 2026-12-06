@@ -988,6 +988,23 @@ and with it the REU's size):
    the board's own history and is left out. With no golden the board fails
    here and leaves its rows in its evidence folder, to check and copy into
    place; `--snapshot-vms` (setup step 2) writes it from one board instead.
+   On a station whose file says `allow_eeprom_reset = true`, a board that
+   passed these checks then has its settings reset to the firmware's
+   defaults (its `e` letter), so a board used before is tested, and ships,
+   as a new one; a station that does not allow it says so when the session
+   starts. It comes after the checks because the session takes any
+   TeensyROM that comes onto USB for its next board: another machine's,
+   switched on meanwhile, fails them and keeps its settings. Nothing
+   restarts: what the firmware reads when it is used, the hot keys of step
+   8 among it, is at its default from then on, and what it read at boot
+   (the power-up options, the menu colors, auto-launch) keeps its old value
+   until the next power-on, so a used board can fail this pass and pass
+   the next. The firmware writes each changed byte to flash with its
+   interrupts off, so the reset is sent once the menu has drawn its listing
+   again after the Settings page and is waiting for a key; a board at its
+   defaults has nothing to write. A board that auto-launches a program at
+   power-on never shows the menu and fails step 1, so it is not reset: its
+   MENU button held for 10 s resets its settings and restarts it.
 4. External Ports: first the TR+ must have the USB thumb drive mounted
    (its root lists), within 10 s: the test itself gives the drive 1.5 s,
    which a stick still coming up after power-on misses. Then the built-in
@@ -1005,8 +1022,8 @@ and with it the REU's size):
    clock is used as it is, with a warning. The firmware keeps only the
    whole seconds of its time fetch and prints whole seconds, so a good
    board reads 0 to 2 s behind. A clock off by whole half hours
-   on a board whose settings were not reset is reported as its timezone
-   setting. A clock that fails after the screen showed the time fetch
+   on a board that did not set its defaults at this power-on is reported
+   as its timezone setting. A clock that fails after the screen showed the time fetch
    failing ("NTP Response timeout!" or "RTC not updated") is reported as
    that failure: with no RTC battery on the bench, such a clock counts
    from power-on. Then the C64's bottom row asks whether the Ethernet port's

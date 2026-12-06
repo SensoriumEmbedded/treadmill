@@ -11,7 +11,9 @@ and runs the checks a board gets before it ships, in order:
 2. firmware: version and build stamp equal the factory hex's, no tag, not dirty;
 3. extension host: the Settings menu's Installed Extension page names the
    host the factory hex puts in the slot (or none, for a hex without one),
-   and its list of the SD card's /VMS packages matches a good board's;
+   and its list of the SD card's /VMS packages matches a good board's; on a
+   station that allows it, the board's settings are then reset to their
+   defaults;
 4. External Ports: the built-in test passes, its clock line on serial and on
    screen agree and are within a tolerance of UTC (which proves the time
    fetch over Ethernet and the RTC), and the operator answers Y on the C64's
@@ -67,7 +69,7 @@ from treadmill.c64.screen import (
 from treadmill.errors import EXIT_USAGE, TreadmillError
 from treadmill.firmware.hexinfo import HexError, HexInfo, inspect_hex
 from treadmill.link import (
-    LinkError, NoReply, NotFound, Refused, TransportError, list_teensyrom_ports, teensyrom_uid,
+    DebugCommands, LinkError, NoReply, NotFound, Refused, TransportError, list_teensyrom_ports, teensyrom_uid,
 )
 from treadmill.link.banner import TR_PLUS, Banner
 from treadmill.observe.calibrate import Calibration, border_of
@@ -148,6 +150,7 @@ LAUNCHED = re.compile(r"^F: (.+?)[ \t\r]*(?=\n)", re.M)
 REU_HANDLER = re.compile(r"Loading IO handler: (\d+)KB REU")
 REU_SIZE = re.compile(r"REU Size: (\d+)K bytes")
 EEPROM_DEFAULTS = "--> Setting EEPROM to defaults"
+EEPROM_RESET_DONE = "Applied upon reboot"   # the last line of 'e''s reply, after its writes (SerUSBIO.ino)
 BOOT_LINE = " is on-line"            # the main image's boot banner: "TeensyROM+ v0.9 is on-line"
 # A reply the link missed, or a write the port would not take: the board may have stopped, restarted or
 # left, and the reason says which (diagnose_silence).
@@ -211,6 +214,9 @@ SCREEN_CHANGE_READS = 3
 MENU_BACK_S = 10.0        # the menu ready after a reset or a test's return: 2.33 s at most
 XPT_PROMPT_S = 15.0       # a pass's pattern lines to its prompt on video: 6.7 s at most
 REU_LAUNCH_S = 5.0        # hot key 2 to the launch, handler and size lines, all one chunk: 0.31 s at most
+# 'e' to the last line of its reply. Not measured yet (result.json's waits `settings_reset` will say): a
+# board at its defaults has nothing to write, and any other writes each changed byte to flash.
+SETTINGS_RESET_S = 10.0
 # After the prompt shows. The program empties the key buffer right after printing its prompt, about
 # 10 mS after "o:Once" appears; a key written before that is lost and the next pass never starts.
 # The prompt has already been on two video reads at least VIDEO_POLL_S apart by then.
@@ -1381,7 +1387,37 @@ def step_host(c: Ctx) -> str:
         more = f" (and {len(rows) - 1} more row{'s' * (len(rows) > 2)})" if len(rows) > 1 else ""
         raise StepFailed(f"the /VMS package list's row {rows[0]} reads {have!r}, expected {want!r}{more}")
     listed = sum(1 for r in package_rows(page.rows) if r.strip())
-    return f"{page.host}; {listed} package row{'s' * (listed != 1)} as the golden"
+    detail = f"{page.host}; {listed} package row{'s' * (listed != 1)} as the golden"
+    if not c.station.allow_eeprom_reset:
+        return detail
+    reset_settings(c)
+    return detail + "; settings reset to defaults"
+
+
+def reset_settings(c: Ctx) -> None:
+    """The board's settings to the firmware's defaults ('e'), so a board
+    used before is tested, and ships, as a new one. Sent once the firmware,
+    the host and the card's packages are the factory's: the session takes
+    any TeensyROM that comes onto USB for its next board, and another
+    machine's, switched on meanwhile, keeps its settings.
+
+    Nothing restarts: what the firmware reads when it is used (the hot keys)
+    is at its default from here on, and what it read at boot (the power-up
+    options, the colors, auto-launch) keeps its old value until the next
+    power-on. The firmware writes each changed byte to flash with its
+    interrupts off, and nothing serves the C64's reads of the TR+ meanwhile,
+    so the letter is sent once the menu has drawn its listing again after
+    the Settings page (two reads that agree, as ``MenuDriver.read`` takes
+    one) and is waiting for a key. A board at its defaults has no byte to
+    write."""
+    screen = ScreenChannel(c.link, None, None, None, dma_allowed=c.board.dma_allowed)
+    dbg = DebugCommands(c.link, frozenset(), allow_eeprom_reset=c.station.allow_eeprom_reset)
+    MenuDriver(screen).wait(what="the menu's listing before the settings reset", timeout=VERDICT_S, exact=True)
+    mark = c.mark()
+    with c.timed("settings_reset"):
+        dbg.send("e")       # returns when serial goes quiet: mid-reply, on a board with much to write
+        c.wait_serial(mark, lambda text: EEPROM_RESET_DONE in text, SETTINGS_RESET_S,
+                      "reply to the settings reset on serial")
 
 
 class SnapshotRefused(TreadmillError):
@@ -2239,6 +2275,8 @@ def run_session(template: Station, profile: MfgProfile, bench: Bench, console: C
     console.heading(f"TR+ manufacturing test: {expected.version}, built {expected.stamp}")
     console.say(f"Extension host: {expected.host}")
     console.say(f"Log: {board_log.path}")
+    if not template.allow_eeprom_reset:
+        console.say(f"Settings are not reset: station {template.id} does not allow it (allow_eeprom_reset).")
     pc_offset = pc_clock_offset(profile.ntp_server, console)
     run_dir.meta["pc_clock"] = {"ntp_server": profile.ntp_server,
                                 "offset_s": None if pc_offset is None else round(pc_offset, 3)}

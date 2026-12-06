@@ -2,7 +2,9 @@
 # Name stations descriptively, e.g. rigA-sys29-trplus.
 id = "example"
 rig = "rigA"
-allow_eeprom_reset = false   # the 'e' letter resets settings; only on a dedicated board
+allow_eeprom_reset = false   # the 'e' letter resets settings; only on a dedicated board. true on a
+                             # manufacturing station: `treadmill mfg` then resets every board that
+                             # passes its extension host step
 # How the TR meets the expansion port: "direct", or the extender and its slot. Every margin
 # record carries it, since an extender moves the bus timing edges; give it before a margin run.
 # port_setup = "X-Pander 3, slot 1"

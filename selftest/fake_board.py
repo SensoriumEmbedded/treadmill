@@ -776,7 +776,13 @@ class FakeBoard:
         need = LETTERS.get(letter)
         if letter == "e":
             self.letters.append("e")
-            end.write(b"--> Setting EEPROM to defaults\nApplied upon reboot\n")
+            if self.faults.get("no_reset_reply"):    # the letter is taken and nothing comes back
+                return
+            for key in [k for k in self.faults if k.startswith("hot_key_")]:
+                del self.faults[key]                 # a hot key's path is read from the EEPROM at each press
+            end.write(b"--> Setting EEPROM to defaults\n")
+            time.sleep(self.faults.get("reset_reply_gap_s", 0))   # the writes, on a board with much to change
+            end.write(b"Applied upon reboot\n")
             return
         if letter == "b":
             self.letters.append("b")

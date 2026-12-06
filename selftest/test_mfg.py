@@ -1287,6 +1287,69 @@ def test_a_board_that_restarts_by_itself_after_its_verdict_is_not_tested_again(l
     text = out.getvalue()
     assert text.count("a TR+ that restarted by itself") == 1
     assert text.index("a TR+ that restarted by itself") < text.index("=== Board 2 ===")
+    assert text.count("Settings are not reset: station s1 does not allow it (allow_eeprom_reset).") == 1
+
+
+def _reset_station(lab: Path) -> None:
+    """s1, allowed to reset a board's settings."""
+    (lab / "data" / "stations" / "rst.toml").write_text(
+        'id = "rst"\nrig = "rigA"\nallow_eeprom_reset = true\n[machine]\nid = "bench"\nmodel = "C64"\n'
+        '[tr]\nuid = "19277260"\n', encoding="utf-8")
+
+
+def test_a_board_used_before_is_reset_to_its_defaults_and_passes(lab: Path):  # noqa: F811
+    """A bench TR+ whose hot key 2 held another file failed the REU step. On
+    a station that allows the settings reset, step 3 sends it to every board
+    whose firmware, host and packages are the factory's, and the hot key,
+    read from the EEPROM at the press, launches the REU checker in the same
+    pass. The reply's last line comes after the board's flash writes, later
+    than serial going quiet, and is waited for. A TeensyROM that is not the
+    factory's (another machine's, switched on mid-session) fails step 3
+    first and keeps its settings. (A station that does not allow the reset
+    says so and sends nothing: the session before this one.)"""
+    _reset_station(lab)
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    console, out = _console()
+    bench = FakeBench(console, boards=[{"extension_host": "MHS MPE  ABI 2  services $0020"},
+                                       {"hot_key_2": "/_ROMs/Game Boy/A Game.gb", "reset_reply_gap_s": 1.0}, {}])
+    seen = []
+    power_on = bench._power_on
+
+    def keep():
+        power_on()
+        seen.append(bench.fake)
+    bench._power_on = keep
+    video = bench.video_kit()
+    try:
+        summary = run_session(load_station("rst"), profile, bench, console, video, RunDir(lab / "reports"),
+                              boards=3, log=lambda m: None)
+    finally:
+        video.close()
+    assert summary["counts"] == {PASS: 2, FAIL: 1, "ABORTED": 0}
+    rows = _rows(profile.log)
+    assert rows[0]["failed_step"] == "Extension host"
+    assert [fake.letters for fake in seen] == [[], ["e"], ["e"]]
+    result = json.loads((Path(rows[1]["evidence"]) / "result.json").read_text(encoding="utf-8"))
+    assert result["steps"]["host"]["detail"].endswith("; settings reset to defaults")
+    assert result["waits"]["settings_reset"] >= 1.0     # 0.3 s of quiet ends the send; the last line is waited for
+    assert "Settings are not reset" not in out.getvalue()
+
+
+def test_a_board_that_does_not_answer_the_settings_reset_fails_at_the_host_step(lab: Path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(mfg, "SETTINGS_RESET_S", 0.5)
+    _reset_station(lab)
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    console, _ = _console()
+    bench = FakeBench(console, boards=[{"no_reset_reply": True}])
+    video = bench.video_kit()
+    try:
+        run_session(load_station("rst"), profile, bench, console, video, RunDir(lab / "reports"),
+                    boards=1, log=lambda m: None)
+    finally:
+        video.close()
+    row = _rows(profile.log)[0]
+    assert row["result"] == FAIL and row["failed_step"] == "Extension host" and row["external_ports"] == NOT_RUN
+    assert row["reason"] == "no reply to the settings reset on serial within 0.5 s"
 
 
 def test_a_pass_screen_with_a_bit_wrong_fails_and_says_which_way(lab: Path):  # noqa: F811

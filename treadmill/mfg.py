@@ -2189,6 +2189,42 @@ def board_station(template: Station, uid: str, port: str) -> Station:
     return replace(template, tr=replace(template.tr, uid=uid, port_hint=port, kind=None))
 
 
+def wait_removed(bench: Bench, console: Console, video: VideoKit, port: str, uid: str) -> None:
+    """Until the board just judged is off USB because its C64 was switched
+    off. Off USB alone is not that: a TR+ that restarts by itself (a file its
+    last step launched going to the extension host, which hands the machine
+    back; a crash) drops off USB at each hand-over (three times in 5 s, for
+    0.20 to 0.26 s each, through an extension host and back), still in the
+    C64, and taken for the next board it was tested again, verdict after
+    verdict, with nobody at the bench. The capture tells the two apart: a
+    C64 switched off gives the rig's no-signal pattern (on a C64 Ultimate
+    within 0.03 s of the board leaving USB, in a power cycle that had it back
+    3.4 s later), and one whose TR+ restarted keeps its picture. Without such
+    a frame (no capture, or one with no pattern to count them by) the board
+    has to stay away REAPPEAR_S, so a C64 switched off and on sooner is taken
+    for a restart too, and the warning says how long to leave it off."""
+    source = video.source
+    dark = getattr(source, "no_signal_frames", None)
+    left: float | None = None
+    told = False
+    while True:
+        now = time.monotonic()
+        count = getattr(source, "no_signal_frames", None)
+        if bench.gone(port):
+            left = now if left is None else left
+            if count != dark or now - left >= REAPPEAR_S:
+                return
+        else:
+            dark = count        # frames from before the board left say nothing about why it left
+            if left is not None and not told:       # once: each hand-over of the restart drops the port again
+                told = True
+                console.warn(f"Chip id {uid} left USB and came back: taken for a TR+ that restarted by itself, with "
+                             "the C64 still on. Still waiting for the C64 to be powered off and the board removed. "
+                             f"If it was powered off, leave it off for {REAPPEAR_S:g} s.")
+            left = None
+        time.sleep(BOARD_POLL_S)
+
+
 def run_session(template: Station, profile: MfgProfile, bench: Bench, console: Console, video: VideoKit,
                 run_dir: RunDir, *, boards: int | None = None, reset: ExternalReset | None = None,
                 standard: StandardSwitch | None = None, log: Callable[[str], None] = print) -> dict:
@@ -2236,8 +2272,7 @@ def run_session(template: Station, profile: MfgProfile, bench: Bench, console: C
                 standard.apply(template.machine.region, port, len(restarts))
             bench.do(POWER_OFF)
             seen = getattr(video.source, "no_signal_frames", None)
-            while not bench.gone(port):
-                time.sleep(0.5)
+            wait_removed(bench, console, video, port, uid)
             after = getattr(video.source, "no_signal_frames", None)
             if seen is not None and after is not None:
                 log(f"[mfg] {port} left USB; the capture dropped {after - seen} no-signal frames meanwhile")

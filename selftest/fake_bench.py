@@ -25,6 +25,7 @@ from treadmill.mfg import (
     BUTTONS, CONNECT, INSTRUCTIONS, LEDS, POWER_OFF, RESET_BUTTON, SET_STANDARD, SNAPSHOT_BOARD, Console,
     VideoKit,
 )
+from treadmill.observe.capture import SyntheticSource
 from treadmill.station.kawari import OTHER
 from treadmill.station.kbd import KeyboardBoard
 
@@ -52,6 +53,21 @@ class _OnBench:
     def __getattr__(self, name):
         fake = self._bench.fake
         return getattr(fake if fake is not None and fake.powered else self._off, name)
+
+
+class _Capture(SyntheticSource):
+    """The bench's capture, on a rig with a no-signal pattern: with no board
+    on it counts a no-signal frame at every look (a real capture counts them
+    on its own thread)."""
+    bench: "FakeBench"
+    _dark = 0
+
+    @property
+    def no_signal_frames(self) -> int:
+        fake = self.bench.fake
+        if fake is None or not fake.powered:
+            self._dark += 1
+        return self._dark
 
 
 class FakeBench:
@@ -125,4 +141,6 @@ class FakeBench:
 
     def video_kit(self) -> VideoKit:
         cal = calibrated()
-        return VideoKit(fake_frame_source(_OnBench(self)), cal, harvested_bank(cal), fitted=True)
+        source = fake_frame_source(_OnBench(self), _Capture)
+        source.bench = self
+        return VideoKit(source, cal, harvested_bank(cal), fitted=True)

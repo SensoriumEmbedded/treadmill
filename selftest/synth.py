@@ -72,9 +72,10 @@ def allcodes_screens() -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
 FRAME_S = 1 / 60
 
 
-def fake_frame_source(fake):
+def fake_frame_source(fake, kind=None):
     """Frames of the fake board's screen RAM, as its capture would show them:
-    the fake's VIC registers pick the charset, each frame gets fresh noise."""
+    the fake's VIC registers pick the charset, each frame gets fresh noise.
+    ``kind``: the ``SyntheticSource`` subclass to make."""
     import itertools
     from treadmill.c64.screen import CHARSET_CUSTOM, CHARSET_UPPER_GRAPHICS, VIC_MEMPTR, CIA2_PORT_A, SCREEN_BYTES
     from treadmill.c64.screen import charset_in, screen_address
@@ -137,7 +138,7 @@ def fake_frame_source(fake):
             return frame_of(codes, np.frombuffer(colors, np.uint8), charset, seed=seed,
                             background=background, border=border)
         return frame_of(codes, LIGHT_GREY, charset, seed=seed)
-    return SyntheticSource(render)
+    return (kind or SyntheticSource)(render)
 
 
 def calibrated(geometry: Geometry = GEOMETRY, seed: int = 1) -> Calibration:

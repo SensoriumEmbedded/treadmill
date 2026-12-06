@@ -1078,8 +1078,17 @@ board adds:
   wait took (the menu's return, each pass's pattern lines, the operator's
   buttons), the measurements a timeout is set from.
 
-The console then asks for the power-off, waits for the board to leave USB,
-and starts the next one. Ctrl+C ends the session; `--boards N` stops after N.
+The console then asks for the power-off, waits for the board to be removed,
+and starts the next one. Leaving USB is not enough for that: a TR+ that
+restarts by itself (a launched file going to the extension host, which hands
+the machine back) drops off USB at each hand-over with its C64 still on. The
+board counts as removed once it is off USB and the capture has shown the
+rig's `no_signal` pattern since, or once it has stayed off USB for 5 s,
+which is all a rig with no such pattern has to go by. One that comes back
+before either is taken for a TR+ that restarted by itself, the console says
+so once, and the wait goes on; on a rig with no `no_signal` pattern a C64
+switched off and on again has to stay off those 5 s. Ctrl+C ends the
+session; `--boards N` stops after N.
 
 Setting it up, once:
 

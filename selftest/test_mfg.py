@@ -386,6 +386,66 @@ def test_a_board_under_test_on_at_the_start_is_taken_after_its_c64_is_switched_o
     assert bench.others == {"11111111"}
 
 
+class _Looks:
+    """USB and the capture as a script of looks, the last one repeating:
+    ``gone`` where the board is off USB, ``dark`` where the capture shows
+    its no-signal pattern (None: a capture that counts no such frames)."""
+
+    def __init__(self, gone: list[bool], dark: list[bool] | None = None):
+        self._gone, self._dark, self.look, self._frames = gone, dark, 0, 0
+        self.video = SimpleNamespace(source=self if dark is not None else SimpleNamespace())
+
+    @property
+    def no_signal_frames(self) -> int:
+        self._frames += self._dark[min(self.look, len(self._dark) - 1)]
+        return self._frames
+
+    def gone(self, port: str) -> bool:
+        answer = self._gone[min(self.look, len(self._gone) - 1)]
+        self.look += 1
+        return answer
+
+
+def test_a_c64_switched_off_and_on_at_once_still_counts_as_its_board_removed(monkeypatch):
+    """A C64 Ultimate's power cycle had the TR+ back on USB 3.4 s after it
+    left, inside REAPPEAR_S, with the capture on its no-signal pattern from
+    0.03 s after it left: the picture going is what says the C64 was
+    switched off, so the wait ends at the first look that finds the board
+    off USB, and the same board back on is the next board."""
+    monkeypatch.setattr(mfg, "BOARD_POLL_S", 0.0)
+    console, out = _console()
+    looks = _Looks(gone=[False, True, True, False], dark=[False, True])
+    mfg.wait_removed(looks, console, looks.video, "COM5", "33333333")
+    assert looks.look == 2 and out.getvalue() == ""
+
+
+def test_a_tr_that_restarts_by_itself_is_not_taken_for_removed(monkeypatch):
+    """The TR+ drops off USB at each hand-over of its restart (two of them
+    caught here) with the picture up throughout: said once, and the wait
+    goes on until the C64 is switched off, six looks in."""
+    monkeypatch.setattr(mfg, "BOARD_POLL_S", 0.0)
+    console, out = _console()
+    looks = _Looks(gone=[True, True, False, True, False, False, True], dark=[False] * 6 + [True])
+    mfg.wait_removed(looks, console, looks.video, "COM5", "33333333")
+    assert looks.look == 7
+    assert out.getvalue().count("Chip id 33333333 left USB and came back: taken for a TR+ that restarted") == 1
+
+
+def test_a_capture_that_counts_no_no_signal_frames_leaves_the_time_away(monkeypatch):
+    """With nothing to say whether the C64 was switched off, a board back on
+    USB sooner than REAPPEAR_S is taken for one that restarted by itself,
+    the operator told how long a power-off has to last, and one that stays
+    away that long was removed."""
+    monkeypatch.setattr(mfg, "BOARD_POLL_S", 0.0)
+    monkeypatch.setattr(mfg, "REAPPEAR_S", 0.2)
+    console, out = _console()
+    looks = _Looks(gone=[True, False, True])
+    t0 = time.monotonic()
+    mfg.wait_removed(looks, console, looks.video, "COM5", "33333333")
+    assert time.monotonic() - t0 >= 0.2 and out.getvalue().count("restarted by itself") == 1
+    assert "If it was powered off, leave it off for 0.2 s." in out.getvalue()
+
+
 # -- whole sessions against fake boards ----------------------------------------------------------------
 
 def test_a_passing_board_through_the_cli(lab: Path, capsys):  # noqa: F811
@@ -1173,6 +1233,60 @@ def test_a_board_that_stops_answering_says_what_it_is_doing(lab: Path, monkeypat
     assert [r["c64_marked"] for r in rows] == ["no", "no"]
     finish = json.loads((Path(rows[0]["evidence"]) / "result.json").read_text(encoding="utf-8"))["waits"]["finish"]
     assert finish < 1.0                                              # no 5 s spent trying to mark it
+
+
+class _RestartingBench(FakeBench):
+    """Board 1's TR+ leaves USB by itself once its verdict is in and is back
+    two looks later, the C64 on throughout; only then does the operator
+    switch it off."""
+    looks: int | None = None
+
+    def do(self, action: str) -> None:
+        if action == mfg.CONNECT and self.fake is not None and self.fake.powered:
+            raise AssertionError("the next board was asked for with the last one still in the C64")
+        if action == mfg.POWER_OFF and self.count == 1:
+            self.console.instruct(INSTRUCTIONS[action])
+            self.looks = 0                      # asked, and not reaching for the switch yet
+            return
+        super().do(action)
+
+    def gone(self, port: str) -> bool:
+        if self.looks is None:
+            return super().gone(port)
+        self.looks += 1
+        if self.looks <= 4:
+            return self.looks <= 2              # away while it restarts, then back at the menu
+        self.looks = None
+        self.fake.power_off()                   # the operator, now
+        return True
+
+
+def test_a_board_that_restarts_by_itself_after_its_verdict_is_not_tested_again(lab: Path, monkeypatch):  # noqa: F811
+    """A bench TR+ whose hot key 2 held a Game Boy ROM, on a C64 Ultimate:
+    the REU step failed on the launch line, the file went to the extension
+    host, which handed the machine back, and the TR+ dropped off USB for a
+    moment at each hand-over on the way. The session took a drop for the
+    board removed and the board back for the next one, and failed it again
+    and again until Ctrl+C. Now it says the TR+ restarted and waits for the
+    power-off; board 2 is the next board plugged in."""
+    monkeypatch.setattr(mfg, "BOARD_POLL_S", 0.01)
+    profile = MfgProfile.load(_profile(lab / "mfg"))
+    console, out = _console()
+    bench = _RestartingBench(console, boards=[{"hot_key_2": "/_ROMs/Game Boy/A Game.gb"}, {}])
+    video = bench.video_kit()
+    try:
+        summary = run_session(load_station("s1"), profile, bench, console, video, RunDir(lab / "reports"),
+                              boards=2, log=lambda m: None)
+    finally:
+        video.close()
+    assert summary["counts"] == {PASS: 1, FAIL: 1, "ABORTED": 0}
+    rows = _rows(profile.log)
+    assert rows[0]["failed_step"] == "REU" and rows[0]["reason"] == (
+        "hot key 2 launched 'A Game.gb', not the REU checker: the settings are not at their defaults")
+    assert rows[1]["result"] == PASS and rows[1]["chip_id"] != rows[0]["chip_id"]
+    text = out.getvalue()
+    assert text.count("a TR+ that restarted by itself") == 1
+    assert text.index("a TR+ that restarted by itself") < text.index("=== Board 2 ===")
 
 
 def test_a_pass_screen_with_a_bit_wrong_fails_and_says_which_way(lab: Path):  # noqa: F811

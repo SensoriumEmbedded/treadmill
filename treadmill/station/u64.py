@@ -37,8 +37,24 @@ MAX_ITEMS = 40              # more Downs than any menu has items: the walk has g
 POWER_CYCLE = ("Power & Reset", "Power Cycle")
 # The video standard, in the configs API: category and item (``/v1/configs/U64 Specific Settings/System Mode``).
 SYSTEM_MODE = ("U64 Specific Settings", "System Mode")
-# The Kernal ROM setting: a file name, "" for the built-in Kernal (a C64 Ultimate, firmware 1.1.0, lists both as presets).
+# The Kernal ROM setting: a file name, "" for the built-in Kernal. Firmware 1.1.0 lists both as presets;
+# 1.2.1 lists only the files and still takes "".
 KERNAL_ROM = ("C64 and Cartridge Settings", "Kernal ROM")
+
+# The keyboard matrix as machine:input names its keys, by position: the CIA1 port A bit times 8 plus the
+# port B bit, the order of the KERNAL's decode tables ($EB81). RESTORE is not in the matrix.
+MATRIX_KEYS = (
+    "inst_del", "return", "cursor_left_right", "f7", "f1", "f3", "f5", "cursor_up_down",
+    "3", "w", "a", "4", "z", "s", "e", "left_shift",
+    "5", "r", "d", "6", "c", "f", "t", "x",
+    "7", "y", "g", "8", "b", "h", "u", "v",
+    "9", "i", "j", "0", "m", "k", "o", "n",
+    "plus", "p", "l", "minus", "period", "colon", "at", "comma",
+    "pound", "star", "semicolon", "clr_home", "right_shift", "equals", "arrow_up", "slash",
+    "1", "arrow_left", "ctrl", "2", "space", "commodore", "q", "run_stop",
+)
+RESTORE = "restore"
+INPUT_EVENTS = 64           # events in one machine:input request, the route's own limit
 
 KEYS = {"F1": b"\x1b[11~", "UP": b"\x1b[A", "DOWN": b"\x1b[B", "RIGHT": b"\x1b[C", "LEFT": b"\x1b[D",
         "ENTER": b"\r"}
@@ -50,9 +66,10 @@ class U64Error(TreadmillError):
 
     code = EXIT_NO_STATION
 
-    def __init__(self, message: str, answered: bool = False):
+    def __init__(self, message: str, answered: bool = False, status: int | None = None):
         super().__init__(message)
         self.answered = answered
+        self.status = status        # the HTTP status of a refusal
 
 
 class MenuError(U64Error):
@@ -88,10 +105,12 @@ class U64:
         return urlsplit(self.url).hostname or ""
 
     def _request(self, method: str, path: str, params: dict | None = None,
-                 timeout: float | None = None) -> bytes:
+                 timeout: float | None = None, body: dict | None = None) -> bytes:
         query = f"?{urlencode(params)}" if params else ""
-        req = urllib.request.Request(self.url + path + query, method=method,
-                                     data=b"" if method in ("PUT", "POST") else None)
+        data = json.dumps(body).encode() if body is not None else b"" if method in ("PUT", "POST") else None
+        req = urllib.request.Request(self.url + path + query, method=method, data=data)
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
         if self.password:
             req.add_header("X-Password", self.password)
         try:
@@ -99,7 +118,8 @@ class U64:
                 return r.read()
         except urllib.error.HTTPError as e:
             why = _errors(e.read()) or e.reason
-            raise U64Error(f"the C64 Ultimate refused {method} {path}: HTTP {e.code} {why}", answered=True) from None
+            raise U64Error(f"the C64 Ultimate refused {method} {path}: HTTP {e.code} {why}", answered=True,
+                           status=e.code) from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             why = getattr(e, "reason", None) or e
             raise U64Error(f"the C64 Ultimate does not answer {method} {path} ({why})") from None
@@ -184,8 +204,46 @@ class U64:
         return str(self.config_item(*KERNAL_ROM)["current"])
 
     def kernal_presets(self) -> list[str]:
-        """The Kernal ROM files the Ultimate offers, ``""`` (its built-in one) among them."""
-        return [str(p) for p in self.config_item(*KERNAL_ROM).get("presets") or []]
+        """The Kernal ROM files the Ultimate offers, and ``""`` (its built-in
+        one), which firmware 1.2.1 takes and does not list."""
+        presets = [str(p) for p in self.config_item(*KERNAL_ROM).get("presets") or []]
+        return presets if "" in presets else ["", *presets]
+
+    def input(self, events: list[dict]) -> dict:
+        """``POST /v1/machine:input``: ``events`` applied in order (at most
+        ``INPUT_EVENTS``), and what is held after. A tap is queued, so this
+        returns before the last queued key is up."""
+        if not 1 <= len(events) <= INPUT_EVENTS:
+            raise ValueError(f"{len(events)} input events; 1 to {INPUT_EVENTS} in one request")
+        return self._json("POST", "/v1/machine:input", body={"events": events})
+
+    def input_state(self) -> dict:
+        """``GET /v1/machine:input``: the keys and joystick inputs held now."""
+        return self._json("GET", "/v1/machine:input")
+
+    def input_problem(self) -> str | None:
+        """None when ``machine:input`` answers, else why it doesn't: a
+        firmware without the route (C64 Ultimate before 1.2.0, Ultimate 64
+        before 3.15), an FPGA without the block that drives the lines."""
+        try:
+            self.input_state()
+            return None
+        except U64Error as e:
+            if e.status != 404:
+                return str(e)
+        try:
+            version = self.info().get("firmware_version", "?")
+        except U64Error:
+            version = "?"
+        return (f"its firmware {version} has no machine:input "
+                "(a C64 Ultimate needs 1.2.0 or later, an Ultimate 64 3.15 or later)")
+
+    def _json(self, method: str, path: str, body: dict | None = None) -> dict:
+        reply = self._request(method, path, body=body)
+        try:
+            return json.loads(reply)
+        except ValueError:
+            raise U64Error(f"the C64 Ultimate's {method} {path} is not JSON: {reply[:80]!r}", answered=True) from None
 
     def read_memory(self, address: int, length: int = 256) -> bytes:
         """``machine:readmem``: ``length`` bytes from ``address`` by the
@@ -201,6 +259,14 @@ class U64:
             raise U64Error(f"the C64 Ultimate answered {len(data)} bytes to a read of {length} at ${address:04X}",
                            answered=True)
         return data
+
+    def write_memory(self, address: int, data: bytes) -> None:
+        """``machine:writemem``: ``data`` (1 to 128 bytes) written from
+        ``address`` by the Ultimate's DMA, in one bus hold, through the bank
+        configuration of the moment as a CPU write would be."""
+        if not 1 <= len(data) <= 128 or not 0 <= address <= 0x10000 - len(data):
+            raise ValueError(f"a write of {len(data)} bytes at ${address:04X}: 1 to 128 bytes, within $0000-$FFFF")
+        self._request("PUT", "/v1/machine:writemem", {"address": f"{address:04X}", "data": data.hex().upper()})
 
     def config_item(self, category: str, item: str) -> dict:
         """``GET /v1/configs/<category>/<item>``: the item in full, as

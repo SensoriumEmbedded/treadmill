@@ -146,6 +146,7 @@ class Board:
     region: str | None = None            # the run's --region, which a power cycle undoes (a Kawari, a C64U alike)
     u64: U64 | None = None               # the C64 Ultimate the machine is, when its REST answered at open
     u64_problem: str | None = None       # why it isn't, when the rig names one
+    u64_input_problem: str | None = None  # why its REST answers and its machine:input doesn't
     u64_info: dict = field(default_factory=dict)    # its /v1/info at open
     u64_settings: str | None = None      # held | drifted | not checked: why; None until the guard ran
     # Armed by the caller for one ladder climb: a C64 Ultimate's crash snapshot goes there before the first rung.
@@ -251,6 +252,9 @@ class Board:
             self.drop_u64(str(e))
             return
         self.u64 = client
+        self.u64_input_problem = client.input_problem()
+        if self.u64_input_problem is None:
+            self.station = self.station.with_u64_input(True).masked(self.caps_mask)
         if rom is not None:
             self.set_machine(replace(self.station.machine, kernal=kernal_name(rom)))
 
@@ -262,10 +266,12 @@ class Board:
     def drop_u64(self, why: str) -> None:
         """Go on without the Ultimate's REST: ``u64_api`` and the region
         switch off, and the external reset with them unless the keyboard
-        board gives one."""
+        board gives one; its keys go, and the keyboard board's stay."""
         self.u64, self.u64_problem = None, why
         kbd_reset = self.kbd is not None and "reset" in (self.station.kbd_fitted or ())
         self.mask({"u64_api", "region_switch"} if kbd_reset else {"u64_api", "region_switch", "ext_reset"})
+        if self.station.u64_input:
+            self.station = self.station.with_u64_input(False).masked(self.caps_mask)
 
     def check_power(self) -> None:
         """The rig's power control answers before the run needs it: a mains

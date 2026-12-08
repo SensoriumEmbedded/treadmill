@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from treadmill.board import Board, open_keyboard
-from treadmill.c64.keys import HwKeys, KernalKeys, Keys
+from treadmill.c64.keys import HwKeys, KernalKeys, Keys, U64Keys
 from treadmill.c64.menu import MenuDriver
 from treadmill.link import DebugCommands, LinkError, TransportError
 from treadmill.link.state import MENU_READY
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 CHARGEN_ENV = "TREADMILL_CHARGEN"
 FAKE_ENV = "TREADMILL_FAKE_BOARD"     # the self-tests: a fake board instead of a port
+FAKE_U64_FW_ENV = "TREADMILL_FAKE_U64_FW"   # the self-tests: the fake Ultimate's firmware, 1.1.0 when unset
 
 
 def fake_requested() -> bool:
@@ -256,7 +257,8 @@ def fake_ultimate(station: Station, tr=None):
         return None
     from selftest.fake_u64 import FakeUltimate
 
-    return FakeUltimate(tr=tr, password=station.rig.u64_password).start()
+    return FakeUltimate(tr=tr, password=station.rig.u64_password,
+                        firmware=os.environ.get(FAKE_U64_FW_ENV) or "1.1.0").start()
 
 
 def fake_power(station: Station, tr=None, ultimate=None):
@@ -327,16 +329,26 @@ def keyboard_line(kbd: KeyboardBoard | None, problem: str | None) -> str | None:
 def keys_for(board: Board | LinklessSession) -> Keys | None:
     """A way to press keys that reach GETIN, or None when the station has
     none: the KERNAL buffer by DMA when the TR+ can write it, else the
-    keyboard board's matrix. ``--caps-mask dma`` sends a TR+'s keys through
-    the keyboard board, ``keys_hw`` through DMA, ``keys_kernal`` nowhere."""
+    matrix (``hw_keys_for``). ``--caps-mask dma`` sends a TR+'s keys through
+    the matrix, ``keys_hw`` through DMA, ``keys_kernal`` nowhere."""
     st = board.station
     if not st.has("keys_kernal"):
         return None
     if st.has("dma"):
         return KernalKeys(board)
-    if st.has("keys_hw"):
+    return hw_keys_for(board)
+
+
+def hw_keys_for(board: Board | LinklessSession) -> HwKeys | U64Keys | None:
+    """Real keys on the matrix, with holds and RESTORE, or None when the
+    station has none: the keyboard board when it is open, else the
+    Ultimate's ``machine:input``."""
+    if not board.station.has("keys_hw"):
+        return None
+    if board.kbd is not None:
         return HwKeys(board.kbd)
-    return None
+    u64 = getattr(board, "u64", None)
+    return U64Keys(u64) if u64 is not None and board.station.u64_input else None
 
 
 def menu_for(board: Board, screen: ScreenChannel) -> MenuDriver:
@@ -397,6 +409,9 @@ class Session:
 
     def keys(self) -> Keys | None:
         return keys_for(self.board)
+
+    def hw_keys(self) -> HwKeys | U64Keys | None:
+        return hw_keys_for(self.board)
 
     def menu(self, screen: ScreenChannel | None = None) -> MenuDriver:
         return menu_for(self.board, screen or self.screen_channel())
@@ -550,6 +565,9 @@ class LinklessSession:
 
     def keys(self) -> Keys | None:
         return keys_for(self)
+
+    def hw_keys(self) -> HwKeys | U64Keys | None:
+        return hw_keys_for(self)
 
     def close(self) -> None:
         try:

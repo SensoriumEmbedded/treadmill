@@ -142,8 +142,9 @@ def test_the_kernal_capability_comes_from_the_ultimate(u64_lab):
         board.close()
 
 
-def test_switching_the_kernal_reboots_the_c64_into_it_and_back(u64_lab):
-    board, _, u = _open()
+@pytest.mark.parametrize("firmware", ["1.1.0", "1.2.1"])     # 1.2.1 lists only the files and still takes ""
+def test_switching_the_kernal_reboots_the_c64_into_it_and_back(u64_lab, firmware):
+    board, _, u = _open(firmware=firmware)
     try:
         before = set_kernal(board, "stock", log=lambda _: None)
         assert before == "JiffyDOS_C64.bin" and u.kernal_loaded == "" and u.memory[JIFFY_AT] != JIFFY

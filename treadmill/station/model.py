@@ -27,9 +27,9 @@ CAPS = frozenset({
     "dma",            # the board is a TR+ running its main image: memory read/write
     "screen_dma",     # the exact screen channel (dma)
     "reset_sense",    # a TR+ detects external resets
-    "keys_kernal",    # keys can reach programs that read the KERNAL buffer (DMA or the board)
-    "keys_hw",        # the keyboard board drives the matrix: any program, any TR
-    "nmi",            # RESTORE through the keyboard board
+    "keys_kernal",    # keys can reach programs that read the KERNAL buffer (DMA, or matrix keys)
+    "keys_hw",        # real matrix keys, held or tapped: the keyboard board, or an Ultimate's machine:input
+    "nmi",            # RESTORE: the keyboard board, or an Ultimate's machine:input
     "tr_button",      # the keyboard board pulses the TeensyROM button
     "tr_alt",         # the keyboard board pulses the TeensyROM's second button
     "tod_select",     # the keyboard board drives the 50/60 Hz TOD line
@@ -51,6 +51,8 @@ PREFIXED_CAPS = ("kernal:", "fw:", "asset:")
 # What the keyboard board can give a station; a skip for one of these says why the board isn't there.
 KEYBOARD_CAPS = frozenset({"keys_hw", "keys_kernal", "nmi", "tr_button", "tr_alt", "tod_select", "ext_reset",
                            "region_switch"})
+# What an Ultimate's machine:input gives a station; a skip for one of these says why its keys aren't there.
+U64_INPUT_CAPS = frozenset({"keys_hw", "keys_kernal", "nmi"})
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,7 @@ class Station:
     margins: Mapping[str, Floor] = field(default_factory=dict)  # knob name -> how far each edge must be clean
     keyboard: KeyboardSpec | None = None
     kbd_fitted: frozenset[str] | None = None   # the keyboard board's fitted outputs; None until it answers
+    u64_input: bool = False          # the Ultimate's REST answers machine:input: matrix keys and RESTORE
     standard: str | None = None      # PAL | NTSC as the TR's banner last reported it; None until then
     caps: frozenset[str] = frozenset()
     # How the TR meets the expansion port ("direct", "X-Pander 3, slot 1"). An extender moved one machine's
@@ -167,6 +170,14 @@ class Station:
         decides the keyboard caps; the probe's caps stay as they were. None:
         the keyboard board is gone, and its caps with it."""
         st = replace(self, kbd_fitted=None if fitted is None else frozenset(fitted))
+        defines = tuple(c[len("fw:"):] for c in self.caps if c.startswith("fw:"))
+        return replace(st, caps=capabilities(st, listener_on="tcp" in self.caps, fw_defines=defines))
+
+    def with_u64_input(self, answers: bool) -> "Station":
+        """The station once its Ultimate's ``machine:input`` answered, or
+        stopped answering: matrix keys and RESTORE through it, the other caps
+        staying as they were."""
+        st = replace(self, u64_input=answers)
         defines = tuple(c[len("fw:"):] for c in self.caps if c.startswith("fw:"))
         return replace(st, caps=capabilities(st, listener_on="tcp" in self.caps, fw_defines=defines))
 
@@ -215,6 +226,8 @@ def capabilities(station: Station, *, listener_on: bool = False,
         caps.add("c64u")
     if rig.u64_url:
         caps.add("u64_api")
+        if station.u64_input:
+            caps |= U64_INPUT_CAPS
         if machine.is_c64u:
             caps.add("ext_reset")       # REST's machine:reset resets the cartridge port too, and a TR+ senses it
             if machine.region.lower() == "switchable":

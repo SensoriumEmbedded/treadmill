@@ -3,10 +3,17 @@ enough for treadmill's Ultimate client, the ``u64`` power backend and the
 recovery ladder to be tested with no hardware.
 
 REST answers the calls treadmill makes and 404s the rest, as firmware 1.1.0
-does for the newer routes. The telnet menu draws as Commodore's C64U
-firmware 1.1.0 does (``fixtures/u64_telnet_1.1.0.json`` holds the real
-bytes): F1 opens the tasks menu, an item is selected by drawing it bold
-white then ``ESC[27m``, the others dim red, each box's corner bold white.
+does for the newer routes. ``firmware="1.2.1"`` is the later one: its
+``/v1/info``, its Kernal ROM presets without ``""`` (which it still takes),
+and ``machine:input``: a tap's keys reach the fake TeensyROM's C64 as the
+GETIN code the KERNAL's tables give them, from the fake's own copy of
+those tables; holds and RESTOREs are recorded (``held``, ``restores``), not
+scanned. ``machine:writemem`` writes the fake's own 64 KB on either.
+
+The telnet menu draws as Commodore's C64U firmware 1.1.0 does
+(``fixtures/u64_telnet_1.1.0.json`` holds the real bytes): F1 opens the
+tasks menu, an item is selected by drawing it bold white then
+``ESC[27m``, the others dim red, each box's corner bold white.
 ``f1_opens=False`` is a build whose tasks menu is on another key,
 ``power_items`` a Power & Reset menu without Power Cycle, and
 ``telnet=False`` an Ultimate whose Telnet Service is off.
@@ -65,6 +72,24 @@ CATEGORIES = ["Audio Mixer", "SID Addressing", "U64 Specific Settings", "C64 and
               "Network Settings", "Modem Settings"]
 SYSTEM_MODES = ["PAL", "NTSC", "PAL-60", "NTSC-50", "PAL-60/L", "NTSC-50/L"]
 KERNALS = ["", "JiffyDOS_C64.bin"]
+# Per firmware: its /v1/info versions, the Kernal ROM presets it lists, and whether machine:input answers.
+FIRMWARES = {
+    "1.1.0": ({"firmware_version": "1.1.0", "fpga_version": "122", "core_version": "1.49"}, KERNALS, False),
+    "1.2.1": ({"firmware_version": "1.2.1", "fpga_version": "126", "core_version": "1.50"}, KERNALS[1:], True),
+}
+# machine:input's key names by matrix position (CIA1 port A bit x 8 + port B bit), and what the KERNAL's decode
+# tables at $EB81 (plain) and $EBC2 (SHIFT) give GETIN for each; 01, 02 and 04 are SHIFT, C= and CTRL.
+INPUT_KEYS = ("inst_del return cursor_left_right f7 f1 f3 f5 cursor_up_down 3 w a 4 z s e left_shift "
+              "5 r d 6 c f t x 7 y g 8 b h u v 9 i j 0 m k o n plus p l minus period colon at comma "
+              "pound star semicolon clr_home right_shift equals arrow_up slash "
+              "1 arrow_left ctrl 2 space commodore q run_stop").split()
+DECODE_PLAIN = bytes.fromhex(
+    "140d1d8885868711 335741345a534501 3552443643465458 3759473842485556"
+    "39494a304d4b4f4e 2b504c2d2e3a402c 5c2a3b13013d5e2f 315f043220025103")
+DECODE_SHIFTED = bytes.fromhex(
+    "948d9d8c898a8b91 23d7c124dad3c501 25d2c426c3c6d4d8 27d9c728c2c8d5d6"
+    "29c9ca30cdcbcfce dbd0ccdd3e5bba3c a9c05d93013dde3f 215f0422a002d183")
+SHIFTS = {"left_shift", "right_shift"}
 JIFFY_AT, JIFFY = 0xF7F5, 0x33       # what JiffyDOS has at $F7F5 and a stock Kernal does not
 SETTINGS = {
     "U64 Specific Settings": {"C64U Model": "Starlight Edition", "HDMI Scan Resolution": "PC 1024 x 768",
@@ -113,8 +138,9 @@ class FakeUltimate:
     def __init__(self, tr=None, *, password: str | None = None, f1_opens: bool = True,
                  power_items: list[str] | None = None, time_scale: float = 0.02, ignores_power: bool = False,
                  info: dict | None = None, telnet: bool = True, system_mode: str = "NTSC", ignores_mode: bool = False,
-                 configs: bool = True):
+                 configs: bool = True, firmware: str = "1.1.0"):
         self.tr = tr
+        versions, self.kernal_presets, self.input_route = FIRMWARES[firmware]
         self.system_mode = system_mode              # System Mode as the machine runs it
         self.saved_mode = system_mode               # the one in flash: back after a power cycle
         self.ignores_mode = ignores_mode            # answers the PUT and stays in its standard
@@ -125,7 +151,10 @@ class FakeUltimate:
         self.power_items = list(POWER if power_items is None else power_items)
         self.time_scale = time_scale
         self.ignores_power = ignores_power       # chooses Power Cycle and stays up
-        self.info = dict(INFO if info is None else info)
+        self.info = {**INFO, **versions} if info is None else dict(info)
+        self.held: set[str] = set()                 # machine:input's held keys, by name
+        self.restores: list[tuple[str, ...]] = []   # each RESTORE tap, with the keys down in it
+        self.inputs: list[dict] = []                # every machine:input event applied
         self.telnet = telnet                      # False: the Telnet Service is off, nothing listens on its port
         self.up = True                            # REST and telnet answer
         self.latched = False                      # powered off until the button
@@ -306,7 +335,7 @@ class FakeUltimate:
         if (category, item) == ("U64 Specific Settings", "System Mode"):
             return {"current": self.system_mode, "values": list(SYSTEM_MODES), "default": "PAL"}
         if (category, item) == ("C64 and Cartridge Settings", "Kernal ROM"):
-            return {"current": self.settings[category][item], "presets": list(KERNALS), "default": ""}
+            return {"current": self.settings[category][item], "presets": list(self.kernal_presets), "default": ""}
         if item in self.settings[category]:
             return {"current": self.settings[category][item], "default": self.settings[category][item]}
         return None
@@ -329,6 +358,51 @@ class FakeUltimate:
         """``machine:reboot``: the Kernal ROM setting loaded, then the C64 reset."""
         self._load_kernal(self.settings["C64 and Cartridge Settings"]["Kernal ROM"])
         self.reset()
+
+    # -- machine:input ------------------------------------------------------------------------
+
+    def input(self, events: object) -> str | None:
+        """``POST machine:input``'s events, checked whole before any is
+        applied as the firmware does: the error it would answer, or None."""
+        if not isinstance(events, list) or not 1 <= len(events) <= 64:
+            return "events must be a list of 1 to 64 events"
+        for e in events:
+            if not isinstance(e, dict) or e.get("kind") not in ("keyboard", "release_all"):
+                return f"unsupported event {e!r}"
+            if e["kind"] == "keyboard":
+                names, transition = e.get("inputs"), e.get("transition")
+                if transition not in ("press", "release", "tap"):
+                    return f"unknown transition {transition!r}"
+                if not isinstance(names, list) or not 1 <= len(names) <= 8 or len(set(names)) != len(names):
+                    return "inputs must be 1 to 8 distinct key names"
+                for name in names:
+                    if name not in INPUT_KEYS and not (name == "restore" and transition == "tap"):
+                        return f"unknown or misplaced key {name!r}"
+        for e in events:
+            self.inputs.append(e)
+            if e["kind"] == "release_all":
+                self.held.clear()
+            elif e["transition"] == "press":
+                self.held.update(e["inputs"])
+            elif e["transition"] == "release":
+                self.held.difference_update(e["inputs"])
+            else:
+                self._tap(e["inputs"])
+        return None
+
+    def _tap(self, names: list[str]) -> None:
+        keys = [n for n in names if n != "restore"]
+        if "restore" in names:
+            self.restores.append(tuple(sorted({*keys, *self.held})))
+            return
+        down = {*keys, *self.held}
+        shifted = bool(down & SHIFTS)
+        for name in keys:
+            if name in SHIFTS or name in ("commodore", "ctrl"):
+                continue
+            code = (DECODE_SHIFTED if shifted else DECODE_PLAIN)[INPUT_KEYS.index(name)]
+            if self.tr is not None:
+                self.tr.press_keys(bytes([code]))
 
     # -- the telnet menu ---------------------------------------------------------------------
 
@@ -383,6 +457,19 @@ class _Http(BaseHTTPRequestHandler):
             self._reply(200, {"errors": []})
         elif (method, path) == ("GET", "/v1/machine:readmem"):
             self._readmem(query)
+        elif (method, path) == ("PUT", "/v1/machine:writemem"):
+            self._writemem(query)
+        elif path == "/v1/machine:input" and ult.input_route and method in ("GET", "POST"):
+            if method == "POST":
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                    error = ult.input(body.get("events") if isinstance(body, dict) else None)
+                except ValueError:
+                    error = "the body is not JSON"
+                if error:
+                    self._reply(400, {"errors": [error]})
+                    return
+            self._reply(200, {"keyboard": sorted(ult.held), "errors": []})
         elif (method, path) == ("PUT", "/v1/machine:reboot"):
             ult.reboot()
             self._reply(200, {"errors": []})
@@ -428,6 +515,18 @@ class _Http(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _writemem(self, query: dict) -> None:
+        """``machine:writemem``'s PUT form: 1 to 128 bytes in ``data`` as hex."""
+        ult: FakeUltimate = self.server.ult  # type: ignore[attr-defined]
+        try:
+            address, data = int(query["address"], 16), bytes.fromhex(query["data"])
+            assert 0 <= address and 1 <= len(data) <= 128 and address + len(data) <= 65536
+        except (KeyError, ValueError, AssertionError):
+            self._reply(400, {"errors": ["Invalid address or data"]})
+            return
+        ult.memory[address:address + len(data)] = data
+        self._reply(200, {"address": f"{address:04x}-{address + len(data) - 1:04x}", "errors": []})
+
     def _configs(self, method: str, parts: list[str], query: dict) -> None:
         """The configs route as firmware 1.1.0 answers it, for the one
         category the fake has; names are matched exactly, not as patterns."""
@@ -461,6 +560,9 @@ class _Http(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:
         self._serve("PUT")
+
+    def do_POST(self) -> None:
+        self._serve("POST")
 
 
 class _Telnet(socketserver.BaseRequestHandler):

@@ -123,7 +123,7 @@ reply:
 
 | When | Capabilities |
 |---|---|
-| it answers | `keys_hw`, `keys_kernal`, `nmi` |
+| it answers | `keys_hw`, `keys_kernal`, `nmi` (a C64 Ultimate with `machine:input` has them from its REST) |
 | `tod` is fitted | `tod_select` |
 | `menu` is fitted | `tr_button` |
 | `alt` is fitted | `tr_alt` |
@@ -139,10 +139,12 @@ What the suite does with it:
 - **Keys.** The `keys` fixture presses keys by DMA on a TR+ and through the
   keyboard board's matrix elsewhere, so the menu tests run on a plain TR;
   `--caps-mask dma` sends a TR+'s keys through the keyboard board too.
-  The `kbd` fixture is the board itself, for real keys on any TR: holds by
+  The `hw_keys` fixture is real keys on the matrix on any TR: holds by
   matrix position (`Matrix.RUN_STOP` and the rest in
-  `treadmill/c64/keys.py`) and RESTORE. After the test it lets go of
-  anything still held and sets the TOD rate back.
+  `treadmill/c64/keys.py`) and RESTORE, from the keyboard board, else from a
+  C64 Ultimate's REST. After the test it lets go of anything still held and
+  sets the TOD rate back. The `kbd` fixture is the board itself, for its
+  other outputs.
 - **Reset.** `board.ext_reset()` pulls the C64's /RESET without the TR.
   When a TR+ can sense the reset, the recovery ladder tries it after the
   TR's own reset and before a USB reboot, so a TR+ in a handler that
@@ -243,6 +245,20 @@ external-reset tests use it as they use the keyboard board's. An Ultimate
 that doesn't answer takes both away, and the reason shows where the
 keyboard board's would.
 
+When the Ultimate's REST also answers `machine:input` (a C64 Ultimate from
+firmware 1.2.0, an Ultimate 64 from 3.15), the station gets `keys_hw`,
+`keys_kernal` and `nmi` with no keyboard board: keys on the C64's matrix,
+held or tapped, and RESTORE (`U64Keys` in `treadmill/c64/keys.py`). A key
+is one queued tap, with SHIFT in the same tap where the code needs it, so
+about ten keys a second. Where a keyboard board answers too, its keys come
+first. Firmware without the route leaves the three off, and run.json's
+`station.u64.keys_problem` and the skips say why. The Ultimate can take C=
+held at a RESTORE as its own menu button, so a test leaves C= out of one.
+Updating an Ultimate's firmware puts its settings back to their defaults
+and turns its network services off: turn Web Remote Control (and Telnet,
+for the Power Cycle) back on at the machine, then set the TeensyROM's
+settings again; the settings check at the next open names any that differ.
+
 When the station file gives such a machine `region = "switchable"`, the
 station gets `region_switch` too. The Ultimate's System Mode setting
 (`U64 Specific Settings` in its configs API) is set to `PAL` or `NTSC` over
@@ -342,8 +358,8 @@ drives over USB (`handlers/`: TR BASIC's
 TPUT and TGET, which needs `--attended` until the test types its SYS
 through the keyboard board, and an ASID stream the C64's reads are logged
 against, which needs `pip install -e .[midi]`), and what the suite relies
-on the keyboard board for (`keyboard/`: real keys, an external reset, the
-region switch). A test names what it needs
+on the keyboard board or an Ultimate's REST for (`keyboard/`: real keys,
+holds and RESTORE, an external reset, the region switch). A test names what it needs
 (`@pytest.mark.needs("keys_kernal")`, `needs_fw("Dbg_SerTimChg")`) and skips with the reason when the station or the
 build lacks it; `--caps-mask dma,keys_kernal` takes capabilities away to prove
 the plain-TR tier on a richer station, and `--fw-defines` names the defines a
@@ -394,7 +410,9 @@ unless `exact=True` and DMA is allowed; every read is cross-checked against
 DMA where both exist), `screen_now` (for a test that switches the video
 standard: a function that returns a screen channel for the standard the
 board runs now), `menu` (the main menu driver), `keys` (DMA on a TR+, else
-the keyboard board), `kbd` (the keyboard board itself), `dbg` (the
+the matrix), `hw_keys` (real keys on the matrix, with holds and RESTORE: the
+keyboard board, else a C64 Ultimate's REST), `kbd` (the keyboard board
+itself), `dbg` (the
 debug letters, gated on the build's defines), `programs("hello")` (an
 assembled C64 program, or a raw payload a test writes in by DMA), `sd_card`
 and `sd_fixtures` (the generated type set, on the card), `goldens` (`goldens.check(read, "menu/root")`), `artifacts` (the
@@ -1131,7 +1149,8 @@ Setting it up, once:
 a test session does (the firmware under test prepared, the rig held, the
 board at the menu unless `--as-is`) and runs the script as `__main__` with
 these names as globals: `session`, `station`, `board`, `link`, `screen`,
-`menu`, `keys`, `kbd` (the keyboard board, or None), `dbg`, `video`,
+`menu`, `keys`, `hw_keys` (matrix keys with holds and RESTORE, or None),
+`kbd` (the keyboard board, or None), `dbg`, `video`,
 `firmware`, `artifacts` (a folder of the run to write into), `run_dir`,
 `log`. A `result` the script leaves is reported (`--json` returns it), and
 what the board and the keyboard board said meanwhile lands in the run's

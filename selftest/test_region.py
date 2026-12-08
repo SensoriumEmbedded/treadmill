@@ -144,12 +144,13 @@ def test_run_region_both_is_two_runs_one_per_standard(kb_lab: Path, capsys):  # 
 def test_the_keyboard_hardware_tests_pass_against_the_fakes(kb_lab: Path, capsys):  # noqa: F811
     """tests/keyboard on the fake TR+ and keyboard board: real keys move the
     menu, an external reset brings it back from the menu and from TR BASIC,
-    and the Kawari goes to PAL and back to NTSC."""
+    and the Kawari goes to PAL and back to NTSC. The holds and RESTORE skip:
+    the fake C64 runs no KERNAL scan and takes no NMI."""
     code = main(["run", "--station", "kb", "--tests", "tests/keyboard", "--reports", str(kb_lab / "reports"),
                  "--json", "--", *QUIET])
     out, err = capsys.readouterr()
     run = json.loads(out)
-    assert code == EXIT_OK and run["summary"] == {"passed": 4}, run["tests"]
+    assert code == EXIT_OK and run["summary"] == {"passed": 4, "skipped": 2}, run["tests"]
 
 
 def test_run_tests_sends_region_both_to_run_regions(lab: Path):  # noqa: F811

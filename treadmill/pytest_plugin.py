@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from treadmill.board import Board, Wedged
-from treadmill.c64.keys import Keys
+from treadmill.c64.keys import HwKeys, Keys, U64Keys
 from treadmill.errors import EXIT_NO_STATION, EXIT_USAGE
 from treadmill.c64.menu import MenuDriver
 from treadmill.firmware.prepare import FirmwareError, FirmwareRun, prepare_firmware, primary_checkout
@@ -36,7 +36,7 @@ from treadmill.report import (
 )
 from treadmill.session import (  # noqa: F401
     FAKE_ENV, dbg_for, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate, guard_settings,
-    keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
+    hw_keys_for, keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
 )
 from treadmill.station.u64settings import SettingsDrift, set_kernal
 from treadmill.station.power import PowerUnavailable
@@ -45,7 +45,7 @@ from treadmill.station import ConfigError, load_station
 from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigBusy, RigLock
-from treadmill.station.model import KEYBOARD_CAPS, unknown_caps
+from treadmill.station.model import KEYBOARD_CAPS, U64_INPUT_CAPS, unknown_caps
 
 RUN_ATTR = "_treadmill_run"          # the RunDir on the pytest config, for hooks and fixtures alike
 FAKE_ATTR = "_treadmill_fake"
@@ -313,6 +313,8 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
         _log(f"[power] off: {b.power_problem}")
     if b.u64_problem:
         _log(f"[u64] the C64 Ultimate's REST is off: {b.u64_problem}")
+    elif b.u64_input_problem and b.kbd is None:
+        _log(f"[u64] no matrix keys through the C64 Ultimate: {b.u64_input_problem}")
     try:
         guard_settings(b, _log, on_refusal=b.close)
     except SettingsDrift as e:
@@ -553,13 +555,30 @@ def keys(at_menu: Board) -> Keys:
 
 
 @pytest.fixture
+def hw_keys(at_menu: Board) -> HwKeys | U64Keys:
+    """Real keys on the C64's matrix, with holds and RESTORE, on any TR: the
+    keyboard board's, else a C64 Ultimate's ``machine:input``. After the
+    test whatever is still held is let go before the menu is checked, and
+    the keyboard board's TOD line goes back to the station's rate."""
+    keys = hw_keys_for(at_menu)
+    if keys is None:
+        pytest.skip(_lacks(at_menu, ["keys_hw"]))
+    yield keys
+    keys.release_all()
+    if isinstance(keys, HwKeys):
+        at_menu.apply_tod()
+
+
+@pytest.fixture
 def kbd(at_menu: Board) -> KeyboardBoard:
-    """The station's keyboard board, for real matrix keys, holds, RESTORE and
-    its other outputs on any TR. After the test, ``A`` lets go of whatever
-    it still holds before the menu is checked, and the TOD line goes back to
-    the station's rate."""
+    """The station's keyboard board, for its own outputs on any TR. After
+    the test, ``A`` lets go of whatever it still holds before the menu is
+    checked, and the TOD line goes back to the station's rate. Matrix keys
+    that may come from an Ultimate as well are ``hw_keys``."""
     if not at_menu.station.has("keys_hw"):
         pytest.skip(_lacks(at_menu, ["keys_hw"]))
+    if at_menu.kbd is None:
+        pytest.skip(f"station {at_menu.station.id} has no keyboard board open; its keys come from the Ultimate")
     yield at_menu.kbd
     at_menu.kbd.abort()
     at_menu.apply_tod()
@@ -679,13 +698,16 @@ def pytest_runtest_makereport(item: pytest.Item, call):
 def _lacks(board: Board, missing: list[str]) -> str:
     """The skip reason for capabilities the station lacks, with why the
     keyboard board's are off when it did not open."""
-    why = ""
+    whys = []
     if board.kbd_problem and KEYBOARD_CAPS.intersection(missing):
-        why = f" (keyboard board: {board.kbd_problem})"
-    elif board.power_problem and "power" in missing:
-        why = f" (power: {board.power_problem})"
-    elif board.u64_problem and {"u64_api", "ext_reset", "region_switch"}.intersection(missing):
-        why = f" (C64 Ultimate: {board.u64_problem})"
+        whys.append(f"keyboard board: {board.kbd_problem}")
+    if board.power_problem and "power" in missing:
+        whys.append(f"power: {board.power_problem}")
+    if board.u64_problem and {"u64_api", "ext_reset", "region_switch", *U64_INPUT_CAPS}.intersection(missing):
+        whys.append(f"C64 Ultimate: {board.u64_problem}")
+    elif board.u64_input_problem and U64_INPUT_CAPS.intersection(missing):
+        whys.append(f"C64 Ultimate: {board.u64_input_problem}")
+    why = f" ({'; '.join(whys)})" if whys else ""
     return f"station {board.station.id} lacks {', '.join(missing)}{why}"
 
 

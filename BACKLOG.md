@@ -884,3 +884,18 @@ cost or a wart with a known, small fix.
    and two earlier commits on 2026-12-03 and passed the day before. Fix: a
    hang time the two-frame read cannot overrun, or the fake's clock started
    from the read's last frame.
+83. **medium** Generic cartridges launch beside whatever Special IO the
+   station has saved. A CRT of hardware type 0 has no IO handler of its
+   own, so the TeensyROM loads the saved Special IO setting beside it
+   (General_Usage.md, "Selecting and associating Special IO"). The game
+   probe (`treadmill/probes/game.py`) and vicrom (`vicrom.a`, an 8K
+   Ultimax image) launch such cartridges, and `treadmill sweep` sets
+   Special IO only for the REU probes and krread (`treadmill/cli.py`). On
+   a C128 in 64 mode (NTSC, 2026-12-07) Jupiter Lander ran with the 512KB
+   REU beside it in every sample of a boot hang after a TR reset, on 0.9
+   and the 0.9.1 beta, from a setting not chosen for the test, so the game
+   alone was never tested; the station's earlier vicrom runs may carry an
+   REU too. Fix: the game probe, vicrom and the scripts that launch a game
+   set Special IO to None through `Settings.special_io("None")`, as
+   `scripts/2026-11-20-ksense-host-dma.py` does, and the record carries
+   the Special IO a launch ran with.

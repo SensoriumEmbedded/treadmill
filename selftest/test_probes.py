@@ -863,11 +863,12 @@ def test_krread_keeps_the_first_read_apart_from_the_verdict(fake_station, tmp_pa
 def test_a_krread_that_stops_partway_fails_as_a_collapse(fake_station, tmp_path: Path):
     """Counts read off the screen: passes that stop partway through a clean
     sample fail it as a collapse. A read of the screen takes two frames that
-    agree, so the C64 runs longer before it hangs, and the sample is longer."""
+    agree, so the hang's clock starts at the second, where the sample's first
+    read ends: on a busy host those two frames can take longer than the hang."""
     fake, board, dbg = fake_station
     fake.special_io, fake.kernal_file = "Kernal Replace", "SD://treadmill/krprobe.bin"
     fake.knobs["x"] = 0
-    fake.faults.update(hangs_partway_above={"k": 45}, hang_after_s=0.6)
+    fake.faults.update(hangs_partway_above={"k": 45}, hang_after_s=0.6, hang_from_count=2)
     probe = _krread(fake, board, tmp_path)
     probe.dwell = 1.5
     probe.setup()

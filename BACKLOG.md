@@ -873,7 +873,13 @@ cost or a wart with a known, small fix.
    silence a TR+ as vicrom-high does (59). The released `nS_VICStart` and
    `nS_RWnReady` were settled without it. Fix: rebase it onto main, check
    the registers on one TR+, then one review and the full suite.
-80. **low** A krread self-test fails when the host is busy.
+80. **closed 2026-12-04, with the hang's clock started where the first
+   read ends.** The fake's partway hang starts its clock at the
+   `faults["hang_from_count"]`th count past the value (`FakeBoard.until()`
+   in `selftest/fake_board.py`), and the krread test starts it at the
+   second frame, where the probe's first read ends, so a slow read on a
+   busy host no longer lands after the hang. The item as it was: A krread
+   self-test fails when the host is busy.
    `test_a_krread_that_stops_partway_fails_as_a_collapse`
    (`selftest/test_probes.py`) has the fake C64 hang 0.6 s after the probe
    first counts it past the value, and expects passes before the hang. The

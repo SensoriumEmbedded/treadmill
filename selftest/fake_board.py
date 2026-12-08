@@ -297,6 +297,7 @@ class FakeBoard:
     sprite_window: tuple | None = None
     ultimax_since: float | None = None
     vic_stops: float | None = None       # when vicrom's frame count stopped (until)
+    vic_stops_counted: int = 0
     vicrom_high: bool = False           # vicrom-high: its screen and sprites read while Phi2 is high
     vicread: IdRead | None = field(default=None, repr=False)    # vicrom-cpu/-high: the CPU's ROMH reads
     game: bool = False                   # a game: an Ultimax picture with a cell that moves on its own
@@ -382,7 +383,7 @@ class FakeBoard:
             self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = page
             self.memory[0xD018] = 0x1C
             self.ultimax_since = time.monotonic()
-            self.vic_stops = None
+            self.vic_stops, self.vic_stops_counted = None, 0
         elif name.startswith(("vicrom", "game")):
             self.vicrom_high = "high" in path.lower()
             self.vicread = IdRead(time.monotonic()) if "-" in path.rsplit("/", 1)[-1] else None
@@ -391,7 +392,7 @@ class FakeBoard:
             self.memory[0xD018] = 0x1C
             self.memory[0x0F04] = 0x5A
             self.ultimax_since = time.monotonic()
-            self.vic_stops = None
+            self.vic_stops, self.vic_stops_counted = None, 0
         if "reuloop" in name or "cpuwatch" in name or "reureadback" in name:
             self.c64loop = C64Loop(time.monotonic(), needs_reu="cpuwatch" not in name,
                                    collapse_ns=self.faults.get("reu_collapse_ns"),
@@ -690,12 +691,19 @@ class FakeBoard:
     def until(self, loop, attr: str = "stops") -> float:
         """Now, or when ``loop`` hung: past a value of faults["hangs_partway_above"]
         ({letter: value}) a program hangs faults["hang_after_s"] (HANG_AFTER_S)
-        after it is first counted there, and stays hung until it is launched
-        again, as a C64 that hangs partway through a sample does."""
+        after the faults["hang_from_count"]th time (1) it is counted there,
+        and stays hung until it is launched again, as a C64 that hangs partway
+        through a sample does. A count is a call here: for regread and
+        menuread a memory read or a ``t`` command, for krread those and each
+        frame of its counters, for vicrom a memory read only. The ``t`` that
+        moves the knob past the value is not one: it counts before the move."""
         now = time.monotonic()
         past = self.faults.get("hangs_partway_above") or {}
         if getattr(loop, attr) is None and any(self.knobs[k] > v for k, v in past.items()):
-            setattr(loop, attr, now + self.faults.get("hang_after_s", HANG_AFTER_S))
+            counted = getattr(loop, attr + "_counted", 0) + 1
+            setattr(loop, attr + "_counted", counted)
+            if counted >= self.faults.get("hang_from_count", 1):
+                setattr(loop, attr, now + self.faults.get("hang_after_s", HANG_AFTER_S))
         stops = getattr(loop, attr)
         return now if stops is None else min(now, stops)
 

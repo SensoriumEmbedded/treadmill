@@ -4,6 +4,7 @@ matrix taps, holds and RESTORE as events, the probe at open that grants
 keyboard board and the Ultimate, and the menu moved by the Ultimate's keys."""
 
 import json
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,8 @@ from treadmill.c64.keys import (
     KERNAL_PLAIN, MODIFIERS, KernalKeys, KeysUnavailable, Matrix, U64Keys, _NAMED, matrix_keys, typed_text,
 )
 from treadmill.cli import EXIT_OK, main
-from treadmill.session import FAKE_U64_FW_ENV, hw_keys_for, keys_for
+import treadmill.session as session_module
+from treadmill.session import FAKE_U64_FW_ENV, hw_keys_for, keys_for, open_linkless
 from treadmill.station.u64 import MATRIX_KEYS, U64Error
 
 # Every code typed_text gives the keyboard board a key for: REST keys cover the same set.
@@ -165,3 +167,53 @@ def test_the_menu_moves_by_the_ultimate_s_keys(u64_lab: Path, monkeypatch, capsy
     assert payload["summary"]["passed"] >= 4, payload["tests"]
     station = json.loads((Path(payload["run_dir"]) / "run.json").read_text(encoding="utf-8"))["station"]
     assert station["u64"]["keys"] is True and station["u64"]["keys_problem"] is None
+
+
+def _made_ultimates(monkeypatch) -> list:
+    """The fake Ultimates a link-less open starts, to look at after it closed."""
+    made, real = [], session_module.fake_ultimate
+    monkeypatch.setattr(session_module, "fake_ultimate", lambda st, tr=None: made.append(real(st, tr)) or made[-1])
+    return made
+
+
+def test_a_linkless_c64u_presses_keys_through_the_ultimate(u64_lab: Path, monkeypatch, tmp_path: Path, capsys):
+    """No keyboard board and no TR: ``--no-link`` gets the keys a linked
+    session would, minus DMA's, which are the Ultimate's ``machine:input``."""
+    monkeypatch.setenv(FAKE_U64_FW_ENV, "1.2.1")
+    made = _made_ultimates(monkeypatch)
+    script = tmp_path / "u.py"
+    script.write_text(textwrap.dedent("""
+        keys.press(b"RUN")
+        result = {"keys": type(keys).__name__, "hw_keys": type(hw_keys).__name__, "kbd": kbd,
+                  "caps": sorted(station.caps)}
+    """), encoding="utf-8")
+    code = main(["exec", "--station", "u", "--no-link", "--reports", str(u64_lab / "reports"), "--json", str(script)])
+    out, err = capsys.readouterr()
+    assert code == EXIT_OK, err
+    payload = json.loads(out)
+    result = payload["result"]
+    assert result["keys"] == "U64Keys" and result["hw_keys"] == "U64Keys" and result["kbd"] is None
+    assert {"keys_hw", "keys_kernal", "nmi", "u64_api", "ext_reset"} <= set(result["caps"])
+    assert not {"serial", "dma"} & set(result["caps"])
+    assert [e["inputs"] for e in made[0].inputs] == [["r"], ["u"], ["n"]]
+    u64 = json.loads((Path(payload["run_dir"]) / "run.json").read_text(encoding="utf-8"))["station"]["u64"]
+    assert u64["open"] and u64["keys"] is True and u64["fw"] == "1.2.1"
+    assert made[0]._http.socket.fileno() == -1, "the session's close stops its Ultimate"
+
+
+def test_a_linkless_ultimate_without_the_route_has_no_keys_and_says_why(u64_lab: Path):
+    with open_linkless("u", video=False, log=lambda line: None) as ls:
+        assert ls.keys() is None and ls.hw_keys() is None and not ls.station.has("keys_hw")
+        assert ls.u64 is not None and ls.u64_input_problem.startswith("its firmware 1.1.0 has no machine:input")
+
+
+def test_a_linkless_ultimate_that_does_not_answer_takes_its_caps_away(u64_lab: Path, monkeypatch):
+    def deaf(station, tr=None):
+        u = FakeUltimate().start()
+        u.up = False
+        return u
+
+    monkeypatch.setattr(session_module, "fake_ultimate", deaf)
+    with open_linkless("u", video=False, log=lambda line: None) as ls:
+        assert ls.u64 is None and ls.u64_problem and ls.keys() is None
+        assert not {"u64_api", "ext_reset", "region_switch", "keys_hw"} & set(ls.station.caps)

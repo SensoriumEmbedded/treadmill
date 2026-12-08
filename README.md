@@ -1158,12 +1158,20 @@ folder like a test's. `treadmill shell --station <id>` gives the same names
 at a prompt. `scripts/example.py` is a ten-line example.
 
 `--no-link` (on `exec` and `shell`) opens the station without its
-TeensyROM: the rig held, the capture and the keyboard board open. `board`,
-`link`, `menu`, `dbg` and `firmware` are None, `screen` reads video with
-the stored calibration, and `keys` presses through the keyboard board. It
-takes no firmware options. It is for a machine whose TeensyROM does not
-answer on USB, such as a TR+ running an extension host, and for the
-keyboard board's own script.
+TeensyROM: the rig held, the capture, the keyboard board and a C64
+Ultimate's REST open. `board`, `link`, `menu`, `dbg` and `firmware` are
+None. `keys` and `hw_keys` are the keys a linked session gets minus DMA's:
+the keyboard board's, else the Ultimate's `machine:input` (firmware 1.2.0
+or later); `run.json` records the Ultimate as a linked run does. `screen`
+reads video with the stored calibration and glyph bank for the standard
+the C64 runs, which with no TR banner comes from the Ultimate's System
+Mode, else the machine's fixed region in the registry, else `--region
+PAL|NTSC`, which here states the standard and switches nothing. A Kawari
+says neither, so it reads a standard's files only with `--region`; a
+`--region` the machine contradicts is refused. It takes no firmware
+options. It is for a machine whose TeensyROM does not answer on USB, such
+as a TR+ running an extension host, and for the keyboard board's own
+script.
 
 From Python, `treadmill.session.open_station("<id>")` returns the same
 session (`board`, `link`, `screen_channel()`, `menu()`, `keys()`, `dbg()`,

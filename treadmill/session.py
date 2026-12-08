@@ -9,7 +9,7 @@ the same helpers, so a test and a script see one behavior. With
 ``TREADMILL_FAKE_BOARD`` set, the station is the self-tests' fake board and
 its rendered screen, so every way in works with no hardware.
 ``open_linkless()`` opens a station without its TeensyROM (``--no-link``):
-the rig lock, the capture and the keyboard board.
+the rig lock, the capture, the keyboard board and the C64 Ultimate's REST.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from treadmill.board import Board, open_keyboard
 from treadmill.c64.keys import HwKeys, KernalKeys, Keys, U64Keys
 from treadmill.c64.menu import MenuDriver
+from treadmill.errors import EXIT_USAGE, TreadmillError
 from treadmill.link import DebugCommands, LinkError, TransportError
 from treadmill.link.state import MENU_READY
 from treadmill.observe.calibrate import (
@@ -34,6 +35,8 @@ from treadmill.station import Station, load_station
 from treadmill.station.config import data_dir
 from treadmill.station.kbd import KeyboardBoard
 from treadmill.station.lock import RigLock
+from treadmill.station.region import STANDARDS
+from treadmill.station.u64 import U64, U64Error
 
 if TYPE_CHECKING:
     from treadmill.firmware.prepare import FirmwareRun
@@ -545,9 +548,10 @@ def open_station(station_id: str, *, attended: bool = False, video: bool = True,
 @dataclass
 class LinklessSession:
     """A station opened without its TeensyROM (``--no-link``): the rig held,
-    the capture and the keyboard board open, for a script about the machine
-    or the keyboard board itself. The screen reads video only, from the
-    stored calibration, since making one needs the TR's menu."""
+    the capture, the keyboard board and the C64 Ultimate's REST open, for a
+    script about the machine or the keyboard board itself. The screen reads
+    video only, from the stored calibration, since making one needs the
+    TR's menu. The ``u64`` fields are ``Board``'s, for the same record."""
     station: Station
     lock: RigLock
     kbd: KeyboardBoard | None
@@ -555,6 +559,11 @@ class LinklessSession:
     video: FrameSource | None
     calibration: Calibration | None
     bank: GlyphBank | None
+    u64: U64 | None = None
+    u64_problem: str | None = None
+    u64_input_problem: str | None = None
+    u64_info: dict = field(default_factory=dict)
+    close_hooks: list = field(default_factory=list)
 
     @property
     def has_video(self) -> bool:
@@ -578,7 +587,11 @@ class LinklessSession:
                 if self.kbd is not None:
                     self.kbd.close()
             finally:
-                self.lock.release()
+                try:
+                    for hook in self.close_hooks:
+                        hook()
+                finally:
+                    self.lock.release()
 
     def __enter__(self):
         return self
@@ -587,45 +600,119 @@ class LinklessSession:
         self.close()
 
 
+class LinklessUsage(TreadmillError):
+    code = EXIT_USAGE
+
+
+def open_linkless_u64(ls: LinklessSession, factory=None) -> None:
+    """The C64 Ultimate the rig names, as ``Board.open_u64`` opens it: its
+    REST, its ``machine:input`` keys when the route answers, and without
+    either the reason. ``factory`` replaces the client (the self-tests)."""
+    rig = ls.station.rig
+    if not rig.u64_url:
+        return
+    client = factory() if factory is not None else U64(rig.u64_url, rig.u64_password)
+    try:
+        ls.u64_info = client.info()
+    except U64Error as e:
+        ls.u64_problem = str(e)
+        return
+    ls.u64 = client
+    ls.u64_input_problem = client.input_problem()
+    if ls.u64_input_problem is None:
+        ls.station = ls.station.with_u64_input(True)
+
+
+def linkless_standard(ls: LinklessSession, stated: str | None, log=print) -> str | None:
+    """The standard the C64 runs, with no TR banner to report it: the C64
+    Ultimate's System Mode, else the registry's fixed region, else the one
+    ``stated`` (``--region``). A Kawari is told only by ``stated``: its
+    registry region is not what the keyboard board's ``V`` last left, and
+    its J1 does not say either, since J1 open gives whatever model the
+    Kawari last saved (backlog 56). A stated one that differs from what the
+    machine says is refused."""
+    known = source = None
+    if ls.u64 is not None:
+        try:
+            mode = ls.u64.system_mode()
+        except U64Error as e:
+            log(f"[u64] System Mode: {e}")
+            mode = None
+        if mode in STANDARDS:
+            known, source = mode, "the C64 Ultimate's System Mode"
+        elif mode is not None:
+            log(f"[u64] System Mode {mode} is neither PAL nor NTSC; the standard is unknown")
+            source = f"the C64 Ultimate's System Mode {mode}"
+    region = ls.station.machine.region.upper()
+    if source is None and region in STANDARDS and not ls.station.machine.has_kawari:
+        known, source = region, f"machine {ls.station.machine.id}'s registry region"
+    stated = stated.upper() if stated else None
+    if stated is not None and stated not in STANDARDS:
+        raise LinklessUsage(f"video standard {stated!r}; PAL or NTSC")
+    if stated is not None and source is not None and stated != known:
+        raise LinklessUsage(f"--region {stated} with --no-link states the standard the C64 runs, and it runs "
+                            f"{known or 'neither PAL nor NTSC'} by {source}; without the TR it is not switched")
+    if known is None and stated is not None:
+        known, source = stated, "--region"
+    if known is not None:
+        log(f"[video] standard {known}, from {source}")
+    return known
+
+
 def open_linkless(station_id: str, *, video: bool = True, chargen: str | None = None,
-                  caps_mask: set[str] | frozenset[str] = frozenset(), log=print) -> LinklessSession:
-    """Lock the rig and open the station's keyboard board and capture, never
-    its TeensyROM. The capabilities are the rig's and the keyboard board's:
-    no ``serial``, and no ``video`` or ``screen`` unless a stored calibration
-    fits the frames."""
+                  caps_mask: set[str] | frozenset[str] = frozenset(), standard: str | None = None,
+                  log=print) -> LinklessSession:
+    """Lock the rig and open the station's keyboard board, C64 Ultimate and
+    capture, never its TeensyROM. The capabilities are the rig's, the
+    keyboard board's and the Ultimate's: no ``serial`` and no DMA, and no
+    ``video`` or ``screen`` unless a stored calibration fits the frames.
+    The keys are a linked session's minus DMA: the keyboard board's, else
+    the Ultimate's ``machine:input``. The calibration and bank are the
+    ones for the standard ``linkless_standard`` finds; ``standard`` states
+    it where the machine cannot tell it (``--region``)."""
     station = load_station(station_id)
     lock = RigLock(station.rig.id, wait=5.0).acquire()
-    kbd = src = None
+    session = None
     try:
         fake = fake_requested()
         kbd, problem = open_keyboard(station, fake_keyboard(station) if fake else None, discover=not fake)
         if kbd is not None:
             station = station.with_keyboard(kbd.fitted)
+        session = LinklessSession(station, lock, kbd, problem, None, None, None)
         line = keyboard_line(kbd, problem)
         if line:
             log(line)
-        cal = bank = None
+        ultimate = fake_ultimate(station) if fake else None
+        if ultimate is not None:
+            session.close_hooks.append(ultimate.stop)
+        open_linkless_u64(session, ultimate.client if ultimate else None)
+        if session.u64_problem:
+            log(f"[u64] C64 Ultimate: {session.u64_problem}; going on without its REST")
+        elif session.u64_input_problem:
+            log(f"[u64] C64 Ultimate: {session.u64_input_problem}")
+        session.station = replace(session.station, standard=linkless_standard(session, standard, log))
         if video and not fake:
-            src = open_video(station, log)
+            session.video = src = open_video(session.station, log)
             if src is not None:
                 try:
-                    bank = load_bank(station, chargen, log=log)
-                    cal = stored_calibration(station, src, log=log)
-                    if cal is None:
+                    session.bank = load_bank(session.station, chargen, log=log)
+                    session.calibration = stored_calibration(session.station, src, log=log)
+                    if session.calibration is None:
                         log(f"[video] no stored calibration fits; video is off (treadmill calibrate --station "
                             f"{station.id} makes one from the TR's menu)")
                 except (CalibrationError, CaptureError, GlyphError) as e:
                     log(f"[video] {e}")
-        session = LinklessSession(station, lock, kbd, problem, src, cal, bank)
         removed = set(caps_mask) | {"serial"}
         if not session.has_video:
             removed |= {"video", "screen"}
-        session.station = station.masked(removed)
+        if session.station.rig.u64_url and session.u64 is None:
+            kbd_reset = kbd is not None and "reset" in (session.station.kbd_fitted or ())
+            removed |= {"u64_api", "region_switch"} if kbd_reset else {"u64_api", "region_switch", "ext_reset"}
+        session.station = session.station.masked(removed)
         return session
     except BaseException:
-        if src is not None:
-            src.close()
-        if kbd is not None:
-            kbd.close()
-        lock.release()
+        if session is not None:
+            session.close()
+        else:
+            lock.release()
         raise

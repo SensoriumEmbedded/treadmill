@@ -225,9 +225,10 @@ class HarnessOptions:
     no_video: bool = False
     caps_mask: str = ""
     to_menu: bool = True                       # bring the board to the menu before handing it over
-    no_link: bool = False                      # open the rig, the capture and the keyboard board, never the TR
+    no_link: bool = False                      # the rig, capture, keyboard board and C64 Ultimate, never the TR
     firmware: FirmwareOptions = field(default_factory=FirmwareOptions)
-    region: str | None = None                  # PAL | NTSC: switched first; a power cycle's ladder puts it back
+    region: str | None = None                  # PAL | NTSC: switched first; a power cycle's ladder puts it back;
+                                               # with no_link, the standard the C64 runs, never switched
 
 
 class HarnessUsage(TreadmillError):
@@ -271,8 +272,6 @@ class Harness:
         if opts.no_link and (asked.fw != "none" or asked.defines or asked.tag or asked.fw_defines):
             raise HarnessUsage("--no-link opens no TeensyROM, so it takes no firmware: leave out --fw, --define, "
                                "--tag and --fw-defines")
-        if opts.no_link and opts.region:
-            raise HarnessUsage("--region reads the standard back from the TeensyROM's banner: not with --no-link")
         self.run_dir = RunDir(Path(opts.reports).resolve())
         self.run_dir.meta.update({"command": self.name, **host_record(["treadmill", *sys.argv[1:]])})
         self._lock = RigLock(station.rig.id, wait=5.0).acquire()
@@ -343,10 +342,10 @@ class Harness:
         board.region = region
 
     def _open_linkless(self) -> None:
-        """``no_link``: the rig held, the capture and the keyboard board open, no TR."""
+        """``no_link``: the rig held, the capture, the keyboard board and the C64 Ultimate open, no TR."""
         mask = {c for c in self.opts.caps_mask.split(",") if c}
         self.linkless = ls = open_linkless(self.opts.station, video=not self.opts.no_video, caps_mask=mask,
-                                           log=self.log)
+                                           standard=self.opts.region, log=self.log)
         self.run_dir.meta["firmware"] = {"spec": "none", "no_link": True}
         self.run_dir.meta["station"] = describe_station(ls)
         self.run_dir.meta["board"] = None

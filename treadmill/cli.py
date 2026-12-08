@@ -1167,14 +1167,17 @@ def _harness_args(s: argparse.ArgumentParser) -> None:
                    help="do not bring the board to the menu first; take it as it is")
     s.add_argument("--region", type=str.upper, choices=("PAL", "NTSC"),
                    help="the video standard to work in, switched first (needs region_switch); default: the one "
-                        "the C64 runs now")
+                        "the C64 runs now. With --no-link, the standard the C64 runs, for a machine that cannot "
+                        "say (a Kawari); never switched, and refused when the machine says another")
     _firmware_args(s)
 
 
 def _no_link_arg(s: argparse.ArgumentParser) -> None:
     s.add_argument("--no-link", action="store_true",
-                   help="open the rig, the capture and the keyboard board but not the TeensyROM: board, link, "
-                        "menu and dbg are None, and the screen reads video from the stored calibration")
+                   help="open the rig, the capture, the keyboard board and a C64 Ultimate's REST but not the "
+                        "TeensyROM: board, link, menu and dbg are None, keys press through the keyboard board or "
+                        "the Ultimate, and the screen reads video from the stored calibration for the standard "
+                        "the Ultimate's System Mode, the registry's region or --region gives")
 
 
 def build_parser() -> argparse.ArgumentParser:

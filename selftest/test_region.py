@@ -13,15 +13,18 @@ import pytest
 from selftest.fake_board import start_fake_board
 from selftest.synth import frame_of, menu_like_screen
 from selftest.fake_kbd import FakeKeyboard
+from selftest.fake_u64 import FakeUltimate
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from selftest.test_station_keyboard import QUIET, kb_lab  # noqa: F401  (a station with a keyboard board)
+from selftest.test_u64 import u64_lab  # noqa: F401  (a C64U station)
 from treadmill.board import Board
 from treadmill.cli import EXIT_OK, EXIT_USAGE, main
 from treadmill.driver import HarnessUsage, RunOptions, run_tests
 from treadmill.link import Link
 from treadmill.link.trlink import NotAllowed
+import treadmill.session as session_module
 from treadmill.session import (
-    bank_path, find_bank, find_calibration, open_linkless, open_station, station_calibration_path,
+    LinklessUsage, bank_path, find_bank, find_calibration, open_linkless, open_station, station_calibration_path,
 )
 from treadmill.station import load_station
 from treadmill.station.kawari import set_standard
@@ -85,6 +88,86 @@ def test_a_station_opened_with_its_tr_knows_its_standard_and_sets_its_tod(kb_lab
 def test_a_station_opened_without_its_tr_leaves_the_tod_alone(kb_lab):  # noqa: F811
     with open_linkless("kb", video=False) as ls:
         assert ls.station.standard is None and _sent(ls.kbd, "T ") == []
+
+
+# -- the standard without the TR's banner ------------------------------------------------------
+
+def _with_ultimate(monkeypatch, **fake) -> None:
+    monkeypatch.setattr(session_module, "fake_ultimate", lambda st, tr=None: FakeUltimate(**fake).start())
+
+
+def test_a_linkless_c64u_reads_its_standard_from_the_system_mode(u64_lab, monkeypatch):  # noqa: F811
+    _with_ultimate(monkeypatch, system_mode="PAL")
+    said = []
+    with open_linkless("u", video=False, log=said.append) as ls:
+        assert ls.station.standard == "PAL" and "[video] standard PAL, from the C64 Ultimate's System Mode" in said
+        assert find_calibration(ls.station).name == "svideo-generic__c64u__PAL.json"
+        assert find_bank(ls.station).name == "svideo-generic__c64u__PAL.npz"
+    with open_linkless("u", video=False, standard="pal", log=said.append) as ls:
+        assert ls.station.standard == "PAL"
+
+
+def test_a_linkless_c64u_in_a_hybrid_mode_has_no_standard(u64_lab, monkeypatch):  # noqa: F811
+    """PAL-60 is neither standard's picture, and the registry's region is
+    not asked over what the Ultimate says."""
+    _with_ultimate(monkeypatch, system_mode="PAL-60")
+    said = []
+    with open_linkless("ufixed", video=False, log=said.append) as ls:
+        assert ls.station.standard is None
+        assert "[u64] System Mode PAL-60 is neither PAL nor NTSC; the standard is unknown" in said
+    with pytest.raises(LinklessUsage, match="runs neither PAL nor NTSC by the C64 Ultimate's System Mode PAL-60"):
+        open_linkless("ufixed", video=False, standard="NTSC", log=said.append)
+
+
+def test_a_linkless_c64u_whose_rest_does_not_answer_takes_the_registry_s_region(u64_lab, monkeypatch):  # noqa: F811
+    def deaf(station, tr=None):
+        u = FakeUltimate(system_mode="PAL").start()
+        u.up = False
+        return u
+
+    monkeypatch.setattr(session_module, "fake_ultimate", deaf)
+    with open_linkless("ufixed", video=False, log=lambda line: None) as ls:
+        assert ls.u64 is None and ls.station.standard == "NTSC"
+    with open_linkless("u", video=False, log=lambda line: None) as ls:
+        assert ls.station.standard is None, "a switchable machine's registry says nothing"
+
+
+def test_a_fixed_standard_machine_takes_the_registry_s_region_without_the_tr(lab):  # noqa: F811
+    said = []
+    with open_linkless("s1", video=False, log=said.append) as ls:
+        assert ls.station.standard == "NTSC" and "[video] standard NTSC, from machine bench's registry region" in said
+
+
+def test_a_kawari_s_standard_is_only_what_region_states(kb_lab):  # noqa: F811
+    """Its registry region is not what V last left, and J1 says only
+    which model, not which standard (backlog 56)."""
+    with open_linkless("kb", video=False, log=lambda line: None) as ls:
+        assert ls.station.standard is None
+    with open_linkless("kb", video=False, standard="PAL", log=lambda line: None) as ls:
+        assert ls.station.standard == "PAL" and _sent(ls.kbd, "V ") == []
+
+
+def test_exec_no_link_takes_region_as_the_standard_the_c64_runs(kb_lab, tmp_path, capsys):  # noqa: F811
+    script = tmp_path / "std.py"
+    script.write_text("result = station.standard\n", encoding="utf-8")
+    code = main(["exec", "--station", "kb", "--no-link", "--region", "PAL", "--reports", str(kb_lab / "reports"),
+                 "--json", str(script)])
+    out, err = capsys.readouterr()
+    assert code == EXIT_OK, err
+    payload = json.loads(out)
+    assert payload["result"] == "PAL" and "[video] standard PAL, from --region" in err
+    meta = json.loads((Path(payload["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+    assert meta["station"]["standard"] == "PAL"
+
+
+def test_exec_no_link_refuses_a_region_the_machine_does_not_run(u64_lab, tmp_path, capsys):  # noqa: F811
+    script = tmp_path / "nothing.py"
+    script.write_text("", encoding="utf-8")
+    argv = ["exec", "--station", "u", "--no-link", "--reports", str(u64_lab / "reports"), "--json", str(script)]
+    assert main(argv[:4] + ["--region", "PAL"] + argv[4:]) == EXIT_USAGE
+    error = json.loads(capsys.readouterr().err.splitlines()[-1])["error"]
+    assert "it runs NTSC by the C64 Ultimate's System Mode; without the TR it is not switched" in error
+    assert main(argv) == EXIT_OK, "the refusal let go of the rig"
 
 
 def test_set_standard_switches_by_j1_and_the_tod_follows(kb_lab):  # noqa: F811

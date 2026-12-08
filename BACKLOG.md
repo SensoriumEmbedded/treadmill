@@ -278,6 +278,17 @@ cost or a wart with a known, small fix.
    s". A `wait_serial()` timeout also says nothing of the board's state (on
    USB, answering a ping). Fix: one deadline over both, and a ping in the
    failure's wording.
+84. **closed 2026-12-08, with the link-less session's Ultimate.** A
+   link-less session pressed keys only through the keyboard board.
+   `open_linkless()` in `treadmill/session.py` opened no C64 Ultimate, so
+   `hw_keys_for()` had no `machine:input` to fall back to, and a C64
+   Ultimate station with no keyboard board got `keys = None` under `exec
+   --no-link`; a script driving an extension host on one (2026-12-08) built
+   the Ultimate's client and `U64Keys` itself. `open_linkless()` now opens
+   the Ultimate's REST as `Board.open_u64` does: `keys` and `hw_keys` are
+   a linked session's minus DMA's (the keyboard board's, else the
+   Ultimate's), an Ultimate that does not answer takes `u64_api` and its
+   reset away with the reason, and `run.json` records it.
 
 ## Video
 
@@ -310,17 +321,22 @@ cost or a wart with a known, small fix.
    and fails a point whose worst frame pair is three times that and 100
    pixels above it. It judges the max for every workload: over the PR #99
    runs the median missed C64 #14's REU failure (11 pixels against 0).
-32. **medium** A link-less session reads with no standard's files.
-   `open_linkless()` in `treadmill/session.py` has no TR banner, so the
-   station's standard stays None and `find_calibration()`/`find_bank()`
-   look only for the names from before files were kept per standard. Once
-   a Kawari station has only its `__PAL` and `__NTSC` files, `exec
-   --no-link` logs "no stored calibration fits" and reads no screen; on the
-   Kawari C64 (registry 002b) today it reads with the old PAL calibration
-   in either standard. Needs a way to tell the standard without the TR: a
-   fixed-standard machine's registry region, else the keyboard board's J1
-   with `kawari_open`, or the picture's geometry against both stored
-   calibrations.
+32. **closed 2026-12-08, with the link-less session's standard.** A
+   link-less session read with no standard's files. `open_linkless()` in
+   `treadmill/session.py` had no TR banner, so the station's standard
+   stayed None and `find_calibration()`/`find_bank()` looked only for the
+   names from before files were kept per standard: a station with only
+   its `__PAL` and `__NTSC` files read no screen, and `--region` was
+   refused with `--no-link`. The standard now comes from a C64 Ultimate's
+   System Mode over REST (a hybrid such as PAL-60 is neither), else a
+   machine's fixed region in the registry, else `--region`, which under
+   `--no-link` states the standard the C64 runs and switches nothing; a
+   `--region` the machine contradicts is refused. A Kawari takes only
+   `--region`: its registry region is not what `V` last left, and J1 open
+   gives whatever model it last saved (item 56), so J1 with `kawari_open`
+   can name the wrong standard. The picture's geometry was not used: the
+   two standards' frames are the same size, and a link-less screen is
+   whatever the machine shows, not the menu `find_text_area` fits.
 41. **medium** A machine read with the class glyph bank can take a
    subfolder for the drive's root. C64 #14 (registry 14, real VIC-II) has
    no bank of its own, and `svideo-generic.npz` reads the up-dir entry's

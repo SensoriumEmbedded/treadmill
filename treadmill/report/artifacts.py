@@ -139,7 +139,8 @@ def describe_u64(board: "Board | LinklessSession") -> dict[str, Any] | None:
     info = getattr(board, "u64_info", None) or {}
     return {"open": getattr(board, "u64", None) is not None, "product": info.get("product"),
             "fw": info.get("firmware_version"), "fpga": info.get("fpga_version"), "core": info.get("core_version"),
-            "problem": getattr(board, "u64_problem", None), "settings": getattr(board, "u64_settings", None)}
+            "problem": getattr(board, "u64_problem", None), "settings": getattr(board, "u64_settings", None),
+            "keys": board.station.u64_input, "keys_problem": getattr(board, "u64_input_problem", None)}
 
 
 def describe_power(board: "Board | LinklessSession") -> dict[str, Any] | None:

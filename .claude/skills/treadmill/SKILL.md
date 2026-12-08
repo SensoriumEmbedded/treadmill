@@ -16,7 +16,7 @@ station could not be had.
 Flashing or driving a board needs the person's go-ahead in the session: say
 which station gets which image (`--fw ...`) and what will run, and wait.
 The keyboard board counts: a key, a reset or a standard switch drives the
-machine. So does the mains relay: on a station with `power`, a run's
+machine, and so do a C64 Ultimate's REST keys. So does the mains relay: on a station with `power`, a run's
 recovery ladder may cut the machine's mains, and `--power-check` and
 `treadmill power ... cycle` always do, so the ask says so. On a C64
 Ultimate station the ladder may also reset the machine by REST and
@@ -42,7 +42,7 @@ the station; a closed lid still does.
 | Test a prebuilt hex | `--fw hex=<file>` |
 | A debug build (any `Dbg_*` define) | `--fw ref=main --define Dbg_SerTimChg [--define ...]`; the banner gets the define's mark (`v0.9-tim`) |
 | Prove the plain-TR tier on a TR+ station | `--caps-mask dma,screen_dma,reset_sense,keys_kernal`; with a keyboard board, leave out `keys_kernal` and the keys go through it, as on a plain TR |
-| A C64 Ultimate station's extras | A run, `exec`, `shell` or `sweep` refuses to open (exit 4) when the Ultimate's settings aren't the TeensyROM's (`docs/TeensyROM_C64U.cfg`, no turbo), naming each; `kernal:` comes from its Kernal ROM setting, and the `u64_kernal` fixture switches it for a test and puts it back; when a test fails and leaves its board away from the menu, a crash snapshot (64 KB, and with `run --u64-trace` the bus cycles before it) goes into the test's folder, `u64-snapshot/`, before the ladder resets anything |
+| A C64 Ultimate station's extras | A run, `exec`, `shell` or `sweep` refuses to open (exit 4) when the Ultimate's settings aren't the TeensyROM's (`docs/TeensyROM_C64U.cfg`, no turbo), naming each; `kernal:` comes from its Kernal ROM setting, and the `u64_kernal` fixture switches it for a test and puts it back; when a test fails and leaves its board away from the menu, a crash snapshot (64 KB, and with `run --u64-trace` the bus cycles before it) goes into the test's folder, `u64-snapshot/`, before the ladder resets anything; with firmware that has `machine:input` (C64 Ultimate 1.2.0 on) the station has `keys_hw` and `nmi` from REST, so `--caps-mask dma,screen_dma,reset_sense` runs the menu and `keyboard/` tests on real keys with no keyboard board (`station.u64.keys_problem` in run.json says why when it doesn't) |
 | Run in one video standard, or both, on a Kawari or C64 Ultimate station | `--region PAL\|NTSC\|both` (needs `region_switch`: the keyboard board's `V` on a Kawari, the System Mode setting over REST on a C64 Ultimate whose station says `region = "switchable"`); `both` is two runs, folders ending `-pal` and `-ntsc`, JSON `{"exit_code", "runs": [...]}` |
 | Some tests only | `--tests tests/smoke` (repeatable) or, after `--`, pytest's own `-k EXPR`, `-x`, `-v` |
 | How long a selection takes | `--estimate` (runs nothing) |
@@ -90,6 +90,8 @@ recalibrate or reharvest before blaming the firmware.
 ## Writing a script for exec
 
 Globals: `session`, `station`, `board`, `link`, `screen`, `menu`, `keys`,
+`hw_keys` (matrix keys with `hold`, `release`, `release_all` and `restore`:
+the keyboard board, else a C64 Ultimate's REST; None when neither),
 `kbd`, `dbg`, `video`, `firmware`, `artifacts` (a folder to write into),
 `run_dir`, `log`. The board is at the menu when the script starts (not with
 `--as-is`); under `--no-link` the TR's names are None and the script checks

@@ -318,7 +318,8 @@ class Harness:
         self.namespace = {
             "session": self.session, "station": board.station, "board": board, "link": board.link,
             "screen": screen, "video": self.session.video, "keys": self.session.keys(),
-            "menu": self.session.menu(screen), "dbg": self.session.dbg(), "kbd": board.kbd, "firmware": fw,
+            "menu": self.session.menu(screen), "dbg": self.session.dbg(), "kbd": board.kbd,
+            "hw_keys": self.session.hw_keys(), "firmware": fw,
             "artifacts": self.folder, "run_dir": self.run_dir.path, "log": self.log,
         }
         return self
@@ -352,7 +353,8 @@ class Harness:
         self._t0 = time.monotonic()
         self.namespace = {
             "session": ls, "station": ls.station, "board": None, "link": None, "screen": ls.screen_channel(),
-            "video": ls.video, "keys": ls.keys(), "menu": None, "dbg": None, "kbd": ls.kbd, "firmware": None,
+            "video": ls.video, "keys": ls.keys(), "menu": None, "dbg": None, "kbd": ls.kbd,
+            "hw_keys": ls.hw_keys(), "firmware": None,
             "artifacts": self.folder, "run_dir": self.run_dir.path, "log": self.log,
         }
 

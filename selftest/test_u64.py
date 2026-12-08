@@ -290,7 +290,8 @@ def test_a_c64u_station_has_its_rest_reset_and_power(u64_lab):
         assert "Button detected" in board.link.stream.tap.all().decode("latin-1")
         meta = describe_station(board)
         assert meta["u64"] == {"open": True, "product": "C64 Ultimate", "fw": "1.1.0", "fpga": "122",
-                               "core": "1.49", "problem": None, "settings": None}
+                               "core": "1.49", "problem": None, "settings": None, "keys": False,
+                               "keys_problem": board.u64_input_problem}
         assert "invalid" not in json.dumps(meta)
     finally:
         board.close()

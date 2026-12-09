@@ -2,7 +2,7 @@
 
     treadmill exec --station <id> scripts/2026-12-08-swiftlink-bbs-recipe.py --json [-- --calls 10]
 
-Firmware: any build with the built-in CCGMS; 0.9.0.2 is the one the report is on.
+Firmware: any build with the built-in CCGMS.
 Station: a TR+ on Ethernet with a route to the internet, real keys on the
 matrix (the keyboard board, or a C64 Ultimate's REST keys) and video. The
 screen is read off the picture, so no DMA runs while the call is up;

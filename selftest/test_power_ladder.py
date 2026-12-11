@@ -193,6 +193,7 @@ def test_treadmill_power_status_and_cycle(power_lab, capsys):
     assert main(["power", "--station", "kb", "status", "--json"]) == EXIT_OK
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["power"]["backend"] == "serial-relay" and out["power"]["state"] == "on"
+    assert out["tr_on_usb"]
     assert main(["power", "--station", "kb", "cycle", "--json"]) == EXIT_OK
     out = json.loads(capsys.readouterr().out)
     assert set(out["timings"]) == {"off_s", "left_usb_s", "usb_back_s", "menu_s"}

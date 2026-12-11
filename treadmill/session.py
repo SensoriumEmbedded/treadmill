@@ -318,6 +318,63 @@ def latch_power(station_id: str, off: bool, power_factory=None) -> dict:
             "latched": off}
 
 
+def power_status(station_id: str, *, attended: bool = False) -> dict:
+    """``treadmill power status``: the station's power control checked, and
+    whether its TeensyROM is on USB by its serial string, with nothing
+    switched and nothing on the TR opened, so it answers for a TR+ an
+    extension host holds, whose port stays listed and does not open. A
+    mains relay channel latched off raises PoweredDown. Returns the power
+    control as ``describe_power`` gives it, ``ok`` when it can be used,
+    and ``tr_on_usb``."""
+    from types import SimpleNamespace
+
+    from treadmill.link.discover import on_usb
+    from treadmill.report.artifacts import describe_power
+    from treadmill.station.power import PowerUnavailable, SerialRelayPower, make_power
+
+    station = load_station(station_id)
+    spec = station.rig.power
+    if spec is None:
+        err = TreadmillError(f"station {station_id}: its rig has no [power]")
+        err.code = EXIT_USAGE
+        raise err
+    fake = ultimate = None
+    lock = RigLock(station.rig.id, wait=5.0).acquire()
+    try:
+        present: Callable[[], bool]
+        if fake_requested():
+            from selftest.fake_board import start_fake_board
+
+            fake, _ = start_fake_board()
+            ultimate = fake_ultimate(station, fake)
+            factory = fake_power(station, fake, ultimate)
+            power = factory() if factory is not None else make_power(spec, attended, rig=station.rig)
+            present = lambda: fake.powered  # noqa: E731
+        else:
+            power = make_power(spec, attended, rig=station.rig)
+            present = lambda: on_usb(station.tr.uid)  # noqa: E731
+        try:
+            if isinstance(power, SerialRelayPower):
+                power.on_if_latched(station.id, switch=False)
+            try:
+                state, problem = power.check(), None
+            except PowerUnavailable as e:
+                state, problem = None, str(e)
+        finally:
+            power.close()
+        tr_on_usb = present()
+    finally:
+        lock.release()
+        if ultimate is not None:
+            ultimate.stop()
+        if fake is not None:
+            fake.host_stream.close()
+    checked = SimpleNamespace(station=station.masked({"power"}) if problem else station, power=power,
+                              power_state=state, power_problem=problem)
+    described = describe_power(checked)
+    return {"power": described, "ok": described["on"], "tr_on_usb": tr_on_usb}
+
+
 def cycle_power(station_id: str, *, off_seconds: float | None = None, attended: bool = False, log=print) -> dict:
     """``treadmill power cycle``: one cycle of the station's power control
     with nothing on its TeensyROM opened before the cut, since what the

@@ -500,12 +500,12 @@ class _PipeSerial:
         pass
 
 
-def test_power_cycle_on_a_c64u_whose_tr_port_will_not_open(u64_lab, monkeypatch, capsys):
-    """An extension host holding the TR+ in a C64 Ultimate (MPE, 2026-12-10):
-    its port stays on USB and an open of it waits on usbser.sys for minutes
-    (backlog 63). ``power cycle`` opened the station first and hung there with
-    nothing printed; it now cycles without opening the port, and opens it
-    once the board is back at its menu."""
+def _held_tr_in_a_c64u(monkeypatch):
+    """The fake TR+ in a fake C64 Ultimate, on the real open path, held as an
+    extension host holds it (MPE and SIDHost, 2026-12-10): its port stays on
+    USB and an open of it waits on usbser.sys for minutes (backlog 63).
+    Returns the fake Ultimate, the serial opens tried (True for one while
+    held) and the event that lets a held open fail."""
     import serial
 
     import treadmill.board as board_module
@@ -529,6 +529,34 @@ def test_power_cycle_on_a_c64u_whose_tr_port_will_not_open(u64_lab, monkeypatch,
         return _PipeSerial(fake.host_stream)
     monkeypatch.setattr(serial, "Serial", opened)
     fake.silent = True                                      # the extension host: nothing answers on USB
+    return u, opens, gone
+
+
+def test_power_status_on_a_c64u_whose_tr_port_will_not_open(u64_lab, monkeypatch, capsys):
+    """``power status`` is how to see that a cycle can recover a held TR+,
+    and it opened the station first: on that board it failed, exit 4 after
+    the open's 5 s, without naming the power control. It now opens nothing
+    on the TR and says whether the board is on USB."""
+    u, opens, gone = _held_tr_in_a_c64u(monkeypatch)
+    try:
+        code = main(["power", "--station", "u", "status", "--json"])
+    finally:
+        gone.set()
+        u.stop()
+    out, err = capsys.readouterr()
+    assert code == EXIT_OK, err
+    assert opens == [], "nothing on the TR opened"
+    assert json.loads(out) == {"power": {"backend": "u64", "on": True, "state": "on", "problem": None, "fw": "1.1.0",
+                                         "product": "C64 Ultimate"}, "ok": True, "tr_on_usb": True}
+    assert u.chosen == [], "nothing switched"
+
+
+def test_power_cycle_on_a_c64u_whose_tr_port_will_not_open(u64_lab, monkeypatch, capsys):
+    """An extension host holding the TR+ in a C64 Ultimate (MPE, 2026-12-10).
+    ``power cycle`` opened the station first and hung there with nothing
+    printed; it now cycles without opening the port, and opens it once the
+    board is back at its menu."""
+    u, opens, gone = _held_tr_in_a_c64u(monkeypatch)
     result = {}
     t = threading.Thread(target=lambda: result.update(
         code=main(["power", "--station", "u", "cycle", "--json"])), daemon=True)

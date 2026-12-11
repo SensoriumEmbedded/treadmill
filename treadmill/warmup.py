@@ -147,9 +147,9 @@ def as_started(said: dict | None, started: datetime) -> dict | None:
 def relay_is_off(station: str) -> bool | None:
     """Whether the station's mains relay has the machine off, latched off
     included: True or False, None when there is no relay to ask. Only the
-    relay's port is opened, under the rig's lock; ``power status`` would open
-    the whole station, and refuses one latched off. A rig another command
-    holds raises RigBusy, which names it."""
+    relay's port is opened, under the rig's lock; ``power status`` refuses
+    one latched off. A rig another command holds raises RigBusy, which
+    names it."""
     from treadmill.errors import TreadmillError
     from treadmill.station import load_station
     from treadmill.station.lock import RigBusy, RigLock

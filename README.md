@@ -203,8 +203,11 @@ until the power goes. With the reboot rung's bootloader problem still open
 (BACKLOG 42), the power cycle also brings back a board that rung left in
 the bootloader.
 
-- `treadmill power --station <id> status` checks the relay and switches
-  nothing.
+- `treadmill power --station <id> status` checks the power control (the
+  relay, or a C64 Ultimate's REST and telnet menu) and says whether the
+  TeensyROM is on USB by its serial string. It switches nothing and opens
+  nothing on the TeensyROM, so it answers for a TR+ an extension host
+  holds, whose port does not open.
 - `treadmill power --station <id> cycle` runs one power cycle and times
   it: how long the board took to leave USB after the cut, and to be back on
   USB and at the menu after power came back. It opens nothing on the

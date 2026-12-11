@@ -865,14 +865,13 @@ def cmd_screen(args: argparse.Namespace) -> int:
 
 
 def cmd_power(args: argparse.Namespace) -> int:
-    """The station's power control. ``status`` opens the station and
-    checks it, switching nothing; ``cycle`` runs one power cycle, with the
-    menu back after it, and times it; ``off --latch`` latches the channel
-    off with nothing left holding the port, and ``on`` ends that. The last
-    three open nothing on the TeensyROM before they switch, so they work on
-    one that does not answer USB."""
-    from treadmill.report.artifacts import describe_power
-    from treadmill.session import cycle_power, latch_power, open_station
+    """The station's power control. ``status`` checks it and says whether
+    the TeensyROM is on USB, switching nothing; ``cycle`` runs one power
+    cycle, with the menu back after it, and times it; ``off --latch``
+    latches the channel off with nothing left holding the port, and ``on``
+    ends that. None of them opens the TeensyROM before it is done with the
+    power, so they work on one that does not answer USB."""
+    from treadmill.session import cycle_power, latch_power, power_status
 
     if args.action in ("off", "on"):
         if args.action == "off" and not args.latch:
@@ -895,21 +894,18 @@ def cmd_power(args: argparse.Namespace) -> int:
         raise CommandError("--latch goes with off", EXIT_USAGE)
     log = _log_for(args)
     if args.action == "status":
-        with open_station(args.station, attended=args.attended, video=False, log=log, power_on_latched=False) as s:
-            b = s.board
-            power = describe_power(b)
-            if power is None:
-                raise CommandError(f"station {args.station}: its rig has no [power]", EXIT_USAGE)
-            ok = b.station.has("power")
-            if power["backend"] == "u64":
-                state = f"on, fw {power.get('fw') or '?'}" if ok else f"off: {power['problem']}"
-                text = f"{args.station}: the C64 Ultimate's own power control, {state}; the TeensyROM is on USB"
-            else:
-                state = f"channel {power['channel']} {power.get('state') or '?'}" if ok else f"off: {power['problem']}"
-                text = (f"{args.station}: {power['backend']} unit {power.get('unit') or '?'}, {state}; "
-                        f"the TeensyROM is on USB")
-            _emit({"power": power, "ok": ok}, args.json, text)
-            return EXIT_OK if ok else EXIT_NO_STATION
+        done = power_status(args.station, attended=args.attended)
+        power, ok = done["power"], done["ok"]
+        usb = "on USB" if done["tr_on_usb"] else "not on USB"
+        if power["backend"] == "u64":
+            state = f"on, fw {power.get('fw') or '?'}" if ok else f"off: {power['problem']}"
+            text = f"{args.station}: the C64 Ultimate's own power control, {state}; the TeensyROM is {usb}"
+        else:
+            state = f"channel {power['channel']} {power.get('state') or '?'}" if ok else f"off: {power['problem']}"
+            text = (f"{args.station}: {power['backend']} unit {power.get('unit') or '?'}, {state}; "
+                    f"the TeensyROM is {usb}")
+        _emit(done, args.json, text)
+        return EXIT_OK if ok else EXIT_NO_STATION
     done = cycle_power(args.station, off_seconds=args.off, attended=args.attended, log=log)
     power, timings = done["power"], done["timings"]
     left = timings["left_usb_s"]

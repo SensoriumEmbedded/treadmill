@@ -195,13 +195,17 @@ cost or a wart with a known, small fix.
    cycle undid. A board on USB before the cut and still there after it
    fails the cycle, as the rung does; one that was not is proved by coming
    back. Progress lines go to stderr. `survey`'s recovery cycle, which runs
-   the command, gets the same. On 2026-12-10 the command hung for over 3
+   the command, gets the same. `power status` opens nothing on the TR
+   either: it checks the power control and says whether the board is on
+   USB by its serial string. On 2026-12-10 the command hung for over 3
    minutes with nothing printed on the C64 Ultimate (registry 39) while the
    MPE extension host held its TR+, which stayed on USB; a REST reset
    brought the menu back. Where it stopped there is not known (its stderr
    was empty); a self-test with pyserial's open held stops in
    `Board.open()`'s port open (item 63), before anything touches the
-   power. The item as it was:
+   power. On the same machine that evening, with SIDHost holding its TR+,
+   the open gave up at 5.0 s and the cycle took 20 s, menu included. The
+   item as it was:
    `treadmill power ... cycle` hangs on a board that is on USB
    but silent. The command opens the station (`open_station()`,
    `treadmill/session.py`) before it touches the relay, and with the TR+
@@ -212,9 +216,10 @@ cost or a wart with a known, small fix.
    (`treadmill/link/transport.py`) opens the port on a thread of its own
    and gives up after `OPEN_S` (5 s), saying nothing on the board answers
    USB; an open that finishes later closes the port it got. Every command
-   that opens the station, `power status` among them, now fails with exit 4
-   in about 5 s on such a board instead of hanging; a process that gave up
-   can still take about a minute to exit. The item as it was:
+   that opens the station now fails with exit 4 in about 5 s on such a
+   board instead of hanging; a process that gave up can still take about a
+   minute to exit. `power status` no longer opens it (item 58). The item as
+   it was:
    On Windows, opening a board's port has no time limit.
    `_SerialRaw` (`treadmill/link/transport.py`) opens it with pyserial, and
    while an extension image holds a TR+ the minimal image's USB device

@@ -329,8 +329,8 @@ def test_a_port_whose_open_never_finishes_is_refused_in_time(monkeypatch):
     monkeypatch.setattr(transport, "OPEN_S", 0.3)
     t0 = time.monotonic()
     try:
-        with pytest.raises(TransportError, match="COM144 did not open within 0.3 s: nothing on the board answers USB"):
-            transport.open_serial("COM144")
+        with pytest.raises(TransportError, match="COM7 did not open within 0.3 s: nothing on the board answers USB"):
+            transport.open_serial("COM7")
         assert time.monotonic() - t0 < 2.0
     finally:
         release.set()

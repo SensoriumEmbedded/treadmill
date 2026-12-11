@@ -536,8 +536,16 @@ def _held_tr_in_a_c64u(monkeypatch):
     monkeypatch.setattr(power_module, "U64", lambda url, password=None: u.client())
     monkeypatch.setattr(board_module, "U64", lambda url, password=None: u.client())
     uid = load_station("u").tr.uid
-    monkeypatch.setattr(discover, "list_teensyrom_ports", lambda: [("COM144", f"TEENSYROM-SERIAL-{uid}")]
-                        if fake.powered and not fake.host_stream.ended else [])
+    seen = [fake.host_stream]
+
+    def listed() -> list[tuple[str, str]]:
+        # The fake Ultimate keeps its TR off for 0.07 s, less than the USB watch's poll: a stream that ended since
+        # the last listing is a board that was gone, as cycle_power's own fake path counts it.
+        if seen[0].ended:
+            seen[0] = fake.host_stream
+            return []
+        return [("COM7", f"TEENSYROM-SERIAL-{uid}")] if fake.powered else []
+    monkeypatch.setattr(discover, "list_teensyrom_ports", listed)
     gone, opens = threading.Event(), []
 
     def opened(port, *args, **kwargs):

@@ -5,8 +5,10 @@ the Ultimate's own Power Cycle, and whose video standard is its System Mode
 setting, set over REST and checked on the TR's banner after a reset."""
 
 import base64
+import inspect
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,7 @@ from treadmill.station import ConfigError, load_station
 from treadmill.station.model import PowerSpec, Rig
 from treadmill.station.power import U64_ON_BY_HAND, PowerUnavailable, U64Power, make_power
 from treadmill.station.region import RegionError, set_standard
-from treadmill.station.u64 import POWER_CYCLE, SYSTEM_MODE, MenuError, U64Error, VtScreen
+from treadmill.station.u64 import POWER_CYCLE, SYSTEM_MODE, U64, MenuError, U64Error, VtScreen
 
 FIXTURE = Path(__file__).parent / "fixtures" / "u64_telnet_1.1.0.json"
 
@@ -237,6 +239,23 @@ def test_a_power_cycle_the_ultimate_ignores_fails(monkeypatch):
             U64Power(u.client()).cycle(5.0)
     finally:
         u.stop()
+
+
+def test_the_fake_s_power_cycle_stays_down_longer_than_a_wait_looks_away(ult):
+    """``U64.wait()`` looks every ``poll`` s, and the fake's REST was down
+    0.2 s on its fast clock: a cycle could come back between two looks and
+    read as never having gone down (``test_treadmill_power_on_a_c64u_station``,
+    about one run in twelve)."""
+    poll = inspect.signature(U64.wait).parameters["poll"].default
+    client = ult.client()
+    ult.power_cycle()
+    t0 = time.monotonic()
+    while client.answers() and time.monotonic() - t0 < 5:
+        time.sleep(0.005)
+    down = time.monotonic()
+    while not client.answers() and time.monotonic() - down < 5:
+        time.sleep(0.005)
+    assert time.monotonic() - down > poll
 
 
 def test_a_u64_backend_needs_the_rig_s_address(tmp_path):

@@ -21,7 +21,8 @@ tasks menu, an item is selected by drawing it bold white then
 Power Cycle and ``machine:poweroff`` take the fake TeensyROM (when given)
 off USB, as the machine's power going would, and REST stops answering:
 a closed connection, no reply. Power Cycle brings both back on its own, on
-the real one's timing times ``time_scale``; after a power off only
+the real one's timing times ``time_scale``, REST no sooner than
+``REST_DOWN_MIN_S`` after it went; after a power off only
 ``press_power_button()`` does.
 
 The configs API has the categories treadmill reads, set as a TeensyROM
@@ -44,6 +45,7 @@ in its standard; ``configs=False`` one whose firmware has no configs route.
 
 from __future__ import annotations
 
+import inspect
 import json
 import socket
 import socketserver
@@ -64,6 +66,9 @@ SUBMENUS = {"Power & Reset": "power"}
 # From Enter on Power Cycle, on a C64 Ultimate with firmware 1.1.0: the TR+ left USB at 1.1 s and was back at
 # 4.5 s, REST was gone by 2.1 s and back at 10.8 s.
 OFF_AT, TR_BACK_AT, REST_BACK_AT = 1.0, 4.5, 10.8
+# U64.wait() looks every `poll` s: REST down for less than that, as the fast clock makes it (0.2 s at 0.02), can
+# come back between two looks, and the Power Cycle then reads as never having gone down.
+REST_DOWN_MIN_S = 2 * inspect.signature(U64.wait).parameters["poll"].default
 
 SELECTED, OTHER = b"\x1b[0;37;1m\x1b[27m", b"\x1b[27m\x1b[0;31;2m"
 INFO = {"product": "C64 Ultimate", "firmware_version": "1.1.0", "fpga_version": "122", "core_version": "1.49",
@@ -282,11 +287,12 @@ class FakeUltimate:
         def run() -> None:
             time.sleep(OFF_AT * s)
             self._machine_off()
+            off = time.monotonic()
             time.sleep((TR_BACK_AT - OFF_AT) * s)
             self._apply_mode(self.saved_mode)
             self._load_kernal(self.saved_kernal)
             self._tr_on()
-            time.sleep((REST_BACK_AT - TR_BACK_AT) * s)
+            time.sleep(max((REST_BACK_AT - TR_BACK_AT) * s, off + REST_DOWN_MIN_S - time.monotonic()))
             self.up = True
         threading.Thread(target=run, name="fake-u64-cycle", daemon=True).start()
 

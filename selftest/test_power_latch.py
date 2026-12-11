@@ -109,3 +109,50 @@ def test_a_bad_off_seconds_does_not_hide_a_latch():
         power.check()
     assert power.latched
     assert power.on_if_latched("kb") and relay.power()
+
+
+def test_opening_a_latched_station_reconnects_when_minimalboot_hands_over(lab, monkeypatch):  # noqa: F811
+    """The open turns the latched channel on, and the TR+ comes up in
+    MinimalBoot, which starts the main image with its USB gone for about
+    0.2 s. The open's probe met that and failed: "the connection to the
+    board closed", exit 4 (the Kawari C64, registry 002b, behind a mains
+    relay, 2026-12-11). It now reconnects, as the ladder does, and probes
+    again."""
+    import serial
+
+    import treadmill.board as board_module
+    import treadmill.link.discover as discover
+    from selftest.fake_board import start_fake_board
+    from selftest.test_u64 import _PipeSerial
+    from treadmill.station import load_station
+
+    rig = lab / "data" / "rigs" / "rigA.toml"
+    rig.write_text(rig.read_text(encoding="utf-8") + POWER, encoding="utf-8")
+    monkeypatch.delenv("TREADMILL_FAKE_BOARD")              # the real open path, over the monkeypatched pyserial
+    station = load_station("s1")
+    fake, _ = start_fake_board()
+    power = session_module.fake_relay(station, fake)
+    power().off_latched()
+    monkeypatch.setattr(board_module, "make_power", lambda spec, attended=False, rig=None: power())
+    monkeypatch.setattr(discover, "list_teensyrom_ports", lambda: [("COM7", f"TEENSYROM-SERIAL-{station.tr.uid}")]
+                        if fake.powered and not fake.host_stream.ended else [])
+    restart, armed, opens = fake.usb_restart, [], []
+
+    def powered_up(delay=0.3):
+        armed.append(True)                                  # this boot is MinimalBoot's
+        restart(delay)
+
+    def handing_over(port, *args, **kwargs):
+        opens.append(port)
+        raw = _PipeSerial(fake.host_stream)
+        if armed:                                           # the main image starts as the host opens the port:
+            armed.clear()                                   # this stream ends now, the next comes 0.2 s later
+            fake.end.close()
+            restart(0.2)
+        return raw
+    fake.usb_restart = powered_up
+    monkeypatch.setattr(serial, "Serial", handing_over)
+    with open_station("s1", video=False) as s:
+        assert s.board.latch_cleared and fake.powered
+        assert s.board.image == "main"
+    assert len(opens) == 2, opens

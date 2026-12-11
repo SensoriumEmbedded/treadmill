@@ -211,7 +211,9 @@ cost or a wart with a known, small fix.
    to the board closed"; a C64 Ultimate's cycle opens later, once its REST
    is back. The open is now tried again once the board is back on USB,
    until the machine's boot timeout: the cycle then took 16 s, menu
-   included. The item as it was:
+   included. An open that turns on a channel latched off met the same
+   hand-over that day; `Board.open()` now reconnects and probes again when
+   it switched the channel on. The item as it was:
    `treadmill power ... cycle` hangs on a board that is on USB
    but silent. The command opens the station (`open_station()`,
    `treadmill/session.py`) before it touches the relay, and with the TR+

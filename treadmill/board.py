@@ -220,7 +220,16 @@ class Board:
             if board.kbd is not None:
                 board.station = board.station.with_keyboard(board.kbd.fitted).masked(board.caps_mask)
             board.open_u64(u64_factory, discover=link_factory is None)
-            board.probe()
+            try:
+                board.probe()
+            except (LinkError, TransportError):
+                # A TR+ this open switched on comes up in MinimalBoot, which starts the main image with its USB
+                # gone for about 0.2 s; a probe that meets that reconnects, as the ladder does (the Kawari C64,
+                # registry 002b, 2026-12-11).
+                if not (latch_cleared and board.link.stream.ended and board.reconnect_hook):
+                    raise
+                board.reconnect()
+                board.probe()
             try:
                 board.apply_tod()
             except KbdError as e:

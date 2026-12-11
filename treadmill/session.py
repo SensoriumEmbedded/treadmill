@@ -463,7 +463,7 @@ def cycle_power(station_id: str, *, off_seconds: float | None = None, attended: 
         handed = True
         session = (_open_fake(station, attended=attended, fw_defines=(), caps_mask=frozenset(), video=False,
                               fake=fake, ultimate=ultimate, lock=lock) if fake is not None
-                   else open_station(station_id, attended=attended, video=False, lock=lock, log=log))
+                   else _open_after_cycle(station, attended=attended, lock=lock, present=present, log=log))
     except BaseException:
         if not handed:
             lock.release()
@@ -477,6 +477,31 @@ def cycle_power(station_id: str, *, off_seconds: float | None = None, attended: 
         timings["menu_s"] = round(time.monotonic() - t_on, 2)
         b.after_power_cycle()
         return {"power": describe_power(b), "timings": timings}
+
+
+def _open_after_cycle(station: Station, *, attended: bool, lock: RigLock, present: Callable[[], bool],
+                      log=print) -> Session:
+    """The station opened once a power cycle has brought its TR back. A TR+
+    powers up in MinimalBoot, which starts the main image with its USB gone
+    for about 0.2 s, and an open that meets that loses the board ("the
+    connection to the board closed", the Kawari C64, registry 002b,
+    2026-12-11): it is opened again once the board is back on USB, until the
+    machine's boot timeout, as the ladder's reconnect looks again. A failed
+    open has let go of the rig, so the rig is taken again first."""
+    from treadmill.link.discover import NotFound
+
+    deadline = time.monotonic() + station.machine.boot_timeout_s
+    while True:
+        try:
+            return open_station(station.id, attended=attended, video=False, lock=lock, log=log)
+        except (TransportError, LinkError, NotFound) as e:
+            if time.monotonic() >= deadline:
+                raise
+            log(f"[power] the board went while the station opened ({e}); opening it again once it is back")
+        time.sleep(0.5)
+        while not present() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        lock = RigLock(station.rig.id, wait=5.0).acquire()
 
 
 def keyboard_line(kbd: KeyboardBoard | None, problem: str | None) -> str | None:

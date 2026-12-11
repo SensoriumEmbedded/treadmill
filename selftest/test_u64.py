@@ -519,11 +519,12 @@ class _PipeSerial:
         pass
 
 
-def _held_tr_in_a_c64u(monkeypatch):
-    """The fake TR+ in a fake C64 Ultimate, on the real open path, held as an
-    extension host holds it (MPE and SIDHost, 2026-12-10): its port stays on
-    USB and an open of it waits on usbser.sys for minutes (backlog 63).
-    Returns the fake Ultimate, the serial opens tried (True for one while
+def _tr_in_a_c64u_on_the_real_open_path(monkeypatch):
+    """The fake TR+ in a fake C64 Ultimate, opened as a real board is, over a
+    monkeypatched pyserial. While ``silent`` it is held as an extension host
+    holds it (MPE and SIDHost, 2026-12-10): its port stays on USB and an
+    open of it waits on usbser.sys for minutes (backlog 63). Returns the fake
+    board, the fake Ultimate, the serial opens tried (True for one while
     held) and the event that lets a held open fail."""
     import serial
 
@@ -555,6 +556,11 @@ def _held_tr_in_a_c64u(monkeypatch):
             raise serial.SerialException(f"could not open port '{port}': OSError(22, 'The semaphore timeout')")
         return _PipeSerial(fake.host_stream)
     monkeypatch.setattr(serial, "Serial", opened)
+    return fake, u, opens, gone
+
+
+def _held_tr_in_a_c64u(monkeypatch):
+    fake, u, opens, gone = _tr_in_a_c64u_on_the_real_open_path(monkeypatch)
     fake.silent = True                                      # the extension host: nothing answers on USB
     return u, opens, gone
 
@@ -601,6 +607,47 @@ def test_power_cycle_on_a_c64u_whose_tr_port_will_not_open(u64_lab, monkeypatch,
     timings = json.loads(out)["timings"]
     assert all(v is not None and v >= 0 for v in timings.values()), timings
     assert "the TeensyROM is on USB; cutting the power without opening it" in err
+
+
+def test_power_cycle_opens_again_when_minimalboot_hands_over(u64_lab, monkeypatch, capsys):
+    """A TR+ powers up in MinimalBoot, which starts the main image with its
+    USB gone for about 0.2 s. The cycle opened the station as soon as the
+    board was back on USB, and the open's probe met the hand-over: "the
+    connection to the board closed", exit 4 (the Kawari C64, registry 002b,
+    on a mains relay, 2026-12-11). It now opens it again once the board is
+    back."""
+    import serial
+    fake, u, opens, gone = _tr_in_a_c64u_on_the_real_open_path(monkeypatch)
+    restart, opened, armed = fake.usb_restart, serial.Serial, []
+
+    def powered_up(delay=0.3):
+        armed.append(True)                                  # this boot is MinimalBoot's
+        restart(delay)
+
+    def handing_over(port, *args, **kwargs):
+        raw = opened(port, *args, **kwargs)
+        if armed:                                           # the main image starts as the host opens the port:
+            armed.clear()                                   # this stream ends now, the next comes 0.2 s later
+            fake.end.close()
+            restart(0.2)
+        return raw
+    fake.usb_restart = powered_up
+    monkeypatch.setattr(serial, "Serial", handing_over)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(
+        code=main(["power", "--station", "u", "cycle", "--json"])), daemon=True)
+    try:
+        t.start()
+        t.join(30)
+        assert not t.is_alive(), "power cycle still running after 30 s"
+    finally:
+        gone.set()
+        t.join(10)
+        u.stop()
+    out, err = capsys.readouterr()
+    assert result["code"] == EXIT_OK, err
+    assert len(opens) == 2, opens
+    assert json.loads(out)["timings"]["menu_s"] is not None
 
 
 def test_power_on_says_a_person_switches_a_c64u_on(u64_lab, monkeypatch, capsys):

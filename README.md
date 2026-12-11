@@ -215,10 +215,12 @@ the bootloader.
   answer, such as a TR+ an extension host holds, whose port may not even
   open: it watches the board leave USB and come back by its serial string,
   then opens the station, waits for the menu and puts back what the cycle
-  undid, as the rung does. It fails, as the rung does, when the board
-  stays on USB through the cut; a board that was not on USB before the cut
-  is proved by coming back. It cuts the machine's mains, so it needs the
-  go-ahead for the station.
+  undid, as the rung does. A TR+ comes back in MinimalBoot, which drops
+  off USB for about 0.2 s as it starts the main image; an open that meets
+  that is tried again once the board is back. It fails, as the rung does,
+  when the board stays on USB through the cut; a board that was not on USB
+  before the cut is proved by coming back. It cuts the machine's mains, so
+  it needs the go-ahead for the station.
 - `treadmill run --power-check` runs the same cycle before the first test
   and ends the run if it fails. It costs a boot and proves the recovery
   path before an unattended run.

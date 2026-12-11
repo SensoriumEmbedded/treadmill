@@ -204,8 +204,14 @@ cost or a wart with a known, small fix.
    was empty); a self-test with pyserial's open held stops in
    `Board.open()`'s port open (item 63), before anything touches the
    power. On the same machine that evening, with SIDHost holding its TR+,
-   the open gave up at 5.0 s and the cycle took 20 s, menu included. The
-   item as it was:
+   the open gave up at 5.0 s and the cycle took 20 s, menu included. On
+   2026-12-11, on the Kawari C64 (registry 002b) behind a mains relay, the
+   open after the cut met the TR+'s hand-over from MinimalBoot to its main
+   image, which drops USB for about 0.2 s, and failed with "the connection
+   to the board closed"; a C64 Ultimate's cycle opens later, once its REST
+   is back. The open is now tried again once the board is back on USB,
+   until the machine's boot timeout: the cycle then took 16 s, menu
+   included. The item as it was:
    `treadmill power ... cycle` hangs on a board that is on USB
    but silent. The command opens the station (`open_station()`,
    `treadmill/session.py`) before it touches the relay, and with the TR+

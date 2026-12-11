@@ -309,6 +309,51 @@ def test_a_write_the_port_refuses_is_a_transport_error():
         stream.close()
 
 
+def test_a_port_whose_open_never_finishes_is_refused_in_time(monkeypatch):
+    """While an extension image holds a TR+, Windows lists its port and the
+    open waits 30 s on each request it makes of the board (backlog 63): the
+    open gives up after OPEN_S, saying the board does not answer USB, and
+    an open that finishes later closes the port it got."""
+    import serial
+
+    from treadmill.link import transport
+    release, closed = threading.Event(), []
+
+    class Held:
+        def __init__(self, port, *args, **kwargs):
+            release.wait(10)
+
+        def close(self):
+            closed.append(True)
+    monkeypatch.setattr(serial, "Serial", Held)
+    monkeypatch.setattr(transport, "OPEN_S", 0.3)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(TransportError, match="COM144 did not open within 0.3 s: nothing on the board answers USB"):
+            transport.open_serial("COM144")
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5.0
+    while not closed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert closed
+
+
+def test_a_port_another_program_holds_is_still_refused_at_once(monkeypatch):
+    import serial
+
+    from treadmill.link import transport
+
+    def refused(port, *args, **kwargs):
+        raise serial.SerialException(f"could not open port '{port}': PermissionError(13, 'Access is denied.')")
+    monkeypatch.setattr(serial, "Serial", refused)
+    t0 = time.monotonic()
+    with pytest.raises(TransportError, match="COM9: could not open port 'COM9': PermissionError"):
+        transport.open_serial("COM9")
+    assert time.monotonic() - t0 < 1.0
+
+
 def test_a_launch_on_a_c128_holds_the_next_dma_command(board_and_link, monkeypatch):
     """A Remote Launch resets the C64 itself, and a C128 whose boot sees DMA in its
     first ~80 ms can hang: the link holds the next memory command for the launch

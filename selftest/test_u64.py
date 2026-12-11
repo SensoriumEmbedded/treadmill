@@ -6,6 +6,7 @@ setting, set over REST and checked on the TR's banner after a reset."""
 
 import base64
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -469,6 +470,82 @@ def test_treadmill_power_on_a_c64u_station(u64_lab, capsys):
     assert main(["power", "--station", "u", "off", "--latch"]) == EXIT_OK
     assert "a person presses its power button" in capsys.readouterr().out
     assert main(["power", "--station", "u", "on"]) == EXIT_OK
+
+
+class _PipeSerial:
+    """pyserial's port over the fake board's pipe, as a TR's COM port is
+    once nothing holds the board."""
+
+    def __init__(self, stream):
+        self._s = stream
+
+    @property
+    def in_waiting(self):
+        return len(self._s._buf)
+
+    def read(self, n):
+        import serial
+        data = self._s.read(n, 0.1)
+        if not data and self._s.ended:
+            raise serial.SerialException("ClearCommError failed: the device is gone")
+        return data
+
+    def write(self, data):
+        self._s.write(data)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_power_cycle_on_a_c64u_whose_tr_port_will_not_open(u64_lab, monkeypatch, capsys):
+    """An extension host holding the TR+ in a C64 Ultimate (MPE, 2026-12-10):
+    its port stays on USB and an open of it waits on usbser.sys for minutes
+    (backlog 63). ``power cycle`` opened the station first and hung there with
+    nothing printed; it now cycles without opening the port, and opens it
+    once the board is back at its menu."""
+    import serial
+
+    import treadmill.board as board_module
+    import treadmill.link.discover as discover
+    import treadmill.station.power as power_module
+    monkeypatch.delenv("TREADMILL_FAKE_BOARD")              # the real open path, over the monkeypatched pyserial
+    fake, _ = start_fake_board()
+    u = FakeUltimate(tr=fake).start()
+    monkeypatch.setattr(power_module, "U64", lambda url, password=None: u.client())
+    monkeypatch.setattr(board_module, "U64", lambda url, password=None: u.client())
+    uid = load_station("u").tr.uid
+    monkeypatch.setattr(discover, "list_teensyrom_ports", lambda: [("COM144", f"TEENSYROM-SERIAL-{uid}")]
+                        if fake.powered and not fake.host_stream.ended else [])
+    gone, opens = threading.Event(), []
+
+    def opened(port, *args, **kwargs):
+        opens.append(fake.silent)
+        if fake.silent:                                     # usbser.sys waiting 30 s on each request
+            gone.wait(30)
+            raise serial.SerialException(f"could not open port '{port}': OSError(22, 'The semaphore timeout')")
+        return _PipeSerial(fake.host_stream)
+    monkeypatch.setattr(serial, "Serial", opened)
+    fake.silent = True                                      # the extension host: nothing answers on USB
+    result = {}
+    t = threading.Thread(target=lambda: result.update(
+        code=main(["power", "--station", "u", "cycle", "--json"])), daemon=True)
+    try:
+        t.start()
+        t.join(30)
+        assert not t.is_alive(), f"power cycle still running after 30 s; serial opens so far: {opens}"
+    finally:
+        gone.set()
+        t.join(10)
+        u.stop()
+    out, err = capsys.readouterr()
+    assert result["code"] == EXIT_OK, err
+    assert u.chosen == ["Power Cycle"] and opens and not any(opens), "no open while the extension held the board"
+    timings = json.loads(out)["timings"]
+    assert all(v is not None and v >= 0 for v in timings.values()), timings
+    assert "the TeensyROM is on USB; cutting the power without opening it" in err
 
 
 def test_power_on_says_a_person_switches_a_c64u_on(u64_lab, monkeypatch, capsys):

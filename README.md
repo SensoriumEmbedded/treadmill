@@ -205,10 +205,17 @@ the bootloader.
 
 - `treadmill power --station <id> status` checks the relay and switches
   nothing.
-- `treadmill power --station <id> cycle` runs one power cycle through the
-  rung and times it: how long the board took to leave USB after the cut,
-  and to be back on USB and at the menu after power came back. It cuts the
-  machine's mains, so it needs the go-ahead for the station.
+- `treadmill power --station <id> cycle` runs one power cycle and times
+  it: how long the board took to leave USB after the cut, and to be back on
+  USB and at the menu after power came back. It opens nothing on the
+  TeensyROM before the cut, since what it is for is a board that does not
+  answer, such as a TR+ an extension host holds, whose port may not even
+  open: it watches the board leave USB and come back by its serial string,
+  then opens the station, waits for the menu and puts back what the cycle
+  undid, as the rung does. It fails, as the rung does, when the board
+  stays on USB through the cut; a board that was not on USB before the cut
+  is proved by coming back. It cuts the machine's mains, so it needs the
+  go-ahead for the station.
 - `treadmill run --power-check` runs the same cycle before the first test
   and ends the run if it fails. It costs a boot and proves the recovery
   path before an unattended run.
@@ -1197,7 +1204,7 @@ differed, and `xcheck.json` when video was cross-checked against DMA.
 
 - Every command but the shell takes `--json`, and every one exits non-zero on failure; the codes are above.
 - Every run writes `reports/<timestamp>/run.json` and `report.html`; `data/results.sqlite` comes with the nightly runs.
-- The suite refuses to start when another program holds the station's rig or serial port.
+- The suite refuses to start when another program holds the station's rig or serial port, or when the port does not open within 5 s: on Windows a TR+ an extension host holds stays on USB with nothing answering it, and its open would wait minutes. A process that gave up on such an open can take about a minute to exit, while Windows finishes with the port.
 - `run`, `sweep` and `exec` keep the screen on while they work (Windows; `treadmill/awake.py`). On a laptop with Modern Standby the screen going off after its idle timeout puts the machine in standby whatever the sleep setting says, and USB drops the board and the capture with it. A closed lid or Sleep chosen by hand still sleeps.
 - DMA commands are never sent to a plain TR; debug letters are never sent to a build without their define; the port search sends TR commands only to the board it looks for or to an unnamed port, never to the keyboard board.
 - Nothing is flashed or driven without the person's go-ahead; the station files that name boards stay private.

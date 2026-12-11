@@ -15,11 +15,12 @@ the rig lock, the capture, the keyboard board and the C64 Ultimate's REST.
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
-from treadmill.board import Board, open_keyboard
+from treadmill.board import STAYED_ON, Board, open_keyboard
 from treadmill.c64.keys import HwKeys, KernalKeys, Keys, U64Keys
 from treadmill.c64.menu import MenuDriver
 from treadmill.errors import EXIT_USAGE, TreadmillError
@@ -317,6 +318,110 @@ def latch_power(station_id: str, off: bool, power_factory=None) -> dict:
             "latched": off}
 
 
+def cycle_power(station_id: str, *, off_seconds: float | None = None, attended: bool = False, log=print) -> dict:
+    """``treadmill power cycle``: one cycle of the station's power control
+    with nothing on its TeensyROM opened before the cut, since what the
+    command is for is a TR that does not answer USB and whose port may not
+    even open, such as a TR+ an extension host holds (backlog 58, 63). The
+    board's USB is watched by its serial string through the cut: one on USB
+    before it and still there after it fails the cycle, as the ladder's
+    rung does, and one that was not on USB is proved by coming back. Then
+    the station is opened with the rig handed over, the board is waited on
+    until its menu, and what the cycle undid is put back. Returns the power
+    control as ``describe_power`` gives it and ``Board.power_cycle``'s
+    timings."""
+    from treadmill.firmware.flash import REAPPEAR_S
+    from treadmill.link.discover import UsbWatch, on_usb
+    from treadmill.report.artifacts import describe_power
+    from treadmill.station.power import PowerUnavailable, SerialRelayPower, U64Power, make_power
+
+    station = load_station(station_id)
+    spec = station.rig.power
+    if spec is None:
+        err = TreadmillError(f"station {station_id}: its rig has no [power]")
+        err.code = EXIT_USAGE
+        raise err
+    fake = ultimate = None
+    handed = False
+    lock = RigLock(station.rig.id, wait=5.0).acquire()
+    try:
+        present: Callable[[], bool]
+        if fake_requested():
+            from selftest.fake_board import start_fake_board
+
+            fake, _ = start_fake_board()
+            ultimate = fake_ultimate(station, fake)
+            factory = fake_power(station, fake, ultimate)
+            power = factory() if factory is not None else make_power(spec, attended, rig=station.rig)
+            seen = [fake.host_stream]
+
+            def present() -> bool:
+                # The fakes' clocks run fast, so a cut can be over between two polls: a stream that ended since
+                # the last one is a board that was gone, whatever is up now.
+                if seen[0].ended:
+                    seen[0] = fake.host_stream
+                    return False
+                return fake.powered
+        else:
+            power = make_power(spec, attended, rig=station.rig)
+            present = lambda: on_usb(station.tr.uid)  # noqa: E731
+        try:
+            if isinstance(power, SerialRelayPower) and power.on_if_latched(station.id):
+                log(f"[power] channel {power.channel} was latched off (power off --latch); turned it on")
+                deadline = time.monotonic() + REAPPEAR_S
+                while not present() and time.monotonic() < deadline:
+                    time.sleep(0.5)
+            try:
+                power.check()
+            except PowerUnavailable as e:
+                raise PowerUnavailable(f"station {station.id} lacks power ({e})") from None
+            watch = UsbWatch(present)
+            try:
+                log(f"[power] {station.id}: the TeensyROM is {'on' if watch.was_on else 'not on'} USB; cutting the "
+                    "power without opening it")
+                t_cut = time.monotonic()
+                power.cycle(spec.off_seconds if off_seconds is None else off_seconds)
+                t_on = time.monotonic()
+                t_cut = getattr(power, "cut_at", None) or t_cut     # a C64 Ultimate's cut is the menu's Enter
+                watch.sync()
+                if watch.was_on and watch.left_at is None:
+                    raise PowerUnavailable(getattr(power, "stayed_on", STAYED_ON))
+                left = round(watch.left_at - t_cut, 2) if watch.left_at is not None else None
+                log(f"[power] power back {t_on - t_cut:.1f} s after the cut"
+                    + (f", the board having left USB {left} s after it" if left is not None else "")
+                    + "; waiting for the board on USB")
+                back = watch.wait_back(REAPPEAR_S)
+            finally:
+                watch.stop()
+            timings = {"off_s": round(t_on - t_cut, 2), "left_usb_s": left,
+                       "usb_back_s": round(max(back - t_on, 0.0), 2) if back is not None else None, "menu_s": None}
+            if back is None:
+                log(f"[power] the board's serial string was not on USB {REAPPEAR_S:g} s after power came back; "
+                    "looking for it by opening the station")
+            if isinstance(power, U64Power) and not power.wait_up():
+                log("[power] the C64 Ultimate's REST did not answer again after the power cycle")
+        finally:
+            power.close()
+        log("[power] opening the station; waiting for the menu")
+        handed = True
+        session = (_open_fake(station, attended=attended, fw_defines=(), caps_mask=frozenset(), video=False,
+                              fake=fake, ultimate=ultimate, lock=lock) if fake is not None
+                   else open_station(station_id, attended=attended, video=False, lock=lock, log=log))
+    except BaseException:
+        if not handed:
+            lock.release()
+            if ultimate is not None:
+                ultimate.stop()
+        raise
+    with session as s:
+        b = s.board
+        b.probe_pending = True       # what answers after a power cycle is probed again once the menu is up
+        b.wait_for_menu()
+        timings["menu_s"] = round(time.monotonic() - t_on, 2)
+        b.after_power_cycle()
+        return {"power": describe_power(b), "timings": timings}
+
+
 def keyboard_line(kbd: KeyboardBoard | None, problem: str | None) -> str | None:
     """One log line on the station's keyboard board, or None when it names none."""
     if kbd is not None:
@@ -437,20 +542,23 @@ class Session:
 
 
 def _open_fake(station: Station, *, attended: bool, fw_defines: tuple[str, ...], caps_mask, video: bool,
-               power_on_latched: bool = True) -> Session:
+               power_on_latched: bool = True, fake=None, ultimate=None, lock: RigLock | None = None) -> Session:
     """The self-tests' fake board as a station: its rendered screen is the
-    capture, with the synthetic calibration and bank that read it."""
+    capture, with the synthetic calibration and bank that read it. ``fake``
+    and ``ultimate``: a fake board, and the fake Ultimate it sits in, already
+    running (a power cycle's, opened after its cut)."""
     from selftest.fake_board import start_fake_board
     from selftest.synth import calibrated, fake_frame_source, harvested_bank
     from treadmill.link import Link
 
-    fake, stream = start_fake_board(debug_defines=set(fw_defines))
-    ultimate = fake_ultimate(station, fake)
+    if fake is None:
+        fake, _ = start_fake_board(debug_defines=set(fw_defines))
+        ultimate = fake_ultimate(station, fake)
     try:
-        board = Board.open(station, attended=attended, link_factory=lambda: Link(stream),
+        board = Board.open(station, attended=attended, link_factory=lambda: Link(fake.host_stream),
                            fw_defines=fw_defines, caps_mask=caps_mask, kbd_factory=fake_keyboard(station, fake),
                            power_factory=fake_power(station, fake, ultimate), power_on_latched=power_on_latched,
-                           u64_factory=ultimate.client if ultimate else None)
+                           u64_factory=ultimate.client if ultimate else None, lock=lock)
     except BaseException:
         if ultimate is not None:
             ultimate.stop()
@@ -488,9 +596,10 @@ def _log_latch(board: Board, log) -> None:
 def open_station(station_id: str, *, attended: bool = False, video: bool = True, chargen: str | None = None,
                  calibrate: bool = True, firmware: "FirmwareRun | None" = None,
                  caps_mask: set[str] | frozenset[str] = frozenset(), power_on_latched: bool = True,
-                 settings_guard: bool = False, log=print) -> Session:
+                 settings_guard: bool = False, lock: RigLock | None = None, log=print) -> Session:
     """Lock, open and probe the station; open its capture and the video
-    channel's calibration and bank where they exist. ``firmware`` is what
+    channel's calibration and bank where they exist. ``lock``: the rig's
+    lock, held already and handed over (``Board.open``). ``firmware`` is what
     ``prepare_firmware()`` put on the board, or found there: its defines
     become ``fw:`` capabilities and its hex gives the recovery ladder its
     reboot rung. A mains relay channel latched off is turned on, unless
@@ -503,13 +612,13 @@ def open_station(station_id: str, *, attended: bool = False, video: bool = True,
     fw_defines = tuple(firmware.defines) if firmware is not None else ()
     if fake_requested():
         session = _open_fake(station, attended=attended, fw_defines=fw_defines, caps_mask=caps_mask,
-                                   video=video, power_on_latched=power_on_latched)
+                                   video=video, power_on_latched=power_on_latched, lock=lock)
         _log_latch(session.board, log)
         if settings_guard:
             guard_settings(session.board, log, on_refusal=session.close)
         return session
     board = Board.open(station, attended=attended, fw_defines=fw_defines, caps_mask=caps_mask, firmware=firmware,
-                       power_on_latched=power_on_latched)
+                       power_on_latched=power_on_latched, lock=lock)
     _log_latch(board, log)
     if settings_guard:
         guard_settings(board, log, on_refusal=board.close)

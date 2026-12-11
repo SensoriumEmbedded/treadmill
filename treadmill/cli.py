@@ -865,13 +865,14 @@ def cmd_screen(args: argparse.Namespace) -> int:
 
 
 def cmd_power(args: argparse.Namespace) -> int:
-    """The station's power control. ``status`` checks it and switches
-    nothing; ``cycle`` runs one power cycle through the recovery ladder's
-    own rung, with the menu back after it, and times it. ``off --latch``
-    latches the channel off with nothing left holding the port, and ``on``
-    ends that: neither needs the TeensyROM on USB."""
+    """The station's power control. ``status`` opens the station and
+    checks it, switching nothing; ``cycle`` runs one power cycle, with the
+    menu back after it, and times it; ``off --latch`` latches the channel
+    off with nothing left holding the port, and ``on`` ends that. The last
+    three open nothing on the TeensyROM before they switch, so they work on
+    one that does not answer USB."""
     from treadmill.report.artifacts import describe_power
-    from treadmill.session import latch_power, open_station
+    from treadmill.session import cycle_power, latch_power, open_station
 
     if args.action in ("off", "on"):
         if args.action == "off" and not args.latch:
@@ -893,16 +894,14 @@ def cmd_power(args: argparse.Namespace) -> int:
     if args.latch:
         raise CommandError("--latch goes with off", EXIT_USAGE)
     log = _log_for(args)
-    with open_station(args.station, attended=args.attended, video=False, log=log,
-                      power_on_latched=args.action != "status") as s:
-        b = s.board
-        power = describe_power(b)
-        if power is None:
-            raise CommandError(f"station {args.station}: its rig has no [power]", EXIT_USAGE)
-        u64 = power["backend"] == "u64"
-        if args.action == "status":
+    if args.action == "status":
+        with open_station(args.station, attended=args.attended, video=False, log=log, power_on_latched=False) as s:
+            b = s.board
+            power = describe_power(b)
+            if power is None:
+                raise CommandError(f"station {args.station}: its rig has no [power]", EXIT_USAGE)
             ok = b.station.has("power")
-            if u64:
+            if power["backend"] == "u64":
                 state = f"on, fw {power.get('fw') or '?'}" if ok else f"off: {power['problem']}"
                 text = f"{args.station}: the C64 Ultimate's own power control, {state}; the TeensyROM is on USB"
             else:
@@ -911,17 +910,21 @@ def cmd_power(args: argparse.Namespace) -> int:
                         f"the TeensyROM is on USB")
             _emit({"power": power, "ok": ok}, args.json, text)
             return EXIT_OK if ok else EXIT_NO_STATION
-        b.ensure_menu()
-        timings = b.power_cycle(args.off)
-    if u64:
-        text = (f"{args.station}: power cycled through the C64 Ultimate's menu. The board left USB "
-                f"{timings['left_usb_s']} s after Power Cycle was chosen and the Ultimate went quiet at "
-                f"{timings['off_s']} s; from then, the board was back on USB at {timings['usb_back_s']} s and at the "
-                f"menu at {timings['menu_s']} s")
+    done = cycle_power(args.station, off_seconds=args.off, attended=args.attended, log=log)
+    power, timings = done["power"], done["timings"]
+    left = timings["left_usb_s"]
+    if power["backend"] == "u64":
+        gone = (f"The board left USB {left} s after Power Cycle was chosen" if left is not None
+                else "The board was not on USB before Power Cycle was chosen")
+        text = (f"{args.station}: power cycled through the C64 Ultimate's menu. {gone} and the Ultimate went quiet "
+                f"at {timings['off_s']} s; from then, the board was back on USB at {timings['usb_back_s']} s and at "
+                f"the menu at {timings['menu_s']} s")
     else:
-        text = (f"{args.station}: power cycled. The board left USB {timings['left_usb_s']} s after the cut, was "
-                f"back on USB {timings['usb_back_s']} s and at the menu {timings['menu_s']} s after power came back")
-    _emit({"power": power, "timings": timings}, args.json, text)
+        gone = (f"The board left USB {left} s after the cut" if left is not None
+                else "The board was not on USB before the cut")
+        text = (f"{args.station}: power cycled. {gone}, was back on USB {timings['usb_back_s']} s and at the menu "
+                f"{timings['menu_s']} s after power came back")
+    _emit(done, args.json, text)
     return EXIT_OK
 
 

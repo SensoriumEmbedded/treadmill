@@ -165,7 +165,7 @@ class Board:
              firmware: "FirmwareRun | None" = None,
              kbd_factory: Callable[[], KeyboardBoard] | None = None,
              power_factory: Callable[[], Power] | None = None, power_on_latched: bool = True,
-             u64_factory: Callable[[], U64] | None = None) -> "Board":
+             u64_factory: Callable[[], U64] | None = None, lock: RigLock | None = None) -> "Board":
         """Lock the rig, find the board by chip id, open it and probe it, with
         the recovery ladder's upper rungs attached: a reconnect by chip id,
         and, when ``firmware`` knows the hex on the board and the checkout
@@ -179,12 +179,18 @@ class Board:
         the rig's power backend (a fake mains relay). A mains relay channel
         latched off (``power off --latch``) is turned on first, and the board
         is waited for while it boots; with ``power_on_latched`` False the open
-        is refused instead (PoweredDown). Nothing stays held when
-        this fails: the lock and the ports are released before the error
-        leaves."""
-        power = (power_factory() if power_factory is not None
-                 else make_power(station.rig.power, attended, rig=station.rig))
-        lock = RigLock(station.rig.id, wait=lock_wait).acquire()
+        is refused instead (PoweredDown). ``lock`` is the rig's lock when
+        the caller holds it already, handed over: the board releases it.
+        Nothing stays held when this fails: the lock and the ports are
+        released before the error leaves."""
+        try:
+            power = (power_factory() if power_factory is not None
+                     else make_power(station.rig.power, attended, rig=station.rig))
+        except BaseException:
+            if lock is not None:
+                lock.release()
+            raise
+        lock = lock if lock is not None else RigLock(station.rig.id, wait=lock_wait).acquire()
         events = EventLog()
         try:
             latch_cleared = isinstance(power, SerialRelayPower) and power.on_if_latched(station.id, power_on_latched)
@@ -578,8 +584,9 @@ class Board:
 
     def power_cycle(self, off_seconds: float | None = None) -> dict[str, float | None]:
         """One power cycle through the ladder's own rung, then the menu back
-        and what the cycle undid put back: ``treadmill power cycle`` and
-        ``run --power-check``. Not a recovery, so not counted as one. The
+        and what the cycle undid put back: ``run --power-check``, on a board
+        already open (``treadmill power cycle`` opens none before its cut:
+        ``session.cycle_power``). Not a recovery, so not counted as one. The
         timings, in seconds: ``off_s`` the cut as the relay timed it,
         ``left_usb_s`` from the cut to the board leaving USB, ``usb_back_s``
         and ``menu_s`` from power back to the board on USB and at the menu.

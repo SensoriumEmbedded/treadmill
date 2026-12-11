@@ -8,8 +8,10 @@ candidates are opened one at a time and asked.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 from treadmill.errors import EXIT_NO_STATION, TreadmillError
 from treadmill.link.transport import TransportError, list_teensyrom_ports, open_serial
@@ -47,6 +49,76 @@ def teensyrom_uid(serial_string: str | None) -> str | None:
         return None
     uid = serial_string.rsplit("-", 1)[-1]
     return uid if uid.isdigit() else None
+
+
+def on_usb(uid: str) -> bool:
+    """The board whose chip id is ``uid`` is on USB, by its serial string,
+    with no port opened. A firmware too old to name itself is never seen."""
+    return any(_matches(s, uid) for _, s in list_teensyrom_ports())
+
+
+class UsbWatch:
+    """A board coming and going on USB, polled on a thread of its own
+    through ``present`` (``on_usb`` for a real board), with no port opened:
+    a power cycle's proof that the cut reached the board, and its return,
+    on a board whose port may never open (backlog 58, 63). ``left_at`` is
+    the first time it was gone after being on USB, ``back_at`` the first
+    time it was on USB after being gone or after the watch began without
+    it; both ``time.monotonic()``."""
+
+    def __init__(self, present: Callable[[], bool], poll: float = 0.1):
+        self._present = present
+        self._poll = poll
+        self._cv = threading.Condition()
+        self._stopped = False
+        self._polls = 0
+        self.was_on = self._on(False)
+        self.left_at: float | None = None
+        self.back_at: float | None = None
+        self._thread = threading.Thread(target=self._run, name="usb-watch", daemon=True)
+        self._thread.start()
+
+    def _on(self, last: bool) -> bool:
+        try:
+            return bool(self._present())
+        except Exception:        # a listing that failed says nothing: keep what was last seen
+            return last
+
+    def _run(self) -> None:
+        on = self.was_on
+        while True:
+            with self._cv:
+                if self._stopped:
+                    return
+            now_on, now = self._on(on), time.monotonic()
+            with self._cv:
+                if on and not now_on and self.left_at is None:
+                    self.left_at = now
+                elif now_on and not on and self.back_at is None and (self.left_at is not None or not self.was_on):
+                    self.back_at = now
+                on = now_on
+                self._polls += 1
+                self._cv.notify_all()
+            time.sleep(self._poll)
+
+    def sync(self, timeout: float = 5.0) -> None:
+        """Until a poll that began after this call has ended, so what the
+        watch says is no older than the call."""
+        with self._cv:
+            target = self._polls + 2
+            self._cv.wait_for(lambda: self._polls >= target or self._stopped, timeout)
+
+    def wait_back(self, timeout: float) -> float | None:
+        """``back_at``, waiting up to ``timeout`` for it; None when the board
+        did not come back on USB in that time."""
+        with self._cv:
+            self._cv.wait_for(lambda: self.back_at is not None or self._stopped, timeout)
+            return self.back_at
+
+    def stop(self) -> None:
+        with self._cv:
+            self._stopped = True
+            self._cv.notify_all()
 
 
 def wait_for_teensyrom(exclude: tuple[str, ...] = (), timeout: float | None = None, poll: float = 0.5) -> Found:

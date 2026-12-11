@@ -24,6 +24,11 @@ CONNECT_TIMEOUT_S = 5.0
 # an open; the bench scripts wait the same 400 ms.
 SERIAL_SETTLE_S = 0.4
 SERIAL_BAUD = 115200
+# A live board's port opens in milliseconds. While an extension image holds a TR+, its USB device stays
+# listed with nothing on the board answering it, and usbser.sys waits 30 s for each request it makes of
+# the device: on 2026-11-25 GetCommState alone took 60 s and the whole open over 150 s, and cancelling
+# the call did not cut it short (TeensyROM's tools/bench/winserial.py gives up at the same 5 s).
+OPEN_S = 5.0
 # PJRC's USB vendor id; a TeensyROM's device serial string carries its chip id.
 PJRC_VID = 0x16C0
 # The quiet periods are sized for a serial line that cannot say when the board
@@ -239,10 +244,45 @@ class _SerialRaw:
         self._ser.close()
 
 
+def _open_raw(port: str) -> _SerialRaw:
+    """``_SerialRaw(port)`` within ``OPEN_S``. An open still waiting then is
+    left to finish on its own thread, which closes the port if it gets that
+    far, so nothing is left holding it; the board is reported as not
+    answering USB. Windows keeps the process from exiting until it is done
+    with the port, about a minute."""
+    lock, done, outcome = threading.Lock(), threading.Event(), {}
+
+    def run() -> None:
+        try:
+            raw, problem = _SerialRaw(port), None
+        except Exception as e:
+            raw, problem = None, e
+        with lock:
+            if outcome.get("given_up"):
+                if raw is not None:
+                    raw.close()
+                return
+            outcome.update(raw=raw, problem=problem)
+        done.set()
+
+    # A daemon, or an open that never returns would keep the process from exiting.
+    threading.Thread(target=run, name=f"open {port}", daemon=True).start()
+    done.wait(OPEN_S)
+    with lock:
+        if "raw" not in outcome:
+            outcome["given_up"] = True
+            raise TransportError(f"{port} did not open within {OPEN_S:g} s: nothing on the board answers USB, as "
+                                 "when an extension image holds the TeensyROM or the board has hung")
+    if outcome["problem"] is not None:
+        raise outcome["problem"]
+    return outcome["raw"]
+
+
 def open_serial(port: str) -> ByteStream:
     """The board's USB serial port, settled. Refuses a port another program
-    holds rather than retrying: that is the one rule the bench insists on."""
-    stream = ByteStream(_SerialRaw(port), port)
+    holds rather than retrying: that is the one rule the bench insists on.
+    A port whose open does not finish within ``OPEN_S`` is refused too."""
+    stream = ByteStream(_open_raw(port), port)
     time.sleep(SERIAL_SETTLE_S)
     stream.drain(0)
     return stream

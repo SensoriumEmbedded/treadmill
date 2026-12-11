@@ -548,6 +548,7 @@ class FakeBoard:
     def power_off(self) -> None:
         self.powered = False
         self.starved = False
+        self.silent = False                         # the Teensy starts again in its own firmware: no extension image
         self.knobs = dict(KNOB_DEFAULTS)            # the Teensy starts again at its compiled values
         self.unblocked.set()
         if self.end is not None:

@@ -4,6 +4,8 @@ back to its menu, and what the cycle undid is put back. Also the check at
 open, the not-found hint, ``treadmill power`` and the report's power line."""
 
 import json
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from selftest.test_plugin import lab  # noqa: F401  (the fake station and enviro
 from selftest.test_station_keyboard import kb_lab  # noqa: F401
 from treadmill.board import STAYED_ON, Board
 from treadmill.cli import EXIT_NO_STATION, EXIT_OK, main
+from treadmill.errors import EXIT_FAILED
 from treadmill.link import Link, LinkError, NotFound
 from treadmill.report.html import _power
 from treadmill.session import open_station
@@ -193,6 +196,54 @@ def test_treadmill_power_status_and_cycle(power_lab, capsys):
     assert main(["power", "--station", "kb", "cycle", "--json"]) == EXIT_OK
     out = json.loads(capsys.readouterr().out)
     assert set(out["timings"]) == {"off_s", "left_usb_s", "usb_back_s", "menu_s"}
+
+
+def _fake_board_with(monkeypatch, change):
+    """The fake board the next station open or power cycle starts, changed
+    by ``change`` first."""
+    import selftest.fake_board as fake_board_module
+    started = fake_board_module.start_fake_board
+
+    def start(**overrides):
+        fake, stream = started(**overrides)
+        change(fake)
+        return fake, stream
+    monkeypatch.setattr(fake_board_module, "start_fake_board", start)
+
+
+def test_treadmill_power_cycle_cycles_a_tr_that_does_not_answer(power_lab, monkeypatch, capsys):
+    """An extension image on the TR+: nothing answers on USB. The command
+    climbed the ladder before its own cycle (a reset and its boot timeout,
+    then the ladder's own power cycle) with nothing printed; now it cuts
+    once, without asking the board anything first."""
+    cuts = []
+
+    def silent(fake):
+        fake.silent = True
+        power_off = fake.power_off
+        fake.power_off = lambda: (cuts.append(time.monotonic()), power_off())
+    _fake_board_with(monkeypatch, silent)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(code=main(["power", "--station", "kb", "cycle", "--json"])),
+                         daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), "power cycle still running after 30 s"
+    out, err = capsys.readouterr()
+    assert result["code"] == EXIT_OK, err
+    assert len(cuts) == 1
+    assert all(v is not None and v >= 0 for v in json.loads(out)["timings"].values())
+
+
+def test_treadmill_power_cycle_fails_when_the_board_stays_on_usb(power_lab, monkeypatch, capsys):
+    """The relay cycles, and nothing reaches the board: the supply's switch
+    on ON, or another machine on the channel."""
+    def unpowered(fake):
+        fake.power_off = lambda: None
+        fake.usb_restart = lambda delay=0.3: None
+    _fake_board_with(monkeypatch, unpowered)
+    assert main(["power", "--station", "kb", "cycle", "--json"]) == EXIT_FAILED
+    assert STAYED_ON in json.loads(capsys.readouterr().err.strip().splitlines()[-1])["error"]
 
 
 def test_treadmill_power_status_fails_without_a_working_relay(kb_lab, capsys):  # noqa: F811

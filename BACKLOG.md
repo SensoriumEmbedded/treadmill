@@ -187,13 +187,35 @@ cost or a wart with a known, small fix.
    ("did not answer", then "No attached board has chip ID"), and that test
    and the next one errored with the station's relay unused. Fix: a rung
    that fails hands over to the next one, and the record keeps its error.
-58. **medium** `treadmill power ... cycle` hangs on a board that is on USB
+58. **closed 2026-12-10, with the power cycle that opens nothing before its
+   cut.** `cycle_power()` in `treadmill/session.py` checks the power
+   control, watches the board on USB by its serial string through the cut
+   (`UsbWatch` in `treadmill/link/discover.py`), and opens the station only
+   once the board is back, then waits for the menu and puts back what the
+   cycle undid. A board on USB before the cut and still there after it
+   fails the cycle, as the rung does; one that was not is proved by coming
+   back. Progress lines go to stderr. `survey`'s recovery cycle, which runs
+   the command, gets the same. On 2026-12-10 the command hung for over 3
+   minutes with nothing printed on the C64 Ultimate (registry 39) while the
+   MPE extension host held its TR+, which stayed on USB; a REST reset
+   brought the menu back. Where it stopped there is not known (its stderr
+   was empty); a self-test with pyserial's open held stops in
+   `Board.open()`'s port open (item 63), before anything touches the
+   power. The item as it was:
+   `treadmill power ... cycle` hangs on a board that is on USB
    but silent. The command opens the station (`open_station()`,
    `treadmill/session.py`) before it touches the relay, and with the TR+
    above it hung past 90 s on 2026-11-25; the relay's own `CYCLE 1` on its
    port cycled the machine at once. Fix: `power cycle` opens the relay and
    the USB watch only, and looks for the board after power is back.
-63. **medium** On Windows, opening a board's port has no time limit.
+63. **closed 2026-12-10, with the port open's 5 s limit.** `open_serial()`
+   (`treadmill/link/transport.py`) opens the port on a thread of its own
+   and gives up after `OPEN_S` (5 s), saying nothing on the board answers
+   USB; an open that finishes later closes the port it got. Every command
+   that opens the station, `power status` among them, now fails with exit 4
+   in about 5 s on such a board instead of hanging; a process that gave up
+   can still take about a minute to exit. The item as it was:
+   On Windows, opening a board's port has no time limit.
    `_SerialRaw` (`treadmill/link/transport.py`) opens it with pyserial, and
    while an extension image holds a TR+ the minimal image's USB device
    stays listed with nothing on the board answering it. usbser.sys waits
@@ -241,8 +263,9 @@ cost or a wart with a known, small fix.
    with `power`, cycles the mains once and goes on instead of skipping the
    rest.
    The cycle itself must go through the relay alone: `treadmill power
-   cycle` opens the station first, so on 2026-11-27, with the TR's COM port
+   cycle` opened the station first, so on 2026-11-27, with the TR's COM port
    dead ("semaphore timeout"), every cycle failed without switching anything.
+   The command no longer does (item 58).
    A recovery that fails ends the run with the mains latched off, instead of
    letting every later step fail in turn.
 71. **low** The power rung's stayed-on check passes by itself when the board

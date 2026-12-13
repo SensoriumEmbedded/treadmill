@@ -988,3 +988,11 @@ cost or a wart with a known, small fix.
    connect during screen reads) was cued after the run instead. Fix:
    write those lines through pytest's terminal reporter, or start the
    child with `--capture=tee-sys`.
+87. **low** A compare's steps wait out 30 minutes, not its `--warmup`. A
+   compare hands its steps the warm-up through `TREADMILL_WARMUP`
+   (`warmup.hand_on`), but `Warmup.record()` carries only `powered_since`
+   and `how`, and a step's `warmup.from_env()` works the wait out again
+   with its own `--warmup`, which the compare does not pass (default 30).
+   So `compare --warmup 20` waits to minute 20, then its first run or sweep
+   step waits again until minute 30 (`treadmill/warmup.py`, `treadmill/cli.py`).
+   Fix: the record carries the minutes, and `from_env()` uses them.

@@ -125,3 +125,33 @@ def test_sparse_layout_covers_every_code_with_blank_neighbors():
 def test_unknown_program_is_refused(tmp_path: Path):
     with pytest.raises(AssembleError):
         assemble("nope", tmp_path, acme=Path("acme"))
+
+
+@pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
+def test_easyflash_images_stamp_every_bank_and_go_to_minimalboot(tmp_path: Path):
+    from treadmill.programs.easyflash import IMAGES, STAMP_PAGES, stamp_page, with_stamped_banks
+    for image, defines in IMAGES.items():
+        crt = with_stamped_banks(assemble("efbanks", tmp_path, acme=_acme(), extra=defines).read_bytes(),
+                                 defines["LAST"])
+        assert crt[0x16:0x18] == bytes([0, CRT_EASYFLASH]) and len(crt) == 0x40 + 2 * (defines["LAST"] + 1) * 0x2010
+        chips = [crt[at:at + 0x2010] for at in range(0x40, len(crt), 0x2010)]
+        for n, chip in enumerate(chips):
+            bank, half = divmod(n, 2)
+            load = 0xA000 if half else 0x8000
+            assert chip[:4] == b"CHIP" and chip[10:14] == bank.to_bytes(2, "big") + load.to_bytes(2, "big")
+            for at in STAMP_PAGES:
+                assert chip[0x10 + at:0x10 + at + 256] == stamp_page(bank, half), (image, bank, half, hex(at))
+        roml, romh = chips[0][0x10:], chips[1][0x10:]
+        assert roml[4:9] == b"\xc3\xc2\xcd80" and romh[-4:-2] == bytes([0x00, 0xE0])   # CBM80; Ultimax reset into ROMH
+        assert defines["LAST"] >= 64, "a bank at 64 or above is what sends an EasyFlash image to MinimalBoot"
+    assert stamp_page(5, 1)[:4] == bytes([5, 1, 5 ^ 0x5A, 3 ^ 5 ^ 0xFF])
+    with pytest.raises(AssembleError):           # bit 7 only folds back under a 2 MB image's $7F mask
+        assemble("efbanks", tmp_path, acme=_acme(), extra={"LAST": 255, "LOOPFROM": 128, "ALIAS": 1})
+
+
+def test_easyflash_names_the_wrong_page():
+    from treadmill.programs.easyflash import describe_page
+    assert describe_page(37, 0xBE) == "bank 37 ROMH page $1E00"
+    assert describe_page(200, 0x90) == "bank 200 ROML page $1000"
+    assert describe_page(5, 0xD0) == "bank 5 ROML page $1000, selected with bit 7 set"   # $90 | $40
+    assert describe_page(9, 0xFE) == "bank 9 ROMH page $1E00, selected with bit 7 set"

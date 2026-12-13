@@ -178,6 +178,20 @@ class IdRead:
                       io & 0xFF, (io >> 8) & 0xFF, io >> 16])
 
 
+EF_PASSES_PER_S = 4.0             # efbanks.a as the fake runs it: whole passes a second
+EF_NAME = "TREADMILL EFBANKS"     # efbanks.a's CRT name, as build.py writes it
+EF_SWAP_LINES = "L00: 00104010   H01: 00106020   1 mS swp\nL02: 00108030   2 mS swp\n"   # IOH_EasyFlash.c's format
+
+
+@dataclass
+class EfBanks:
+    """efbanks.a's counts, by the clock: passes, every page right."""
+    start: float
+
+    def counts(self, now: float) -> tuple[int, int, int, int]:
+        return int(max(0.0, now - self.start) * EF_PASSES_PER_S), 0, 0, 0
+
+
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
 REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
@@ -305,6 +319,7 @@ class FakeBoard:
     lander_r_low: int = 70               # below this nS_RWnReady the game's own code draws the ship wrong
     idread: IdRead | None = field(default=None, repr=False)
     idread_show: bool = False            # idread built with SHOW: its counters in hex on the top row
+    efbanks: EfBanks | None = field(default=None, repr=False)   # efbanks.a under MinimalBoot
     host_stream: object = field(default=None, repr=False)   # the host's side of the pipe now (a re-enumeration
                                                             # makes a new one)
     c64loop: C64Loop | None = field(default=None, repr=False)
@@ -357,6 +372,18 @@ class FakeBoard:
             self.program.start()
             return
         name = path.lower().rpartition("/")[2]
+        if name.endswith(".crt") and self._crt_name(path) == EF_NAME and self._top_bank(path) >= MINIMAL_BANK:
+            # efbanks.a under MinimalBoot: its counts on the top row, and the swaps from SD on serial.
+            self.image = "minimal"
+            self.efbanks = EfBanks(time.monotonic())
+            self.usb_restart()
+
+            def swaps() -> None:
+                time.sleep(0.6)          # after the restart's new stream is up
+                if self.efbanks is not None:
+                    self.say(EF_SWAP_LINES)
+            threading.Thread(target=swaps, name="fake-ef-swaps", daemon=True).start()
+            return
         if name.endswith(".crt") and self._top_bank(path) >= MINIMAL_BANK:
             # FileParsers.ino: an EasyFlash image with a chip this high goes to MinimalBoot, which
             # restarts the board's USB; MinimalBoot then refuses DMA, so idread shows its counters.
@@ -495,6 +522,7 @@ class FakeBoard:
             self.deaf = False
             self.heartbeat = False
             self.idread = None
+            self.efbanks = None
             self.c64loop = None
             self.reghammer = None
             self.menuread = None
@@ -582,6 +610,10 @@ class FakeBoard:
             at += int.from_bytes(data[at + 4:at + 8], "big")
         return top
 
+    def _crt_name(self, path: str) -> str:
+        """The name field of a CRT's header on the card."""
+        return self.files.get(path, b"")[0x20:0x40].rstrip(b"\x00").decode("latin-1")
+
     def usb_restart(self, delay: float = 0.3) -> None:
         """The board re-enumerating, as a hand-off between images does: the
         host's stream ends and a new one comes up for the reconnect."""
@@ -628,6 +660,9 @@ class FakeBoard:
             b = self.idread.bytes()
             values = ((b[0] | b[1] << 8, 4, 0), (b[2] | b[3] << 8 | b[4] << 16, 6, 5),
                       (b[5] | b[6] << 8 | b[7] << 16, 6, 12))
+        elif self.efbanks is not None:
+            passes, wrong, last, changed = self.efbanks.counts(time.monotonic())
+            values = ((passes, 4, 0), (wrong, 6, 5), (last, 4, 12), (changed, 4, 17))
         else:
             return
         for value, width, cell in values:
@@ -739,7 +774,9 @@ class FakeBoard:
                 break
             first = end.read(1, 60.0)
             if len(first) < 1:
-                break
+                if end.closed or end is not self.end:
+                    break
+                continue                            # a host reading only the screen for a minute is still there
             starve = self.faults.get("vicrom_high_silent_above")
             if starve is not None and self.vicrom_high and self.ultimax_since is not None and self.knobs["i"] > starve:
                 self.silent = True                  # a TR+ under vicrom-high past its nS_VICDHold threshold (BACKLOG 59)
@@ -983,6 +1020,7 @@ class FakeBoard:
         self.busy = False
         self.heartbeat = False
         self.idread = None
+        self.efbanks = None
         self.c64loop = None
         self.reghammer = None
         self.menuread = None

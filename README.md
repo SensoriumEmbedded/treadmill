@@ -371,13 +371,15 @@ TPUT and TGET, which needs `--attended` until the test types its SYS
 through the keyboard board, and an ASID stream the C64's reads are logged
 against, which needs `pip install -e .[midi]`), and what the suite relies
 on the keyboard board or an Ultimate's REST for (`keyboard/`: real keys,
-holds and RESTORE, an external reset, the region switch). A test names what it needs
+holds and RESTORE, an external reset, the region switch), and cartridge
+images the C64 checks bank for bank (`cartridges/`: EasyFlash images of
+2 MB and 4 MB under MinimalBoot). A test names what it needs
 (`@pytest.mark.needs("keys_kernal")`, `needs_fw("Dbg_SerTimChg")`) and skips with the reason when the station or the
 build lacks it; `--caps-mask dma,keys_kernal` takes capabilities away to prove
 the plain-TR tier on a richer station, and `--fw-defines` names the defines a
 build flashed by other means carries. Screen goldens live in `tests/golden/`
 (`--golden-dir` for another set); the SD fixtures a test needs are put under
-`/treadmill` on the card by the run itself. These eight folders are the
+`/treadmill` on the card by the run itself. These nine folders are the
 areas; a new one gets a line here when its first test lands.
 
 A station runs in whatever video standard its machine is in, and

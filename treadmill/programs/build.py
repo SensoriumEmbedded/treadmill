@@ -70,6 +70,9 @@ CARTRIDGES = {
     # And with the screen matrix and sprites in ROMH: the VIC reads those while Phi2 is high.
     "vicrom-high": Cartridge("vicrom.a", {"HIGH": 1, "CPU": 1}, CRT_NORMAL, "TREADMILL VICROM HIGH", (0xE000,),
                              (1, 0)),
+    # Bank 0 of a 2 MB EasyFlash image; treadmill.programs.easyflash adds the other banks.
+    "efbanks": Cartridge("efbanks.a", {"LAST": 127, "LOOPFROM": 0, "ALIAS": 1}, CRT_EASYFLASH, "TREADMILL EFBANKS",
+                         (0x8000, 0xA000), (1, 0)),
 }
 # The sparse grid allcodes.a draws: cell i of page p shows code p * 228 + i.
 SPARSE_ROWS, SPARSE_COLS, SPARSE_CELLS = 12, 19, 228
@@ -128,10 +131,16 @@ def crt_image(rom: bytes, name: str, hardware: int, loads: tuple[int, ...], line
     header = (CRT_SIGNATURE + CRT_HEADER.to_bytes(4, "big") + (0x0100).to_bytes(2, "big")
               + hardware.to_bytes(2, "big") + bytes(lines) + bytes(6)
               + name.encode("ascii")[:32].ljust(32, bytes(1)))
-    chips = b"".join(b"CHIP" + (0x10 + CHIP_SIZE).to_bytes(4, "big") + bytes(2) + bank.to_bytes(2, "big")
-                     + load.to_bytes(2, "big") + CHIP_SIZE.to_bytes(2, "big") + rom[i * CHIP_SIZE:(i + 1) * CHIP_SIZE]
+    chips = b"".join(chip_packet(bank, load, rom[i * CHIP_SIZE:(i + 1) * CHIP_SIZE])
                      for i, (load, bank) in enumerate(zip(loads, banks)))
     return header + chips
+
+
+def chip_packet(bank: int, load: int, rom: bytes) -> bytes:
+    """One CHIP packet of a .crt: ``rom`` as a ROM chip (type 0) in ``bank``,
+    loading at ``load``."""
+    return (b"CHIP" + (0x10 + len(rom)).to_bytes(4, "big") + bytes(2) + bank.to_bytes(2, "big")
+            + load.to_bytes(2, "big") + len(rom).to_bytes(2, "big") + rom)
 
 
 def assemble(name: str, out_dir: Path | None = None, primary: Path | None = None,

@@ -25,6 +25,12 @@ def _record(station="s1", knob="nS_PLAprop", commit="aaa", when="2026-11-19T10:0
             "edges": {"down": edge("down", down), "up": edge("up", up)}}
 
 
+def test_a_record_keeps_the_rule_that_chose_its_set_knobs():
+    body = {"knob": {"name": "nS_PLAprop"}, "set": {"nS_RWnReady": 72}}
+    assert margins.build(body, {}, set_rule=margins.G2)["set_rule"] == "G2"
+    assert "set_rule" not in margins.build(body, {}), "none where no rule chose them"
+
+
 def test_floor_checks_each_way():
     r = _record()
     assert margins.floor_problems(r, Floor(up=200, down=140)) == []
@@ -280,6 +286,49 @@ def test_rows_take_the_station_s_public_name_and_builds_go_by_tag_or_commit(tmp_
     assert json.loads(capsys.readouterr().out)["records"] == 3, "a record of either build"
     svg = (out / "margin-nS_PLAprop.svg").read_text(encoding="utf-8")
     assert ">#24 C64C, PAL, release<" in svg and ">C64 NTSC, release<" in svg and "rigA-sys" not in svg
+
+
+def test_a_hold_g2_chose_or_hold_names_counts_as_the_knob_s_own(tmp_path: Path, monkeypatch, capsys):
+    """A record whose nS_RWnReady G2's rule chose, or one held at a value
+    --hold names, joins its machine's row and the shared row, which then
+    names the knob held, its walk down standing over an unheld one's (there
+    the address read fails first); any other hold stays a row of its own."""
+    from treadmill.cli import EXIT_OK, EXIT_USAGE, main
+    from treadmill.report import margin_map
+
+    def rec(station, machine, standard, probes, down, up, fixed=None, rule=None):
+        r = _record(station=station, probes=probes, down=down, up=up)
+        r["machine"] = {"id": machine, "model": "C64", "standard": standard, "c128": False}
+        return {**r, **({"set": fixed} if fixed else {}), **({"set_rule": rule} if rule else {})}
+
+    rs = [rec("s24", "24", "PAL", ("regread-menu",), None, (253, 254)),
+          rec("s24", "24", "PAL", ("idread",), (150, 148), (260, 262)),
+          rec("s24", "24", "PAL", ("regread-jobs",), (130, None), (254, 258), {"nS_RWnReady": 105}),
+          rec("s24", "24", "PAL", ("launch", "dblsample"), (None, 150), (None, 150), {"nS_RWnReady": 0}),
+          rec("s14", "14", "NTSC", ("idread",), (120, 115), (214, 218), {"nS_RWnReady": 72}, margins.G2)]
+    public = {"s24": "#24 C64C", "s14": "#14 C64"}
+    rows = margin_map._machine_rows(rs, {}, public, {"nS_RWnReady": {105}})
+    assert [row["name"] for row in rows] == ["#14 C64, NTSC", "#24 C64C, PAL", "#24 C64C, PAL, nS_RWnReady 0",
+                                             "All machines, nS_RWnReady held"]
+    assert (rows[1]["down"]["clean"], rows[1]["up"]["clean"]) == (130, 253), "the held walk's down, the menu's up"
+    assert margin_map._machine_rows(rs, {}, public)[1]["down"]["clean"] == 150, "unheld alone: the address read's"
+    assert (rows[3]["down"]["clean"], rows[3]["up"]["clean"]) == (130, 214), "the shared window"
+    assert [row["name"] for row in margin_map._machine_rows(rs, {}, public)] == [
+        "#14 C64, NTSC", "#24 C64C, PAL", "#24 C64C, PAL, nS_RWnReady 105", "#24 C64C, PAL, nS_RWnReady 0",
+        "All machines, nS_RWnReady held"], "105 counts only when named"
+    reports = tmp_path / "reports"
+    for i, r in enumerate(rs):
+        margins.write(reports / f"run{i}" / "t", r)
+    monkeypatch.setenv("TREADMILL_DATA", str(tmp_path / "data"))
+    out = tmp_path / "out"
+    assert main(["margins", "svg", "--reports", str(reports), "--out", str(out), "--hold", "nS_RWnReady",
+                 "--json"]) == EXIT_USAGE
+    assert "--hold" in capsys.readouterr().err
+    assert main(["margins", "svg", "--reports", str(reports), "--out", str(out), "--hold", "r=105",
+                 "--json"]) == EXIT_OK
+    capsys.readouterr()
+    svg = (out / "margin-nS_PLAprop.svg").read_text(encoding="utf-8")
+    assert ">All machines, nS_RWnReady held<" in svg and "nS_RWnReady 105" not in svg
 
 
 def test_a_machines_row_takes_the_tightest_end_its_probes_found():

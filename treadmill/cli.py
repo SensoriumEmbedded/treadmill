@@ -291,6 +291,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         if other.letter in fixed:
             raise CommandError(f"--set gives {other.name} twice", EXIT_USAGE)
         fixed[other.letter] = value
+    if args.set_rule and not fixed:
+        raise CommandError("--set-rule names the rule that chose --set's values: give --set too", EXIT_USAGE)
+    if args.set_rule == "G2" and (knob.name != "nS_PLAprop" or [knob_named(k).name for k in fixed] != ["nS_RWnReady"]):
+        raise CommandError("--set-rule G2 is nS_RWnReady held for an nS_PLAprop walk: sweep nS_PLAprop with only "
+                           "--set nS_RWnReady=N", EXIT_USAGE)
     log = _log_for(args)
     _warm_up(args, log)
     with Harness(_harness_options(args), f"sweep-{knob.letter}", log) as h:
@@ -405,7 +410,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             margin = Sweep(dbg, knob, probes, spec, hold=args.hold, fixed=fixed, standard=standard, restart=restart,
                            past_cap=args.past_cap, log=log).run()
         record = margins.build(margin.to_dict(), margins.context_for(board, h.firmware.record if h.firmware else None,
-                                                                     image=args.image))
+                                                                     image=args.image), set_rule=args.set_rule)
         h.run_dir.write_json(margins.NAME, record, h.folder)
         payload = {**record, "run_dir": str(h.run_dir.path), "folder": str(h.folder)}
     _emit(payload, args.json, margin.describe() + f"\n{margins.NAME} in {h.folder}")
@@ -590,7 +595,13 @@ def cmd_margins(args: argparse.Namespace) -> int:
                     raise CommandError(f"--build {text!r}: give COMMIT=NAME or TAG=NAME, as 88f5c805=main",
                                        EXIT_USAGE)
                 builds[key] = name
-            release, bands, notes = {}, {}, {}
+            release, bands, notes, holds = {}, {}, {}, {}
+            for text in args.hold or []:
+                name, _, value = text.partition("=")
+                try:
+                    holds.setdefault(knobs.knob_named(name).name, set()).add(int(value))
+                except (KeyError, ValueError):
+                    raise CommandError(f"--hold {text!r}: give KNOB=VALUE, as nS_RWnReady=105", EXIT_USAGE) from None
             for text in args.release or []:
                 name, _, value = text.partition("=")
                 try:
@@ -618,7 +629,7 @@ def cmd_margins(args: argparse.Namespace) -> int:
                 except KeyError:
                     raise CommandError(f"--note {text!r}: give KNOB=WORDS", EXIT_USAGE) from None
             paths = margin_map.export_svgs(records, Path(args.out), marks, builds=builds, release=release,
-                                           bands=bands, notes=notes, public=public_names())
+                                           bands=bands, notes=notes, public=public_names(), holds=holds)
             _emit({"svgs": [str(p) for p in paths], "records": len(records)}, args.json,
                   "\n".join(str(p) for p in paths) or "no margin records")
         elif args.mermaid:
@@ -1329,6 +1340,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--set", action="append", metavar="KNOB=VALUE",
                    help="another knob at VALUE for the whole sweep, put back with the defaults (repeatable); the "
                         "swept knob's limits follow it, so nS_PLAprop goes down to an nS_RWnReady set low")
+    s.add_argument("--set-rule", choices=["G2"],
+                   help="the rule that chose --set's values, kept in the margin record so the charts count the "
+                        "row as the knob's own: G2, nS_RWnReady a fine step above its lowest clean value (the "
+                        "survey's held steps pass it)")
     s.add_argument("--step", type=int, default=10, help="the coarse step (default 10)")
     s.add_argument("--fine", type=int, default=1, help="bisect until clean and failing are this close (default 1)")
     s.add_argument("--repeat", type=int, default=1, help="samples a point, each probe (default 1)")
@@ -1447,6 +1462,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="svg: a shaded span behind the knob's rows, as where an old wait landed, named in the "
                         "legend by WORDS (repeatable)")
     s.add_argument("--note", action="append", metavar="KNOB=WORDS", help="svg: a line under the knob's title")
+    s.add_argument("--hold", action="append", metavar="KNOB=VALUE",
+                   help="svg: a record with this knob set to VALUE counts as the swept knob's own, in its "
+                        "machine's row and the shared row (repeatable), as a sweep before G2's rule was recorded; "
+                        "one whose set_rule is G2 counts without it")
     s.add_argument("--build", action="append", metavar="COMMIT=NAME",
                    help="svg: a name for a build's rows, by its commit's first digits or its banner tag "
                         "(repeatable); builds given one name draw as one build; otherwise the short commit")

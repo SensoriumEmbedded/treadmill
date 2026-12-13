@@ -278,7 +278,8 @@ def nothing_ran(payload: dict | None) -> str | None:
 
 def survey_runner(survey: Survey, folder: Path, runner: Runner, log=print) -> Runner:
     """``runner``, with each held step given its ``--set nS_RWnReady=N``
-    from the step it holds from, just before it runs (a step whose source
+    from the step it holds from (``--set-rule G2``, so its record says why),
+    just before it runs (a step whose source
     left no record is refused, with the reason in its output); and a run
     step that measured nothing failed."""
     def run(step: Step, out: Path, err: Path) -> int:
@@ -291,7 +292,8 @@ def survey_runner(survey: Survey, folder: Path, runner: Runner, log=print) -> Ru
                 err.write_text("", encoding="utf-8")
                 return EXIT_USAGE
             log(f"[survey] {step.name}: {HOLD_FROM} held at {value} ({source} was {why})")
-            step.argv[step.argv.index("--json"):step.argv.index("--json")] = ["--set", f"{HOLD_FROM}={value}"]
+            step.argv[step.argv.index("--json"):step.argv.index("--json")] = ["--set", f"{HOLD_FROM}={value}",
+                                                                              "--set-rule", margins.G2]
         code = runner(step, out, err)
         why = nothing_ran(read_output(out)) if code == EXIT_OK and step.kind == "run" else None
         if why:

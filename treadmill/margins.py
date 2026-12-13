@@ -3,7 +3,8 @@
 Every sweep writes ``margins.json`` (schema 1) in its folder: the station,
 the machine and its standard, the board, the firmware (commit, dirty,
 defines, tag, image), the knob, the mode, the probes, the held sums, the
-other knobs set for the sweep (``set``), the default, each edge with the
+other knobs set for the sweep (``set``) and the rule that chose their
+values where one did (``set_rule``, ``G2``), the default, each edge with the
 probe that found it, and every point of every pass. ``treadmill margins`` reads them back from a reports folder as a
 table, CSV, a map, or the floors a station's runs support (``suggest``).
 
@@ -30,6 +31,10 @@ from treadmill import warmup
 
 SCHEMA = 1
 NAME = "margins.json"
+# A record's set_rule when nS_RWnReady was held a fine step above the lowest value the machine was clean at
+# under the same probe (0 with no lower edge), so the address read is not what fails first in an nS_PLAprop
+# walk: the survey's held steps (survey.hold_for) and the held nS_PLAprop test.
+G2 = "G2"
 WAYS = ("down", "up")
 SHRINK_MIN = 10                   # ns: below this an edge moving is the bisection's grain and the machine's noise
 
@@ -45,15 +50,16 @@ class Floor:
         return self.up if way == "up" else self.down
 
 
-def build(body: Mapping, context: Mapping) -> dict:
+def build(body: Mapping, context: Mapping, *, set_rule: str | None = None) -> dict:
     """A schema-1 record: the sweep's own ``Margin.to_dict()`` with the
-    station, machine, board and firmware it ran on (``context_for``). A
-    cold pass's sweep that started after the warm-up ended says warm."""
+    station, machine, board and firmware it ran on (``context_for``), and
+    ``set_rule`` where a rule chose the set knobs' values (``G2``). A cold
+    pass's sweep that started after the warm-up ended says warm."""
     if context.get("warm_up") and body.get("seconds") is not None:
         started = datetime.now() - timedelta(seconds=float(body["seconds"]))
         context = {**context, "warm_up": warmup.as_started(context["warm_up"], started)}
     return {"schema": SCHEMA, "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            **context, **body}
+            **context, **body, **({"set_rule": set_rule} if set_rule else {})}
 
 
 def context_for(board, firmware: Mapping | None = None, *, image: str = "main") -> dict:

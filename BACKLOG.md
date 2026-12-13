@@ -694,7 +694,16 @@ cost or a wart with a known, small fix.
    Marco1's `nS_VICStart` 80 cleared it by 2%. Fix: look at the baseline
    frames to see what differs at the defaults, then judge by a high
    percentile of the frames rather than the worst, or mask what moves.
-46. **medium, until a run confirms it** The screen-on hold once failed to
+46. **closed 2026-12-13, not exposed on either control host.** The fix, a
+   thread that resets the idle timers once a minute while the screen-on
+   hold lasts (`treadmill/awake.py`, since 2026-11-25), never ran past a
+   display timeout on a host with Modern Standby, and no run will test it.
+   The host that now runs the stations has no Modern Standby
+   (`powercfg /a` lists Standby (S0 Low Power Idle) as unsupported) and
+   never sleeps on AC, and the laptop where the failure was seen now sets
+   the display timeout and sleep on AC to never. A control host with
+   Modern Standby and a display timeout shorter than a run would reopen
+   it. The item as it was: The screen-on hold once failed to
    keep the laptop out of Modern Standby. Since 2026-11-25 a thread also
    resets the idle timers once a minute while the hold lasts
    (`treadmill/awake.py`), the fix below that depends on neither question;

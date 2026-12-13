@@ -16,7 +16,10 @@ messages during Ethernet init),
 ``xpt_fail_pass``, ``xpt_early_fail_pass`` (that pass stops at its address
 test, before any serial line), ``reu_fail``, ``reu_kb``; ``leds`` lists what the
 operator types for each LED question (``FakeBoard.watch_led_questions``),
-``led_early`` what they press as each goes up.
+``led_early`` what they press as each goes up. ``status_lines`` plays firmware
+whose port tests send their own lines (``HexInfo.epc_status``, ``.xpt_status``):
+the External Ports fail and MENU wait, and the end of the Expansion Port test's
+Teensy half.
 """
 
 from __future__ import annotations
@@ -32,7 +35,8 @@ SOLID, CHECKER, CROSS = 0xA0, 0x66, 0x5B     # a reverse space, the checkerboard
 
 EPC_HEAD = ["TeensyROM+ v0.9 Test", "", " TeensyROM External Port Checks ", "Ethernet connected",
             "1st SD file: APPS", "1st USB file: validation"]
-EPC_FAIL_LINES = {"ethernet": ["Ethernet init via DHCP *Failed!*", "Could not init Ethernet"],
+# The last line of each is the reason, which firmware with status lines also sends on serial.
+EPC_FAIL_LINES = {"ethernet":["Ethernet init via DHCP *Failed!*", "Could not init Ethernet"],
                   "sd": ["Ethernet connected", "Could not init SD"],
                   "usb": ["1st SD file: APPS", "Could not init USB"]}
 EPC_BUTTONS = ["Press and release the TR Menu Button", "  Waiting for press...detected",
@@ -84,6 +88,8 @@ class ExtPorts:
             rows = EPC_HEAD[:3] + EPC_FAIL_LINES[self.fail] + ["", " External Port Check Failed!", "",
                                                                 "Press any key to return"]
             b.show(rows, reverse={0, 2, rows.index(" External Port Check Failed!")})
+            if b.faults.get("status_lines"):
+                b.say(f"External Ports test: FAIL {EPC_FAIL_LINES[self.fail][-1]}\n")
             return
         if b.faults.get("epc_hang"):                # stuck before its button prompt, with no fail line
             b.show(self.head(), reverse={0, 2})
@@ -113,16 +119,24 @@ class ExtPorts:
                 b.buttons_pending = False
                 if b.faults.get("epc_prompt_after_s"):     # pressed before this prompt
                     self.dropped()
-                else:
-                    self.buttons()
+                    return
+                self.waiting_line()
+                self.buttons()
             else:
+                self.waiting_line()
                 self.waiting = True
                 b.unblocked.clear()          # ExtPortCheck services nothing until the buttons
 
+    def waiting_line(self) -> None:
+        if self.board.faults.get("status_lines"):
+            self.board.say("External Ports test: waiting for MENU button\n")
+
     def dropped(self) -> None:
         """BtnPressed before ExtPortCheck asked for MENU, as on the bench: each
-        message after it gives up at once, then loop() goes back to the menu."""
+        message after it gives up at once, then loop() goes back to the menu.
+        The MENU wait's own line still follows the last of them."""
         self.board.say("\nSout Timeout!\n" * 7)
+        self.waiting_line()
         self.board.unblocked.set()
         self.board.return_to_menu()
 
@@ -152,6 +166,12 @@ class ExpPort:
     def start(self) -> None:
         self.run_pass()
 
+    def half(self, stage: str | None = None) -> None:
+        """The Teensy half's own end line, in firmware that sends it: PASS,
+        or the stage header it failed under."""
+        if self.board.faults.get("status_lines"):
+            self.board.say(f"Expansion Port test, Teensy half: {f'FAIL at {stage}' if stage else 'PASS'}\n")
+
     def run_pass(self) -> None:
         self.passes += 1
         bad = self.board.faults.get("xpt_fail_pass") == self.passes
@@ -159,6 +179,7 @@ class ExpPort:
             label, size = XPT_PATTERNS[0]
             self.board.say(f"{label} @ $c000: 3 bad of {size} bytes\n"
                            "  worst page: 2, unchanged: 0, xor mask $04, 1->0: 3, 0->1: 0\n")
+            self.half(XPT_TEENSY[3])
             rows = ["TeensyROM+ v0.9 Test", ""] + XPT_TEENSY + [
                 " $ff: 3/4096 Failed", " Failed, additional details on serial", "",
                 " Expansion Port Test Failed! "] + XPT_PROMPT
@@ -168,12 +189,14 @@ class ExpPort:
             rows = ["TeensyROM+ v0.9 Test", "", XPT_TEENSY[0][:-3], " Miscompare at $0010: Exp $04, Rd $00", "",
                     " Expansion Port Test Failed! "] + XPT_PROMPT
             self.board.show(rows, reverse={0, rows.index(" Expansion Port Test Failed! ")})
+            self.half(XPT_TEENSY[0][:-3])
             return
         if self.board.faults.get("xpt_sout_pass") == self.passes:
             self.board.say("\nSout Timeout!\n")      # the C64 stopped taking messages before the patterns
             return
         for label, size in XPT_PATTERNS:
             self.board.say(f"{label} @ $c000: 0 bad of {size} bytes  CLEAN\n")
+        self.half()
         if self.board.faults.get("xpt_flood_pass") == self.passes:
             # Board 5 on the bench: after the TR+'s part the C64 printed its last message, " OK", over and
             # over and wrote its message reply ($C3) to the status register each time.

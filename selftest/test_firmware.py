@@ -9,8 +9,8 @@ import pytest
 
 from treadmill.firmware.checkout import CheckoutError, describe, worktree_for
 from treadmill.firmware.hexinfo import (
-    HOST_FLASH_MAGIC, HOST_ID_MAGIC, HOST_ID_OFFSET, HOST_SLOT_BASE, HOST_VECTOR_MAGIC, MAIN_BASE, HexError,
-    encode_hex, host_line, inspect_hex,
+    EPC_STATUS_MARK, HOST_FLASH_MAGIC, HOST_ID_MAGIC, HOST_ID_OFFSET, HOST_SLOT_BASE, HOST_VECTOR_MAGIC, MAIN_BASE,
+    XPT_STATUS_MARK, HexError, encode_hex, host_line, inspect_hex,
 )
 from treadmill.firmware.spec import SpecError, cache_key, parse_spec
 from treadmill.link.banner import parse_banner
@@ -66,6 +66,19 @@ def test_inspect_hex_reads_version_and_stamp(tmp_path: Path):
     assert p.kind == "tr" and p.tag is None and not p.dirty
     with pytest.raises(HexError):
         inspect_hex(tmp_path / "bad.hex") if (tmp_path / "bad.hex").write_text("nope") else None
+
+
+def test_inspect_hex_finds_each_port_tests_status_lines(tmp_path: Path):
+    """Each test is told apart on its own: a plain TR's main image has the
+    External Ports lines but no Expansion Port test."""
+    epc = EPC_STATUS_MARK + b"\n\x00"
+    xpt = XPT_STATUS_MARK + b"FAIL at %s\n\x00"
+    for name, extra, want in (("old", b"", (False, False)), ("tr", epc, (True, False)),
+                              ("trplus", epc + xpt, (True, True))):
+        hexfile = tmp_path / f"{name}.hex"
+        hexfile.write_text(encode_hex(MAIN_BASE, _main_image("TeensyROM+ v0.9") + extra))
+        info = inspect_hex(hexfile)
+        assert (info.epc_status, info.xpt_status) == want, name
 
 
 def host_slot(name: bytes = b"MHS MPE", abi: int = 2, services: int = 0x20, descriptor: bool = True) -> bytes:

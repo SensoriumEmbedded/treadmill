@@ -131,6 +131,12 @@ XPT_FAILED = "Expansion Port Test Failed!"
 XPT_PROMPT = "o:Once"
 XPT_FAULTS = ("Fail", "Miscompare", "not detected", "No read", "No write", "no clock", "timed out")
 PATTERNS_PER_PASS = 5                                              # ExpPortDMA's bit-transition patterns
+# The tests' own serial lines, in firmware whose factory hex holds them (HexInfo.epc_status, .xpt_status):
+# a port's fail with the reason the screen shows, the moment a MENU press is taken, and the end of the
+# Expansion Port test's Teensy half with the stage it stopped in. 0.9 sends none: video stands in.
+EPC_FAIL_LINE = re.compile(r"External Ports test: FAIL ([^\r\n]*)\r?\n")
+EPC_WAITING = "External Ports test: waiting for MENU button"
+XPT_HALF_LINE = re.compile(r"Expansion Port test, Teensy half: (?:PASS|FAIL at ([^\r\n]*))\r?\n")
 LAST_LAUNCH = "Msg:"     # VMPackageList.h: how the board's last extension launch went, the list's last row
 PACKAGE_GOLDEN_HEADER = (
     "% The Installed Extension page's /VMS package rows (12-20) on a good board, as the manufacturing",
@@ -1534,21 +1540,27 @@ def step_external_ports(c: Ctx) -> str:
     counted only while video reads frames that show no prompt: with every
     frame lost, the operator's time is added, so a capture's trouble does
     not fail a board. The operator's epc_timeout_s starts at the prompt,
-    and they are told to press once it shows (BLIND_INSTRUCT_S). The LED
-    questions go on the C64's bottom row once the test waits for its key."""
+    and they are told to press once it shows (BLIND_INSTRUCT_S). Firmware
+    that sends the test's own lines (HexInfo.epc_status) says on serial
+    when MENU is awaited and why a port failed: with or without video, the
+    operator is told and epc_timeout_s starts at that line, the board's
+    part is EPC_PROMPT_S from the launch, and video only names a failed
+    time fetch. The LED questions go on the C64's bottom row once the test
+    waits for its key."""
     with c.timed("usb_ready"):
         wait_usb_drive(c)
     mark = c.mark()
     with c.timed("epc_launch"):
         launch_from_menu(c, EPC_PATH)
     launched = time.monotonic()
-    prompted = None if c.video.ok else launched
+    status = c.expected.epc_status
+    prompted = None if c.video.ok or status else launched
     instructed = False
     video_read = False
-    hello, failed_reads, fetch_failed = None, 0, None
+    hello, failed_reads, fetch_failed, failed = None, 0, None, None
     while True:
-        if not instructed and (prompted is not None or
-                               (not video_read and time.monotonic() - launched >= BLIND_INSTRUCT_S)):
+        if not instructed and (prompted is not None or (not status and not video_read
+                                                        and time.monotonic() - launched >= BLIND_INSTRUCT_S)):
             c.bench.do(BUTTONS)
             instructed = True
         serial = c.serial_since(mark)
@@ -1566,19 +1578,27 @@ def step_external_ports(c: Ctx) -> str:
         stopped = c64_stopped(serial)
         if stopped and (cause == "stopped" or not souts):
             raise StepFailed(stopped[0], markable=False)
+        if status:
+            if EPC_WAITING in serial and prompted is None:
+                prompted = time.monotonic()
+                c.waited("epc_prompt", launched)
+            failed = EPC_FAIL_LINE.search(serial)
+            if failed:
+                break
         if c.video.ok:
             read = c.video_text()
             video_read = video_read or read is not None
             text = read or ""
-            if EPC_BUTTON_PROMPT in text and prompted is None:
-                prompted = time.monotonic()
-                c.waited("epc_prompt", launched)
             fetch_failed = fetch_failed or next((line for line in TIME_FETCH_FAILED if line in text), None)
-            failed_reads = failed_reads + 1 if EPC_FAILED in text else 0
-            if failed_reads >= VIDEO_SAME_READS:
-                break
+            if not status:
+                if EPC_BUTTON_PROMPT in text and prompted is None:
+                    prompted = time.monotonic()
+                    c.waited("epc_prompt", launched)
+                failed_reads = failed_reads + 1 if EPC_FAILED in text else 0
+                if failed_reads >= VIDEO_SAME_READS:
+                    break
         now = time.monotonic()
-        board_part = EPC_PROMPT_S if video_read else EPC_PROMPT_S + c.profile.epc_timeout_s
+        board_part = EPC_PROMPT_S if status or video_read else EPC_PROMPT_S + c.profile.epc_timeout_s
         if prompted is None and now - launched >= board_part:
             raise StepFailed(f"the External Ports test showed no button prompt and no fail line within "
                              f"{board_part:g} s", markable=False)
@@ -1604,7 +1624,7 @@ def step_external_ports(c: Ctx) -> str:
     c.save_screen("external_ports", read)
     text = read.text()
     if EPC_PASSED not in text:
-        raise StepFailed(epc_reason(text))
+        raise StepFailed(failed.group(1).strip() if failed else epc_reason(text))
     shown = HELLO.search(text)
     if shown is None:
         raise StepFailed("the screen does not show the 'Hello from TR at:' line")
@@ -1765,13 +1785,13 @@ def step_expansion_port(c: Ctx) -> str:
     with c.timed("xpt_launch"):
         launch_from_menu(c, XPT_PATH)
     for n in range(1, passes + 1):
-        lines, stall = wait_xpt_pass(c, mark, n)
+        lines, stall, stage = wait_xpt_pass(c, mark, n)
         with c.timed(f"xpt{n}_verdict"):
             read = c.screen.wait(lambda s: XPT_PROMPT in s.text(), VERDICT_S, exact=True, what=f"pass {n}'s verdict")
         c.save_screen(f"expansion_port_{n}", read)
         rows = read.rows()
         if XPT_PASSED not in "\n".join(rows):
-            raise StepFailed(f"pass {n}: {xpt_reason(rows)}")
+            raise StepFailed(f"pass {n}: {xpt_reason(rows)}" + (f" ({stage})" if stage else ""))
         bad = stall or next((line for line, verdict in lines if verdict != "CLEAN"), None)
         if bad:
             raise StepFailed(f"pass {n}: serial: {bad}")
@@ -1794,12 +1814,16 @@ def step_expansion_port(c: Ctx) -> str:
     return f"{passes} passes clean"
 
 
-def wait_xpt_pass(c: Ctx, mark: int, n: int) -> tuple[list[tuple[str, str]], str | None]:
+def wait_xpt_pass(c: Ctx, mark: int, n: int) -> tuple[list[tuple[str, str]], str | None, str | None]:
     """Pass ``n``'s DMA pattern lines and stall line from serial, once its
-    prompt is up. The Teensy's half can stop before its patterns (the
-    address tests report on screen only, StatusFunctions.c's ScreenDMA) and
-    go straight to the prompt with no Passed on screen: video seeing that
-    ends the wait early, with the lines sent so far."""
+    prompt is up, and the stage its Teensy half failed in, if it did.
+    Firmware that ends that half with its own line (HexInfo.xpt_status)
+    ends the wait on it: a fail goes straight to the C64's prompt, so it is
+    returned at once. Before that line, the Teensy's half can stop before
+    its patterns (the address tests report on screen only, StatusFunctions.c's
+    ScreenDMA) and go straight to the prompt with no Passed on screen: video
+    seeing that ends the wait early, with the lines sent so far."""
+    status = c.expected.xpt_status
     timeout = c.profile.xpt_pass_timeout_s
     start = time.monotonic()
     deadline = start + timeout
@@ -1810,30 +1834,36 @@ def wait_xpt_pass(c: Ctx, mark: int, n: int) -> tuple[list[tuple[str, str]], str
         quiet for a DMA command, so its C64 is reset before it is marked."""
         found = c64_stopped(c.serial_since(mark))
         return found and StepFailed(f"pass {n}: {found[0]}", reset_first=found[1])
+    awaited = "Teensy-half line" if status else "DMA pattern lines"
     while True:
-        lines, stall = xpt_serial(c.serial_since(mark))
-        if stall or len(lines) >= PATTERNS_PER_PASS or any(v != "CLEAN" for _, v in lines):
+        serial = c.serial_since(mark)
+        lines, stall = xpt_serial(serial)
+        half = XPT_HALF_LINE.search(serial) if status else None
+        if half or (not status and (stall or len(lines) >= PATTERNS_PER_PASS
+                                    or any(v != "CLEAN" for _, v in lines))):
             c.waited(f"xpt{n}_lines", start)
+            if half and half.group(1) is not None:
+                return lines, stall, half.group(1).strip()
             break
         if c.link.stream.ended:
-            raise StepFailed(f"the board left USB while waiting for pass {n}'s DMA pattern lines", markable=False)
+            raise StepFailed(f"the board left USB while waiting for pass {n}'s {awaited}", markable=False)
         failure = stopped()
         if failure:
             raise failure
-        if c.video.ok:
+        if c.video.ok and not status:
             text = c.video_text() or ""
             early_reads = early_reads + 1 if XPT_PROMPT in text and XPT_PASSED not in text else 0
             if early_reads >= VIDEO_SAME_READS:
-                return lines, stall
+                return lines, stall, None
         if time.monotonic() >= deadline:
-            raise StepFailed(f"no pass {n}'s DMA pattern lines on serial within {timeout:g} s")
+            raise StepFailed(f"no pass {n}'s {awaited} on serial within {timeout:g} s")
         time.sleep(SERIAL_POLL_S)
     with c.timed(f"xpt{n}_prompt"):
         if c.video.ok:
             c.video_until(lambda rows: XPT_PROMPT in "\n".join(rows), XPT_PROMPT_S, stopped)
         else:
             time.sleep(NO_VIDEO_SETTLE_S)
-    return lines, stall
+    return lines, stall, None
 
 
 def wrong_bits(read: ScreenRead, wrong: list[Mismatch]) -> str:

@@ -49,6 +49,10 @@ _DATE = re.compile(rb"(?<![!-~])([A-Z][a-z]{2} [ 0-3][0-9] [0-9]{4})\x00")
 _TIME = re.compile(rb"(?<![!-~])([0-2][0-9]:[0-5][0-9]:[0-5][0-9])\x00")
 # strVersionNumber as Common_Defs.h defines it, tag and dirty marker included.
 _VERSION = re.compile(rb"(TeensyROM\+? v[A-Za-z0-9.\-]+\*?)\x00")
+# Literals only in firmware whose port tests send their own status lines (ExtPortCheck and ExpPortDMA,
+# StatusFunctions.c); 0.9 sends none, and the manufacturing test reads the screen for them instead.
+EPC_STATUS_MARK = b"External Ports test: waiting for MENU button"
+XPT_STATUS_MARK = b"Expansion Port test, Teensy half: "
 
 
 class HexError(TreadmillError, ValueError):
@@ -64,6 +68,8 @@ class HexInfo:
     date: str | None
     time: str | None
     host: str = HOST_NONE       # the Installed Extension page's line for a board flashed with it (host_line)
+    epc_status: bool = False    # the External Ports test's serial lines (EPC_STATUS_MARK)
+    xpt_status: bool = False    # the Expansion Port test's Teensy-half line (XPT_STATUS_MARK)
 
     @property
     def tag(self) -> str | None:
@@ -172,7 +178,8 @@ def inspect_hex(path: str | Path) -> HexInfo:
     if version:
         kind = "tr-plus" if version.startswith("TeensyROM+") else "tr"
     stamp = f"{date}, {time_}" if date and time_ else None
-    return HexInfo(path=path, kind=kind, version=version, stamp=stamp, date=date, time=time_, host=host)
+    return HexInfo(path=path, kind=kind, version=version, stamp=stamp, date=date, time=time_, host=host,
+                   epc_status=EPC_STATUS_MARK in main, xpt_status=XPT_STATUS_MARK in main)
 
 
 def encode_hex(address: int, data: bytes) -> str:

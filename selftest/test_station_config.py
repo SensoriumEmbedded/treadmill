@@ -206,6 +206,16 @@ def test_a_port_setup_that_is_not_text_fails_loudly(lab: Path, value):
         load_station("ps", lab)
 
 
+def test_a_rig_names_one_no_signal_picture_or_several(lab: Path):
+    assert load_rig("rigA", lab).capture.no_signal_patterns == ()
+    for value, names in (('"bars.png"', ("bars.png",)), ('["bars.png", "blue.png"]', ("bars.png", "blue.png"))):
+        (lab / "rigs" / "ns.toml").write_text(f'id = "ns"\n[capture]\ndevice = 0\nno_signal = {value}\n',
+                                              encoding="utf-8")
+        capture = load_rig("ns", lab).capture
+        assert capture.no_signal_patterns == names
+        hash(capture)
+
+
 def test_list_stations_skips_examples(lab: Path):
     (lab / "stations" / "x.example.toml").write_text("", encoding="utf-8")
     assert list_stations(lab) == ["rigA-sys1-trplus"]

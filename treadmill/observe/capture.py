@@ -37,7 +37,7 @@ from treadmill.station.model import CaptureSpec
 RING_SECONDS = 3.0
 DISCARD_FIRST = 5
 SETTLE_S = 1.5                # after opening, the MS2109 shows its color bars for about 0.7 s before the picture
-NO_SIGNAL_MATCH = 6.0         # mean absolute difference from the rig's no-signal pattern below which a frame is that pattern
+NO_SIGNAL_MATCH = 6.0         # mean absolute difference from a rig's no-signal pattern below which a frame is that pattern
 STABLE_TOLERANCE = 2.0        # mean absolute pixel difference between "the same" frames
 DEFAULT_TIMEOUT = 10.0
 FRESH_S = 1.0                 # a live feed delivers 25-60 frames a second; one older than this is not the picture now
@@ -69,6 +69,12 @@ def frame_difference(a: np.ndarray, b: np.ndarray) -> float:
     if a.shape != b.shape:
         return 255.0
     return float(np.mean(cv2.absdiff(a, b)))
+
+
+def shows_no_signal(image: np.ndarray, patterns: Iterable[np.ndarray]) -> bool:
+    """Whether ``image`` is one of the pictures the capture chain makes with
+    nothing on its input: the dongle's own, or a converter's in front of it."""
+    return any(frame_difference(image, p) < NO_SIGNAL_MATCH for p in patterns)
 
 
 class FrameSource(ABC):
@@ -122,7 +128,8 @@ class FrameSource(ABC):
                 return frame
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise CaptureTimeout(f"no new frame within {timeout:.1f} s from {self.describe()['kind']}")
+                raise CaptureTimeout(f"no new frame within {timeout:.1f} s from {self.describe()['kind']}"
+                                     f"{self._stall_note()}")
             self._wait_for_new(min(remaining, 0.05))
 
     def _wait_for_new(self, seconds: float) -> None:
@@ -163,6 +170,11 @@ class FrameSource(ABC):
     def describe(self) -> dict:
         return {"kind": type(self).__name__}
 
+    def _stall_note(self) -> str:
+        """Why no new frame came, when the source knows: appended to the
+        timeout's message."""
+        return ""
+
     def close(self) -> None:
         pass
 
@@ -187,8 +199,8 @@ class CvCapture(FrameSource):
         self._cap = self._open(spec, self.index, self.backend)
         self._discard = discard
         self._settle_until = time.monotonic() + settle
-        self._no_signal = self._load_pattern(spec.no_signal)
-        self.no_signal_frames = 0           # dropped because they were the device's no-input pattern
+        self._no_signal = [self._load_pattern(name) for name in spec.no_signal_patterns]
+        self.no_signal_frames = 0           # dropped because they were a no-input pattern
         self.last_no_signal: float | None = None
         self._stop = threading.Event()
         self._errors = 0
@@ -196,9 +208,7 @@ class CvCapture(FrameSource):
         self._thread.start()
 
     @staticmethod
-    def _load_pattern(name: str | None) -> np.ndarray | None:
-        if not name:
-            return None
+    def _load_pattern(name: str) -> np.ndarray:
         path = Path(name)
         if not path.is_absolute():
             path = data_dir() / "rigs" / path
@@ -245,14 +255,20 @@ class CvCapture(FrameSource):
             if skipped < self._discard or time.monotonic() < self._settle_until:
                 skipped += 1
                 continue
-            if self._no_signal is not None and frame_difference(image, self._no_signal) < NO_SIGNAL_MATCH:
-                self.no_signal_frames += 1      # the device's own pattern: nothing from the machine is in it
+            if shows_no_signal(image, self._no_signal):
+                self.no_signal_frames += 1      # the chain's own picture: nothing from the machine is in it
                 self.last_no_signal = time.monotonic()
                 continue
             self._push(image)
 
     def _produce(self) -> None:
         pass
+
+    def _stall_note(self) -> str:
+        newest, dark = self.latest(), self.last_no_signal
+        if dark is None or (newest is not None and newest.at > dark):
+            return ""
+        return "; the capture chain shows a no-signal picture (nothing on its input)"
 
     def describe(self) -> dict:
         return {"kind": "CvCapture", "backend": self.backend, "device": self.spec.device, "index": self.index,

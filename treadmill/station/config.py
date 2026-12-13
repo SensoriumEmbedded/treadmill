@@ -105,6 +105,14 @@ def _power(t: dict[str, Any], path: Path) -> PowerSpec | None:
     return _optional(PowerSpec, power, f"{path} [power]")
 
 
+def _capture(table: dict[str, Any], where: str) -> CaptureSpec:
+    """``no_signal`` is one name or a list of them; a list is stored as a
+    tuple, so the frozen spec holds nothing mutable."""
+    if isinstance(table.get("no_signal"), list):
+        table = {**table, "no_signal": tuple(table["no_signal"])}
+    return _build(CaptureSpec, table, where)
+
+
 def load_rig(rig_id: str, base: Path | None = None) -> Rig:
     base = base or data_dir()
     path = base / "rigs" / f"{rig_id}.toml"
@@ -119,7 +127,7 @@ def load_rig(rig_id: str, base: Path | None = None) -> Rig:
                           "u64_url")
     return Rig(
         id=rig_id,
-        capture=_build(CaptureSpec, t["capture"], f"{path} [capture]") if "capture" in t else None,
+        capture=_capture(t["capture"], f"{path} [capture]") if "capture" in t else None,
         power=power,
         scope=bool(t.get("scope", False)),
         u64_url=t.get("u64_url"),

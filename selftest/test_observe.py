@@ -404,6 +404,29 @@ def test_a_capture_showing_only_black_is_refused():
         check_picture(ReplaySource([black]), seconds=0.2)
 
 
+def test_frames_of_any_no_signal_picture_are_dropped_and_a_stall_says_so():
+    from treadmill.observe.capture import CvCapture, shows_no_signal
+
+    bars = np.full((20, 20, 3), 128, np.uint8)                  # the dongle's color bars, roughly
+    blue = np.zeros((20, 20, 3), np.uint8)
+    blue[..., 0] = 247                                          # a converter's blue "No Signal" screen
+    picture = np.full((20, 20, 3), (121, 40, 53), np.uint8)     # a C64's own blue screen
+    assert shows_no_signal(bars, [bars, blue]) and shows_no_signal(blue, [bars, blue])
+    assert not shows_no_signal(picture, [bars, blue]) and not shows_no_signal(blue, [bars])
+    assert not shows_no_signal(blue, [])
+
+    cap = object.__new__(CvCapture)                             # no device: the ring and the drop time alone
+    FrameSource.__init__(cap)
+    cap.last_no_signal = None
+    assert cap._stall_note() == ""
+    cap._push(picture)
+    at = cap.latest().at
+    cap.last_no_signal = at + 0.5
+    assert "no-signal picture" in cap._stall_note()
+    cap.last_no_signal = at - 0.5
+    assert cap._stall_note() == ""
+
+
 def test_the_picture_is_judged_only_while_the_board_is_at_its_menu():
     from types import SimpleNamespace
 

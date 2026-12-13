@@ -18,7 +18,9 @@ width = 1280
 height = 720
 fps = 30
 # api = "dshow"         # OpenCV backend: dshow (the Windows default) | msmf | any
-# no_signal = "rigA-nosignal.png"   # a frame of what the device shows with no input; such frames are dropped
+# no_signal = ["rigA-nosignal.png", "rigA-converter-nosignal.png"]   # frames of what the chain shows with no
+#                          input: the device's own, and a converter's in front of it (one name or a list);
+#                          such frames are dropped
 source = "svideo"       # what the machine outputs: svideo | composite | dvi
 converter = "generic"   # names the S-Video-to-HDMI converter; the glyph bank is per converter
 

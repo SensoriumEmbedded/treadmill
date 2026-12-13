@@ -66,7 +66,15 @@ class CaptureSpec:
     source: str = "svideo"         # svideo | composite | dvi: the machine's output
     converter: str = "generic"     # names the S-Video-to-HDMI converter; the glyph bank is per converter
     api: str | None = None         # OpenCV backend: dshow | msmf | any; the platform's default when unset
-    no_signal: str | None = None   # PNG of what the device shows with no input (relative to data/rigs); such frames are dropped
+    no_signal: str | tuple[str, ...] | None = None   # PNG(s) of what the chain shows with nothing on its input: the
+                                                     # dongle's own, a converter's in front of it (relative to data/rigs);
+                                                     # such frames are dropped
+
+    @property
+    def no_signal_patterns(self) -> tuple[str, ...]:
+        if not self.no_signal:
+            return ()
+        return (self.no_signal,) if isinstance(self.no_signal, str) else tuple(self.no_signal)
 
     @property
     def capture_class(self) -> str:

@@ -75,7 +75,8 @@ def margin_check(station, firmware, run_dir, artifacts, warn):
     So does a pass that failed at the default, as a later pass of a
     drifting machine can, since its edges are not edges of the knob.
     ``floor=False`` for a sweep the knob's floor is not for (one under USB
-    load). Returns the record."""
+    load); a cold pass's record is held to no floor either. Returns the
+    record."""
 
     def check(margin: Margin, board, *, image: str = "main", name: str | None = None, floor: bool = True) -> dict:
         record = margins.build(margin.to_dict(), margins.context_for(board, firmware.record, image=image))

@@ -31,6 +31,8 @@ def test_floor_checks_each_way():
     problems = margins.floor_problems(r, Floor(up=210, down=135))
     assert len(problems) == 2 and "floor is 135" in problems[0] and "up: clean only to 200" in problems[1]
     assert margins.floor_problems(r, None) == [] and margins.floor_problems(r, Floor(up=180)) == []
+    cold = {**r, "warm_up": {"powered_since": "2026-11-19T09:55", "how": "cold"}}
+    assert margins.floor_problems(cold, Floor(up=210, down=135)) == [], "a cold pass is held to no floor"
 
 
 def test_a_shrink_against_another_build_is_a_warning():

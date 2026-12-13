@@ -880,12 +880,12 @@ for a machine just switched on, or a compare's word), and is refused once the
 machine has been on `--warmup` minutes. Its records say `cold` (with
 `cold_until`, the warm-up's end), except a sweep that started after that end,
 which measured a warm machine and says `stated`: `margins suggest` and the
-charts leave cold records out, a shrink is checked cold against cold only, and
-`margins table` and `csv` keep them in their `warm_up` column. In a run of
-steps (`compare.run_steps`), a step marked cold (`Step.cold`) runs before the
-warm-up's wait, which is then what is left of the warm-up; one reached after
-the warm-up is over, or that refuses because it is, is missed, and fails
-nothing.
+charts leave cold records out, the station's floors do not fail them, a shrink
+is checked cold against cold only, and `margins table` and `csv` keep them in
+their `warm_up` column. In a run of steps (`compare.run_steps`), a step marked
+cold (`Step.cold`) runs before the warm-up's wait, which is then what is left
+of the warm-up; one reached after the warm-up is over, or that refuses because
+it is, is missed, and fails nothing.
 
 Before its first step, a compare prints a preflight, and `compare.json` keeps
 it: the station and its system number, the port setup, both builds (each

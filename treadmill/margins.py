@@ -141,8 +141,10 @@ def shrink_limit(record: Mapping) -> int:
 
 
 def floor_problems(record: Mapping, floor: Floor | None) -> list[str]:
-    """The edges that stop short of the station's floor: each one fails the test."""
-    if floor is None:
+    """The edges that stop short of the station's floor: each one fails the
+    test. A cold record is held to none: floors are set from warm runs, and a
+    machine still warming up can sit short of them and be fine once warm."""
+    if floor is None or cold(record):
         return []
     name = (record.get("knob") or {}).get("name")
     problems = []

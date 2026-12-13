@@ -458,6 +458,18 @@ cost or a wart with a known, small fix.
    with defines from a disposable copy, and when nothing was built, take
    the defines from the banner's tag marks (`DEBUG_MARKS` in
    `treadmill/firmware/spec.py`).
+85. **medium** A `ref=` or `hex=` run cannot start on a station latched
+   off. `prepare_firmware()` in `treadmill/firmware/prepare.py` reads the
+   board's banner (`current_banner()`, `find_port()` with no wait) before
+   the `board` fixture opens the station, and only `Board.open()` in
+   `treadmill/board.py` turns a latched relay channel on, so with the
+   mains latched off the TeensyROM is not on USB and the run should stop
+   with "not found" before it builds, though `power --help` says a run
+   turns the channel on first. A `--fw none` run is not affected. Found by
+   reading the code on 2026-12-13 and not yet run: the run that day
+   switched the mains on with `power on` first. Fix: turn a latched
+   channel on and wait for the board before the banner read, as
+   `Board.open()` does.
 
 ## Tests and fixtures
 
@@ -957,3 +969,13 @@ cost or a wart with a known, small fix.
    set Special IO to None through `Settings.special_io("None")`, as
    `scripts/2026-11-20-ksense-host-dma.py` does, and the record carries
    the Special IO a launch ran with.
+86. **low** A run's progress lines stay inside pytest. The plugin's
+   `_log()` (`treadmill/pytest_plugin.py`) prints, and the child pytest
+   that `run_tests()` (`treadmill/driver.py`) starts captures what a
+   fixture prints, so the `[firmware]` and `[video]` lines (the build, the
+   flash, the capture opening) never reach the run's output. Under
+   `run --json` on 2026-12-13 the log held only pytest's progress, so a
+   check meant to start while the capture was open (a remote desktop
+   connect during screen reads) was cued after the run instead. Fix:
+   write those lines through pytest's terminal reporter, or start the
+   child with `--capture=tee-sys`.

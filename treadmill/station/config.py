@@ -217,6 +217,27 @@ def _margins(table: dict[str, Any] | None, path: Path) -> dict[str, Floor]:
     return floors
 
 
+def _public_name(t: dict[str, Any], path: Path) -> str | None:
+    value = t.get("public_name")
+    if value is not None and not (isinstance(value, str) and value.strip()):
+        raise ConfigError(f"{path}: public_name is text, the registry id and model, as \"#24 C64C\"")
+    return value.strip() if value else None
+
+
+def public_names(base: Path | None = None) -> dict[str, str]:
+    """Each station's ``public_name``, by station id, for the stations that
+    give one. Only that key is read, so a station whose rig or registry is
+    not on this host still names its rows."""
+    base = base or data_dir()
+    names = {}
+    for station_id in list_stations(base):
+        path = base / "stations" / f"{station_id}.toml"
+        name = _public_name(_read_toml(path), path)
+        if name:
+            names[station_id] = name
+    return names
+
+
 def load_station(station_id: str, base: Path | None = None) -> Station:
     base = base or data_dir()
     path = base / "stations" / f"{station_id}.toml"
@@ -243,6 +264,7 @@ def load_station(station_id: str, base: Path | None = None) -> Station:
         margins=_margins(t.get("margins"), path),
         keyboard=_keyboard(t.get("keyboard"), path),
         port_setup=port_setup.strip() if port_setup else None,
+        public_name=_public_name(t, path),
     )
     return replace(st, caps=capabilities(st))
 

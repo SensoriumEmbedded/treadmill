@@ -206,6 +206,24 @@ def test_a_port_setup_that_is_not_text_fails_loudly(lab: Path, value):
         load_station("ps", lab)
 
 
+def test_a_public_name_is_read_without_the_station_s_rig_or_registry(lab: Path):
+    """``margins svg`` names a row by it, and a host charting another rig's
+    records may hold that station's file without its rig."""
+    from treadmill.station import public_names
+    (lab / "stations" / "pn.toml").write_text(
+        'id = "pn"\nrig = "rigB"\nmachine_id = "99"\npublic_name = " #24 C64C "\n[tr]\nuid = "1"\n',
+        encoding="utf-8")
+    assert public_names(lab) == {"pn": "#24 C64C"}, "a station without one is left out"
+    (lab / "stations" / "rigA-sys1-trplus.toml").write_text(
+        (lab / "stations" / "rigA-sys1-trplus.toml").read_text(encoding="utf-8")
+        .replace('machine_id = "1"\n', 'machine_id = "1"\npublic_name = "#1 C64"\n'), encoding="utf-8")
+    assert load_station("rigA-sys1-trplus", lab).public_name == "#1 C64"
+    (lab / "stations" / "pn.toml").write_text(
+        'id = "pn"\nrig = "rigB"\nmachine_id = "99"\npublic_name = 24\n[tr]\nuid = "1"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="public_name is text"):
+        public_names(lab)
+
+
 def test_a_rig_names_one_no_signal_picture_or_several(lab: Path):
     assert load_rig("rigA", lab).capture.no_signal_patterns == ()
     for value, names in (('"bars.png"', ("bars.png",)), ('["bars.png", "blue.png"]', ("bars.png", "blue.png"))):

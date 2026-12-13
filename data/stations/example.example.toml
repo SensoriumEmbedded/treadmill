@@ -8,6 +8,9 @@ allow_eeprom_reset = false   # the 'e' letter resets settings; only on a dedicat
 # How the TR meets the expansion port: "direct", or the extender and its slot. Every margin
 # record carries it, since an extender moves the bus timing edges; give it before a margin run.
 # port_setup = "X-Pander 3, slot 1"
+# The machine's row name in public charts (`treadmill margins svg`): its registry id and model,
+# never a pet name. The standard follows it. Without one, a row is named by model and standard.
+# public_name = "#29 C128 (64 mode)"
 
 # The machine: a registry id from the validation tracker's systems.csv
 # (data/registry.toml names the file), or an inline [machine] table.

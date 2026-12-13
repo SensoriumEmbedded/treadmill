@@ -181,8 +181,10 @@ def test_the_map_and_the_mermaid_export(tmp_path: Path):
     assert margin_map.render([], tmp_path / "none.html").read_text(encoding="utf-8").count("No margin records") == 1
 
 
-def test_the_static_svgs_draw_a_row_per_machine_and_name_no_station_or_registry_id(tmp_path: Path, capsys):
+def test_the_static_svgs_draw_a_row_per_machine_and_name_no_station_or_registry_id(tmp_path: Path, monkeypatch,
+                                                                                   capsys):
     import re
+    monkeypatch.setenv("TREADMILL_DATA", str(tmp_path / "data"))       # no station names a row
     from treadmill.cli import EXIT_OK, EXIT_USAGE, main
     from treadmill.report import margin_map
 
@@ -235,6 +237,49 @@ def test_the_static_svgs_draw_a_row_per_machine_and_name_no_station_or_registry_
                                                                                  "margin-key.svg"]
     drawn = (tmp_path / "out" / "margin-nS_PLAprop.svg").read_text(encoding="utf-8")
     assert all(s in drawn for s in (">release 150<", ">old wait<", "where the select read lands"))
+
+
+def test_rows_take_the_station_s_public_name_and_builds_go_by_tag_or_commit(tmp_path: Path, monkeypatch, capsys):
+    """A row is named by its station file's public_name and the standard,
+    else by model and standard; a build that recorded no commit is picked
+    and named by its banner tag, and builds given one name draw as one, the
+    newer record of a probe set standing."""
+    from treadmill.cli import EXIT_OK, main
+    from treadmill.report import margin_map
+
+    def rec(station, machine, standard, commit, tag, when, up):
+        r = _record(station=station, commit=commit, when=when, up=up)
+        r["machine"] = {"id": machine, "model": "C64", "standard": standard, "c128": False}
+        r["firmware"] = {**r["firmware"], "tag": tag}
+        return r
+
+    cand = rec("rigA-sys24-trplus", "24", "PAL", None, "cand", "2026-12-01T10:00:00+00:00", (250, 255))
+    rel = rec("rigA-sys24-trplus", "24", "PAL", "7531e1f0aa", "dma.tim", "2026-12-02T10:00:00+00:00", (240, 245))
+    other = rec("rigA-sys14-trplus", "14", "NTSC", "7531e1f0aa", "dma.tim", "2026-12-02T11:00:00+00:00", (210, 215))
+    unnamed = rec("rigA-sys7-tr", "7", "NTSC", "7531e1f0aa", "dma.tim", "2026-12-02T12:00:00+00:00", (220, 225))
+    names = {"rigA-sys24-trplus": "#24 C64C", "rigA-sys14-trplus": "#14 C64"}
+    one = {"cand": "release", "7531e1f0": "release"}
+    rows = margin_map._machine_rows([cand, rel, other, unnamed], one, names)
+    assert [row["name"] for row in rows] == ["#14 C64, NTSC, release", "C64 NTSC, release", "#24 C64C, PAL, release",
+                                             "All machines, release"], "one build, a row per machine"
+    assert rows[2]["up"]["clean"] == 240, "the newer record stands"
+    assert [row["name"] for row in margin_map._machine_rows([cand, rel], {}, names)] == [
+        "#24 C64C, PAL, v0.9", "#24 C64C, PAL, 7531e1f0"], "unnamed builds stay apart"
+
+    data, reports = tmp_path / "data", tmp_path / "reports"
+    (data / "stations").mkdir(parents=True)
+    (data / "stations" / "rigA-sys24-trplus.toml").write_text('public_name = "#24 C64C"\n', encoding="utf-8")
+    monkeypatch.setenv("TREADMILL_DATA", str(data))
+    for i, r in enumerate([cand, rel, other]):
+        margins.write(reports / f"run{i}" / "t", r)
+    out = tmp_path / "out"
+    assert main(["margins", "svg", "--reports", str(reports), "--out", str(out), "--tag", "cand", "--json"]) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["records"] == 1, "the tag picks the build that recorded no commit"
+    assert main(["margins", "svg", "--reports", str(reports), "--out", str(out), "--tag", "CAND", "--commit",
+                 "7531e1f0", "--build", "cand=release", "--build", "7531e1f0=release", "--json"]) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["records"] == 3, "a record of either build"
+    svg = (out / "margin-nS_PLAprop.svg").read_text(encoding="utf-8")
+    assert ">#24 C64C, PAL, release<" in svg and ">C64 NTSC, release<" in svg and "rigA-sys" not in svg
 
 
 def test_a_machines_row_takes_the_tightest_end_its_probes_found():

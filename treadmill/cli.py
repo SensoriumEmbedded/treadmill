@@ -28,7 +28,7 @@ from pathlib import Path
 
 from treadmill import __version__, awake
 from treadmill.errors import EXIT_FAILED, EXIT_NO_STATION, EXIT_OK, EXIT_USAGE, TreadmillError  # noqa: F401
-from treadmill.station import ConfigError, list_stations, load_station
+from treadmill.station import ConfigError, list_stations, load_station, public_names
 from treadmill.station.lock import RigBusy
 from treadmill.station.model import tier
 
@@ -554,9 +554,11 @@ def cmd_margins(args: argparse.Namespace) -> int:
     records = margins.load(Path(args.reports))
     if args.station:
         records = [r for r in records if r.get("station") == args.station]
-    if args.commit:
-        sha = args.commit.lower()
-        records = [r for r in records if ((r.get("firmware") or {}).get("commit") or "").lower().startswith(sha)]
+    if args.commit or args.tag:                # a build by its commit or its banner tag: either picks it
+        sha, tags = (args.commit or "").lower(), {t.lower() for t in args.tag or []}
+        records = [r for r in records
+                   if (sha and ((r.get("firmware") or {}).get("commit") or "").lower().startswith(sha))
+                   or ((r.get("firmware") or {}).get("tag") or "").lower() in tags]
     if args.port_setup:
         records = [r for r in records if (r.get("port_setup") or "").lower() == args.port_setup.strip().lower()]
     if args.knob:
@@ -583,10 +585,11 @@ def cmd_margins(args: argparse.Namespace) -> int:
                 raise CommandError("svg needs --out: the folder for a file per knob", EXIT_USAGE)
             builds = {}
             for text in args.build or []:
-                prefix, sep, name = text.partition("=")
-                if not (sep and prefix and name):
-                    raise CommandError(f"--build {text!r}: give COMMIT=NAME, as 88f5c805=main", EXIT_USAGE)
-                builds[prefix] = name
+                key, sep, name = text.partition("=")
+                if not (sep and key and name):
+                    raise CommandError(f"--build {text!r}: give COMMIT=NAME or TAG=NAME, as 88f5c805=main",
+                                       EXIT_USAGE)
+                builds[key] = name
             release, bands, notes = {}, {}, {}
             for text in args.release or []:
                 name, _, value = text.partition("=")
@@ -615,7 +618,7 @@ def cmd_margins(args: argparse.Namespace) -> int:
                 except KeyError:
                     raise CommandError(f"--note {text!r}: give KNOB=WORDS", EXIT_USAGE) from None
             paths = margin_map.export_svgs(records, Path(args.out), marks, builds=builds, release=release,
-                                           bands=bands, notes=notes)
+                                           bands=bands, notes=notes, public=public_names())
             _emit({"svgs": [str(p) for p in paths], "records": len(records)}, args.json,
                   "\n".join(str(p) for p in paths) or "no margin records")
         elif args.mermaid:
@@ -1413,9 +1416,9 @@ def build_parser() -> argparse.ArgumentParser:
                                    "beneath it (--mermaid: a gantt block per knob for a PR instead); svg: a chart "
                                    "per knob in --out for a public doc, a row per machine from the tightest end its "
                                    "probes found each side and a row for the window the machines on the main image "
-                                   "with no other knob set share, labeled by machine "
-                                   "model and standard, never a station or registry id, with the key to them as "
-                                   "margin-key.svg; suggest: the "
+                                   "with no other knob set share, labeled by each station file's public_name "
+                                   "(as \"#24 C64C\") and the standard, else machine model and standard, never a "
+                                   "station id, with the key to them as margin-key.svg; suggest: the "
                                    "[margins] floors a station's last --last records of each knob support, one "
                                    "coarse step inside the worst edge each way, never past the default, to copy "
                                    "into its file; import RUN...: records from runs of "
@@ -1427,7 +1430,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--knob", help="only this knob's records")
     s.add_argument("--commit", metavar="SHA",
                    help="only records of the firmware built from this commit (its first digits will do); for "
-                        "suggest, the commit that ships, so a station's floors never mix builds")
+                        "suggest, the commit that ships, so a station's floors never mix builds; with --tag, a "
+                        "record of either")
+    s.add_argument("--tag", action="append", metavar="TAG",
+                   help="only records of firmware whose banner tag is this, as cand (repeatable), for a build "
+                        "that recorded no commit; with --commit, a record of either")
     s.add_argument("--port-setup", metavar="TEXT",
                    help="only records taken with this port setup (the station file's port_setup, as \"direct\"); "
                         "suggest says so when a station's records mix setups")
@@ -1441,8 +1448,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "legend by WORDS (repeatable)")
     s.add_argument("--note", action="append", metavar="KNOB=WORDS", help="svg: a line under the knob's title")
     s.add_argument("--build", action="append", metavar="COMMIT=NAME",
-                   help="svg: a name for a build's rows, by its commit's first digits (repeatable); otherwise "
-                        "the short commit")
+                   help="svg: a name for a build's rows, by its commit's first digits or its banner tag "
+                        "(repeatable); builds given one name draw as one build; otherwise the short commit")
     s.add_argument("--mermaid", action="store_true", help="map: print Mermaid gantt blocks instead of the HTML")
     s.add_argument("--out", help="map: the HTML file (default: <reports>/margin-map.html); svg: the folder")
     s.add_argument("--json", action="store_true")

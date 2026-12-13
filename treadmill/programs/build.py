@@ -70,6 +70,10 @@ CARTRIDGES = {
     # And with the screen matrix and sprites in ROMH: the VIC reads those while Phi2 is high.
     "vicrom-high": Cartridge("vicrom.a", {"HIGH": 1, "CPU": 1}, CRT_NORMAL, "TREADMILL VICROM HIGH", (0xE000,),
                              (1, 0)),
+    # Ultimax too: sprites in complementary pairs over blank characters, judged by the collision registers.
+    "viccol": Cartridge("viccol.a", {}, CRT_NORMAL, "TREADMILL VICCOL", (0xE000,), (1, 0)),
+    # And with the screen matrix and the sprites fetched from ROMH as well, while Phi2 is high.
+    "viccol-high": Cartridge("viccol.a", {"HIGH": 1}, CRT_NORMAL, "TREADMILL VICCOL HIGH", (0xE000,), (1, 0)),
 }
 # The sparse grid allcodes.a draws: cell i of page p shows code p * 228 + i.
 SPARSE_ROWS, SPARSE_COLS, SPARSE_CELLS = 12, 19, 228

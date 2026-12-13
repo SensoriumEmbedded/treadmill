@@ -250,6 +250,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.probes.noise import NoiseProbe
     from treadmill.probes.regread import MenuReadProbe, RegReadProbe
     from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
+    from treadmill.probes.viccol import VicColProbe
     from treadmill.probes.vicrom import VicRomProbe
     from treadmill.probes.zpattern import ZPatternProbe
     from treadmill.programs.build import AssembleError, assemble
@@ -326,7 +327,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                                "reuloop-sprites, cpuwatch or regread", EXIT_USAGE)
         if not set(names) - {"noise", "dblsample"}:
             raise CommandError("the dblsample probe runs beside another, whose program gives the bus its "
-                               "cycles: add --probe idread, vicrom, vicrom-high, launch or regread", EXIT_USAGE)
+                               "cycles: add --probe idread, vicrom, vicrom-high, viccol, viccol-high, launch or "
+                               "regread", EXIT_USAGE)
 
         def program(name: str):
             try:
@@ -367,6 +369,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             elif name in ("vicrom", "vicrom-cpu", "vicrom-high"):
                 probes.append(VicRomProbe(board, ns["video"], getattr(ns["screen"], "calib", None), program(name),
                                           dwell=args.dwell, name=name, cpu=name != "vicrom", log=log))
+            elif name in ("viccol", "viccol-high"):
+                probes.append(VicColProbe(board, program(name), dwell=args.dwell, name=name, log=log))
             elif name == "game":
                 probes.append(GameProbe(board, ns["video"], getattr(ns["screen"], "calib", None), args.game,
                                         kbd=ns.get("kbd"), keys=args.game_keys, settle=args.game_settle,
@@ -1270,7 +1274,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--probe", choices=["idread", "menu", "menu-dma", "zpattern", "reuloop", "reuloop-sprites",
                                        "reuloop-ff00", "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high",
                                        "game", "krread", "regread", "regread-jobs", "regread-menu", "dblsample",
-                                       "launch", "u64trace"],
+                                       "launch", "u64trace", "viccol", "viccol-high"],
                    action="append",
                    help="idread (default), menu, menu-dma (the menu's screen memory read by DMA once it settles, "
                         "where a video read will not settle: a TR+), zpattern (z###, needs Dbg_SerDMA), "
@@ -1295,7 +1299,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "launched fresh for every point and judged on nothing, for dblsample to count under), "
                         "u64trace (idread's cartridge on a C64 Ultimate, its reads judged from the Ultimate's bus "
                         "trace, with the wrong bits named; no DMA during a sample; needs UDP 11002 let in from the "
-                        "Ultimate); repeat it for several probes at each point")
+                        "Ultimate), viccol (an Ultimax cartridge whose glyphs the VIC's own collision registers "
+                        "judge under sprites, counted by the C64 and read by DMA: no picture), viccol-high (the "
+                        "same with its screen and sprites fetched from ROMH too, while Phi2 is high; "
+                        "nS_VICDHold held at 280); repeat it for several probes at each point")
     s.add_argument("--z-pages", type=int, default=100, help="zpattern and cpuwatch: z### pages a sample (default 100)")
     s.add_argument("--game", metavar="FILE|sd:/PATH",
                    help="game and launch probes: the cartridge, a file here (pushed to the card) or one on "

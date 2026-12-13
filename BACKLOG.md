@@ -934,18 +934,24 @@ cost or a wart with a known, small fix.
    takes the rounds and the wrong $FF00 writes in two DMA reads, a few
    starts apart at about 600 a second, so a sample's wrong writes can
    include one whose round it did not count. Fix: one read of $C110-$C117.
-79. **low** The sprite-collision probe has never run on a board. A
-   `viccol` probe has the C64 count the frames in which $D01E or $D01F
-   shows a collision: complementary sprite pairs over blank characters
-   collide only when the VIC fetches a wrong byte, so the count reads a
-   wrong VIC fetch exactly, with no video. `viccol` takes its charset from
-   ROMH; `viccol-high` takes the screen and the sprites from ROMH too and
-   pins `nS_VICDHold` at 280. Its counters are read by DMA, so it needs a
-   TR+. It passes its self-tests on the fake board and is not merged until
-   a board shows the registers behave as it assumes; `viccol-high` may
-   silence a TR+ as vicrom-high does (59). The released `nS_VICStart` and
-   `nS_RWnReady` were settled without it. Fix: rebase it onto main, check
-   the registers on one TR+, then one review and the full suite.
+79. **closed 2026-12-14, with the viccol probe.** On the Kawari C64's TR+,
+   registry 002b (PAL, cold), the registers answered the cartridge's
+   self-check, `viccol` was clean at `nS_VICStart` 220 and 140 and counted
+   a collision in every frame at 125, and `viccol-high` ran clean at the
+   default with the board still answering; then the review and the full
+   suite. The item as it was: The sprite-collision probe has never run on
+   a board. A `viccol` probe has the C64 count the frames in which $D01E
+   or $D01F shows a collision: complementary sprite pairs over blank
+   characters collide only when the VIC fetches a wrong byte, so the count
+   reads a wrong VIC fetch exactly, with no video. `viccol` takes its
+   charset from ROMH; `viccol-high` takes the screen and the sprites from
+   ROMH too and pins `nS_VICDHold` at 280. Its counters are read by DMA,
+   so it needs a TR+. It passes its self-tests on the fake board and is
+   not merged until a board shows the registers behave as it assumes;
+   `viccol-high` may silence a TR+ as vicrom-high does (59). The released
+   `nS_VICStart` and `nS_RWnReady` were settled without it. Fix: rebase it
+   onto main, check the registers on one TR+, then one review and the full
+   suite.
 80. **closed 2026-12-04, with the hang's clock started where the first
    read ends.** The fake's partway hang starts its clock at the
    `faults["hang_from_count"]`th count past the value (`FakeBoard.until()`

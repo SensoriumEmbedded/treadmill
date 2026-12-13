@@ -178,6 +178,38 @@ class IdRead:
                       io & 0xFF, (io >> 8) & 0xFF, io >> 16])
 
 
+@dataclass
+class VicCol:
+    """viccol.a's counters at $0F00: a frame 60 times a second, and each one
+    with a collision while a knob the VIC's fetches depend on is outside its
+    window. The registers name sprites 0 and 1 against each other. ``due``:
+    when a frame collides once on its own (faults["viccol_launch_glitch_s"])."""
+    last: float
+    frames: float = 0.0
+    bad: int = 0
+    last_ss: int = 0
+    last_sb: int = 0
+    due: list = field(default_factory=list)
+
+    def advance(self, now: float, outside: bool) -> None:
+        made = max(0.0, now - self.last) * 60
+        whole = int(self.frames + made) - int(self.frames)    # so a read never sees more collisions than frames
+        self.last = now
+        self.frames += made
+        if outside and whole:
+            self.bad += whole
+            self.last_ss, self.last_sb = 0x03, 0x00
+        for at in [at for at in self.due if at <= now]:
+            self.due.remove(at)
+            self.bad += 1
+            self.last_ss, self.last_sb = 0x03, 0x00
+
+    def bytes(self, check: int) -> bytes:
+        frames, bad = int(self.frames) & 0xFFFF, int(self.bad) & 0xFFFFFF
+        return bytes([frames & 0xFF, frames >> 8, 0, 0, 0x5A, bad & 0xFF, (bad >> 8) & 0xFF, bad >> 16,
+                      self.last_ss, self.last_sb, check])
+
+
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
 REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
@@ -306,6 +338,7 @@ class FakeBoard:
     game: bool = False                   # a game: an Ultimax picture with a cell that moves on its own
     lander: bool = False                 # the menu's Jupiter Lander: its blue instructions page, the ship in the middle
     lander_r_low: int = 70               # below this nS_RWnReady the game's own code draws the ship wrong
+    viccol: VicCol | None = field(default=None, repr=False)    # viccol.a: frames and collisions
     idread: IdRead | None = field(default=None, repr=False)
     idread_show: bool = False            # idread built with SHOW: its counters in hex on the top row
     host_stream: object = field(default=None, repr=False)   # the host's side of the pipe now (a re-enumeration
@@ -381,6 +414,7 @@ class FakeBoard:
             self.memory[0xC104] = 0x5A
         self.lander = name == "jupiter lander"
         self.game = name.startswith("game") or self.lander
+        self.viccol = None
         if self.lander:
             self.vicrom_high = False
             self.vicread = None
@@ -390,6 +424,14 @@ class FakeBoard:
                     (row * 7 + c) & 0x3F | 0x40 for c in LANDER_SHIP_COLUMNS)
             self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = page
             self.memory[0xD018] = 0x1C
+            self.ultimax_since = time.monotonic()
+            self.vic_stops, self.vic_stops_counted = None, 0
+        elif name.startswith("viccol"):
+            # With HIGH its screen matrix and sprites are in ROMH too, read while Phi2 is high.
+            self.vicrom_high, self.vicread = "high" in name, None
+            self.viccol = VicCol(time.monotonic())
+            if self.faults.get("viccol_launch_glitch_s") is not None:
+                self.viccol.due.append(time.monotonic() + self.faults["viccol_launch_glitch_s"])
             self.ultimax_since = time.monotonic()
             self.vic_stops, self.vic_stops_counted = None, 0
         elif name.startswith(("vicrom", "game")):
@@ -1032,6 +1074,10 @@ class FakeBoard:
             if self.vicread is not None:          # wrong CPU reads (24-bit), then rounds of 512 reads
                 b = self.vicread.bytes()
                 self.memory[0x0F05:0x0F0A] = b[2:5] + b[0:2]
+            if self.viccol is not None:           # faults["viccol_check"]: what its self-check found
+                self.viccol.advance(self.until(self, "vic_stops"),
+                                    self.vic_outside() > 0 or self.sprite_glitches() > 0)
+                self.memory[0x0F00:0x0F0B] = self.viccol.bytes(self.faults.get("viccol_check", 3))
         if address == VIC_MEMPTR and self.key_on_screen_read:
             keys, self.key_on_screen_read = self.key_on_screen_read, ""
             self.type_keys(keys)

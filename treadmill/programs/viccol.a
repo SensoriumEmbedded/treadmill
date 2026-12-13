@@ -1,0 +1,293 @@
+; viccol.a: the C64 side of the viccol probe, an 8K Ultimax cartridge (EXROM high,
+; GAME low) that tells from the VIC's collision registers whether the VIC latched
+; what the cartridge held. Nothing reads a picture.
+;
+; Eight sprites sit in four pairs, each pair at one place, over blank characters.
+; The two of a pair carry complementary data, so fetched right they never share a
+; pixel and never touch the background: $D01E and $D01F read zero every frame. A
+; frame whose registers are not both zero is counted.
+;
+; Without HIGH only the charset is in ROMH ($F000, $3000 to the VIC), as vicrom's
+; is: the VIC fetches the glyphs while Phi2 is low, in the cycles the TeensyROM
+; serves as VIC cycles (nS_VICStart, nS_VICDHold). The screen matrix and the
+; sprites are in RAM, copied there from the ROM, so the sprites are always right
+; and only a glyph can go wrong: a blank that comes out with a pixel set touches
+; the sprite over it ($D01F).
+;
+; With HIGH the screen matrix ($F800, $3800 to the VIC), the sprite pointers
+; ($FBF8) and the sprites' data ($FC00) are fetched from ROMH too. The VIC reads
+; the screen matrix on bad lines and the first and third byte of every sprite row
+; while Phi2 is high with the CPU halted, in cycles the TeensyROM serves as it
+; does the CPU's (nS_RWnReady, nS_PLAprop, nS_DataHold); a sprite byte gone wrong
+; touches its partner ($D01E).
+;
+; What makes a wrong fetch show:
+;   - every byte of the ROM that is not the blank glyph or sprite data is $FF, so
+;     a fetch from a wrong address is solid;
+;   - within a sprite row each byte is the complement of the one fetched just
+;     before it, and the loop the CPU runs between frames keeps bytes that are not
+;     zero on the bus, so a fetch the cartridge did not drive in time, which latches
+;     what the bus still held, is not blank either;
+;   - every glyph but the blank is solid, code 0 included, so a wrong character
+;     code shows under a sprite.
+; The loop runs from RAM and reads nothing from the cartridge, so a CPU-cycle knob
+; past its edge spoils the VIC's fetches before it can stop the count.
+;
+; Before it counts, the cartridge checks that the registers answer on this
+; machine: one sprite moved onto another that carries the same data must set
+; both their bits in $D01E, and one moved over solid characters its bit in $D01F.
+;   $0F00/1  frames, 16-bit
+;   $0F04    $5A once counting
+;   $0F05-7  frames with a collision, 24-bit
+;   $0F08    $D01E as the last such frame read it (sprite against sprite)
+;   $0F09    $D01F as the last such frame read it (sprite against background)
+;   $0F0A    the self-check: bit 0 sprite against sprite, bit 1 against background
+
+!initmem $ff
+
+frames  = $0f00
+ready   = $0f04
+bad     = $0f05
+lastss  = $0f08
+lastsb  = $0f09
+check   = $0f0a
+LOOP    = $0c00                 ; the code that runs once the picture is up, in RAM
+ROMDATA = $fc00                 ; the sprites' data in the ROM: blocks 240-247 to the VIC
+!ifdef HIGH {
+SCREEN  = $3800                 ; as the VIC sees it: ROMH $F800
+D018    = $ec                   ; screen $3800, charset $3000
+SPRITES = $3c00                 ; the ROM's blocks
+} else {
+SCREEN  = $0400                 ; RAM
+D018    = $1c                   ; screen $0400, charset $3000
+SPRITES = $0800                 ; RAM: blocks 32-39, a copy of the ROM's
+}
+BLANK   = $20
+SYNC    = 200                   ; the raster line a frame is read on, below the sprites
+SPRITE_Y = 90                   ; expanded: lines 90-131, text rows 5-10
+STRIP_Y = 215                   ; over the solid rows 20-24 (lines 210-249), for the self-check
+PAIR0_X = 48
+PAIR1_X = 112
+
+* = $e000
+reset   sei
+        cld
+        ldx #$ff
+        txs
+        lda #$7f
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #$03
+        sta $dd02
+        lda #$97                ; VIC bank 0
+        sta $dd00
+        lda #0
+        sta $d015
+        sta $d01a
+        sta $d020
+        sta $d021
+        lda #$c8
+        sta $d016
+        lda #D018
+        sta $d018
+        ldx #0
+        lda #1
+-       sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $dae8,x
+        inx
+        bne -
+!ifndef HIGH {
+        lda #BLANK              ; the screen: blank, with rows 20-24 ($0720-$07E7) solid
+-       sta $0400,x
+        sta $0500,x
+        sta $0600,x
+        inx
+        bne -
+        ldx #$1f
+-       sta $0700,x
+        dex
+        bpl -
+        lda #$00
+        ldx #$c7
+-       sta $0720,x
+        dex
+        cpx #$ff
+        bne -
+        ldx #7                  ; the pointers, at the screen's end
+-       txa
+        clc
+        adc #SPRITES / 64
+        sta $07f8,x
+        dex
+        bpl -
+        ldx #0                  ; the sprites' data
+-       lda ROMDATA,x
+        sta SPRITES,x
+        lda ROMDATA + $100,x
+        sta SPRITES + $100,x
+        inx
+        bne -
+}
+        ldx #7                  ; each sprite its own color, at its pair's place
+-       txa
+        clc
+        adc #2
+        sta $d027,x
+        txa
+        asl
+        tay
+        lda xtab,x
+        sta $d000,y
+        lda #SPRITE_Y
+        sta $d001,y
+        dex
+        bpl -
+        lda #0
+        sta $d010
+        sta $d01b
+        sta $d01c
+        ldx #$0f
+-       sta frames,x
+        dex
+        bpl -
+        lda #$ff
+        sta $d017               ; expanded both ways: twice the fetches under each sprite
+        sta $d01d
+        sta $d015
+        lda #$1b
+        sta $d011
+        ldx #0
+-       lda loop_image,x
+        sta LOOP,x
+        inx
+        cpx #loop_end - loop_image
+        bne -
+        jmp LOOP
+
+xtab    !byte PAIR0_X, PAIR0_X, PAIR1_X, PAIR1_X, 176, 176, 240, 240
+
+nmi
+irq     rti
+
+loop_image:
+!pseudopc LOOP {
+        jsr frame               ; the picture settles, and what it left in the registers goes
+        jsr frame
+        lda $d01e
+        lda $d01f
+        ; the self-check. Sprite 2 carries sprite 1's data: at sprite 1's place the two collide.
+        lda #PAIR0_X
+        sta $d004
+        jsr frame
+        lda $d01e
+        jsr frame               ; one whole frame with the two overlapping
+        lda $d01e
+        and #$06
+        cmp #$06
+        bne +
+        lda #$01
+        sta check
++       lda #PAIR1_X
+        sta $d004
+        lda #STRIP_Y            ; sprite 0 over the solid rows
+        sta $d001
+        jsr frame
+        lda $d01f
+        jsr frame
+        lda $d01f
+        and #$01
+        beq +
+        lda check
+        ora #$02
+        sta check
++       lda #SPRITE_Y
+        sta $d001
+        jsr frame               ; back in place for a whole frame before the count begins
+        jsr frame
+        lda $d01e
+        lda $d01f
+        lda #$5a
+        sta ready
+
+main    cmp ones                ; between frames: every byte this loop puts on the bus is not zero
+        lda $d012
+        cmp #SYNC
+        bne main
+        lda $d01e
+        tax
+        lda $d01f
+        tay
+        bne hit
+        txa
+        beq clean
+hit     stx lastss
+        sty lastsb
+        inc bad
+        bne clean
+        inc bad+1
+        bne clean
+        inc bad+2
+clean   inc frames
+        bne +
+        inc frames+1
++       inc $d020               ; the border steps once a frame, so a hung C64 shows on video too
+-       lda $d012
+        cmp #SYNC
+        beq -
+        jmp main
+
+frame   lda $d012               ; to the sync line, then off it: once a frame
+        cmp #SYNC
+        bne frame
+-       lda $d012
+        cmp #SYNC
+        beq -
+        rts
+
+ones    !byte $ff
+        !if (<ones) = 0 { !error "ones needs an address with no zero byte: move it" }
+}
+loop_end:
+        !if loop_end - loop_image > 255 { !error "the loop is copied with an 8-bit index" }
+
+; Every glyph solid but the blank.
+* = $f000
+!for i, 0, 255 {
+        !for r, 0, 7 {
+                !if i = BLANK { !byte $00 } else { !byte $ff }
+        }
+}
+
+!ifdef HIGH {
+; The screen matrix: blank, with rows 20-24 solid (code 0) for the self-check.
+* = $f800
+!for i, 0, 999 {
+        !if i >= 800 { !byte $00 } else { !byte BLANK }
+}
+
+* = $fbf8                       ; sprite pointers, at the screen's end
+!for s, 0, 7 { !byte (SPRITES & $3fff) / 64 + s }
+}
+
+; Sprite data. k is the phase of a byte: it flips with the row, the byte, the
+; member of the pair and, for sprites 2 and 3, the pair, so sprite 2 equals sprite 1.
+; Pairs 0 and 1 are $00/$FF, pair 2 $0F/$F0, pair 3 $55/$AA: a pair's two are complements.
+* = ROMDATA
+!for s, 0, 7 {
+        !for r, 0, 20 {
+                !for c, 0, 2 {
+                        !set k = (r + c + (s & 1) + ((s >> 1) & 1)) & 1
+                        !if s < 4 { !byte k * $ff }
+                        !if (s >> 1) = 2 { !byte $0f + k * $e1 }
+                        !if (s >> 1) = 3 { !byte $55 + k * $55 }
+                }
+        }
+        !byte $00
+}
+
+* = $fffa
+        !word nmi, reset, irq

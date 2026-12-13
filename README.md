@@ -17,7 +17,7 @@ treadmill/            the package: station model, link, observation, firmware, d
   driver.py           run, exec and shell as library calls
   knobs.py            the firmware's timing knobs: letters, defaults per standard, sweep limits
   sweeps.py           the timing-knob sweep engine: knob x probes x search, and the margins it reports
-  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, game, krread, dblsample, launch
+  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, viccol, game, krread, dblsample, launch
   margins.py          margin records (margins.json), floors, the shrink check, PR #99's runs imported
   mfg.py              the manufacturing test of new TR+ boards, one after another
 tests/                the hardware tests, one concern per file, selected by markers and --station
@@ -661,6 +661,18 @@ game probe takes them): it launches the file and judges nothing, so a sweep
 gives it with a probe that judges. A value past an edge can crash the
 program unseen, so every point starts from a fresh launch at the defaults,
 before the count begins.
+`viccol` judges what the VIC latched from the cartridge with no picture at
+all. Its eight sprites sit in pairs over blank characters, the two of a pair
+with complementary data, so a frame fetched right sets no bit in the VIC's
+collision registers; the C64 counts the frames that do, and the probe reads
+the count by DMA. Its ROM is laid out so that a fetch from a wrong address,
+or one latched before the cartridge drove it, brings pixels where a partner
+or the background has them (`treadmill/programs/viccol.a` says how). Plain
+`viccol` has only its charset in ROMH, as vicrom has, and judges the glyphs
+the VIC fetches in the TeensyROM's VIC cycles. `viccol-high` keeps its screen
+matrix and its sprites in ROMH too, read while Phi2 is high, and holds
+`nS_VICDHold` at 280 as vicrom-high does. The cartridge first checks that the
+registers answer on the machine, and the probe refuses one where they do not.
 `--grid LO:HI` with `--scan LO:HI` maps `nS_DMASetup` (the rows) by
 `nS_DMADataHold` (the columns) with the latch held, rows running up and down
 in turn, as a map rather than edges (backlog 23).

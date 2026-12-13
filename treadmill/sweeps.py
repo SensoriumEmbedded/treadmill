@@ -47,6 +47,11 @@ class SweepError(TreadmillError):
     pass
 
 
+class StartError(SweepError):
+    """A program a probe launched never came up: no ready flag, no counter
+    moving. ``start`` launches it once more before giving up."""
+
+
 def usage_error(message: str) -> SweepError:
     err = SweepError(message)
     err.code = EXIT_USAGE
@@ -109,6 +114,36 @@ class Probe(Protocol):
         ...
 
     def teardown(self) -> None: ...
+
+
+def start(probe: Probe, log: Callable[[str], None] = print) -> None:
+    """``probe`` set up, launched once more if its program never came up.
+    On a C128, two of nine soak probes once never came up after their
+    launch while nothing read wrong anywhere, so one launch that does not
+    come up is not yet a failure; a second is. The retry is kept in the
+    board's recoveries, which run.json carries. The failed launch is torn
+    down before the second; if that teardown fails, nothing is launched on
+    top of what it left: the launch that never came up is raised, and the
+    teardown's failure is logged. After a failure that ends here, tearing
+    down is the caller's."""
+    try:
+        probe.setup()
+        return
+    except StartError as e:
+        failed = e
+    try:
+        probe.teardown()
+        torn_down = True
+    except Exception as e:  # noqa: BLE001 - the launch that never came up is the one to report
+        log(f"[probe] {probe.name} did not come up ({failed}), and its teardown failed: {e}")
+        torn_down = False
+    if not torn_down:
+        raise failed                           # outside the handler, so the teardown's error is not its context
+    log(f"[probe] {probe.name} did not come up ({failed}); launching it once more")
+    board = getattr(probe, "board", None)
+    if board is not None:
+        board.recoveries.append(f"setup-retry {probe.name}")
+    probe.setup()
 
 
 class Setting:
@@ -895,11 +930,11 @@ class Sweep:
         return points
 
     def _start(self, probe: Probe, started: list[Probe]) -> None:
-        """``probe`` set up and added to ``started``. A setup can fail with
-        its program already launched, so a failed one is torn down at once:
-        the caller then puts its settings back through the menu."""
+        """``probe`` set up (``start``) and added to ``started``. A setup can
+        fail with its program already launched, so a failed one is torn down
+        at once: the caller then puts its settings back through the menu."""
         try:
-            probe.setup()
+            start(probe, self.log)
         except BaseException:
             try:
                 probe.teardown()

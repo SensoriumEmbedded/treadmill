@@ -55,7 +55,7 @@ from treadmill.board import Board
 from treadmill.observe.calibrate import Calibration
 from treadmill.observe.capture import FrameSource
 from treadmill.probes.noise import LEVEL, MIN_CONTRAST, contrast
-from treadmill.sweeps import Sample, Setting, SweepError, at_defaults, stalled, with_stall
+from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_defaults, stalled, with_stall
 
 PASSES, READY, READY_VALUE = 0x0F00, 0x0F04, 0x5A
 COUNTERS = 10                     # $0F00-$0F09: frames, ready, wrong CPU reads (24-bit), rounds (16-bit)
@@ -202,7 +202,7 @@ class VicRomProbe:
             if not self.board.dma_allowed() or link.read_memory(READY, 1)[0] == READY_VALUE:
                 break
         else:
-            raise SweepError("vicrom never reported ready")
+            raise StartError("vicrom never reported ready")
         time.sleep(0.5)                  # a frame or two drawn with the glyphs before the reference
 
     def setup(self) -> None:

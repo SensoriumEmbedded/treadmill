@@ -14,7 +14,7 @@ from treadmill.link import Link
 from treadmill.probes import IdReadProbe
 from treadmill.soaks import soak
 from treadmill.station import load_station
-from treadmill.sweeps import Sample, SweepError
+from treadmill.sweeps import Sample, StartError, SweepError
 
 
 class Clock:
@@ -156,6 +156,34 @@ def test_idread_soaks_on_the_fake_board(lab, monkeypatch, tmp_path: Path):  # no
         fake.windows["io"] = (160, 210)                  # the default nS_PLAprop now misses IO's selects
         broken = soak(IdReadProbe(board, crt, log=lambda m: None), 1.0, 0.3, log=lambda m: None)
         assert broken.failures > 0 and not broken.hangs and "io2" in broken.intervals[0].note
+    finally:
+        board.close()
+
+
+def test_a_launch_that_never_comes_up_gets_one_more(lab, monkeypatch, tmp_path: Path):  # noqa: F811
+    """G11: idread launched on the fake, its first launch dead: launched
+    again and kept in the board's recoveries; two dead launches fail."""
+    monkeypatch.setattr(dbgcmds, "TEXT_REPLY", (3.0, 0.05, 20.0))
+    monkeypatch.setattr("treadmill.probes.idread.IDREAD_START_S", 1.5)
+    fake, stream = start_fake_board()
+    board = Board.open(load_station("s1"), link_factory=lambda: Link(stream))
+    crt = tmp_path / "idread.crt"
+    crt.write_bytes(b"C64 CARTRIDGE   " + bytes(64))
+
+    def retries(b):                                      # beside the resets idread's teardown takes
+        return [r for r in b.recoveries if r.startswith("setup-retry")]
+
+    try:
+        launched = len(fake.launched)
+        fake.faults["dead_launches"] = 1
+        retried = soak(IdReadProbe(board, crt, log=lambda m: None), 1.0, 0.3, log=lambda m: None)
+        assert retried.clean and len(fake.launched) - launched == 2
+        assert retries(board) == ["setup-retry idread"]
+        fake.faults["dead_launches"] = 2
+        with pytest.raises(StartError, match="not running"):
+            soak(IdReadProbe(board, crt, log=lambda m: None), 1.0, 0.3, log=lambda m: None)
+        assert len(fake.launched) - launched == 4 and retries(board) == ["setup-retry idread"] * 2
+        assert not fake.busy, "the second dead launch is torn down too"
     finally:
         board.close()
 

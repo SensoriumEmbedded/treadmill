@@ -52,7 +52,7 @@ from typing import Callable
 
 from treadmill.board import Board
 from treadmill.probes.hostjobs import Jobs, host_jobs, landed, start_nmi
-from treadmill.sweeps import Sample, Setting, SweepError, at_defaults, relaunch_reset, stalled, with_stall
+from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_defaults, relaunch_reset, stalled, with_stall
 
 READY, READY_VALUE = 0xC104, 0x5A
 COUNTERS, COUNTER_BYTES = 0xC110, 0x37      # reureadback.a: rounds, bad pages, seed, then per register ...
@@ -130,7 +130,7 @@ class RegReadProbe:
             if link.read_memory(READY, 1)[0] == READY_VALUE:
                 break
         else:
-            raise SweepError(f"{self.name}: the C64 program never reported ready")
+            raise StartError(f"{self.name}: the C64 program never reported ready")
         self.held = link.read_memory(HELD, len(REGISTERS))
         start_nmi(link)
         self.rate = None

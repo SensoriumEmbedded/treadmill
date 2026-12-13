@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 from treadmill.board import Board
-from treadmill.sweeps import Sample, Setting, SweepError, at_defaults, relaunch_reset, stalled, with_stall
+from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_defaults, relaunch_reset, stalled, with_stall
 
 READY, READY_VALUE = 0xC104, 0x5A
 COUNTERS = 0xC110                 # rounds (16-bit), then bad rounds (16-bit)
@@ -80,13 +80,13 @@ class ReuLoopProbe:
             if link.read_memory(READY, 1)[0] == READY_VALUE:
                 break
         else:
-            raise SweepError(f"{self.name}: the C64 program never reported ready")
+            raise StartError(f"{self.name}: the C64 program never reported ready")
         r0, e0, t0 = self.counters()
         time.sleep(CHECK_S)
         r1, e1, t1 = self.counters()
         good, bad = (r1 - r0) & 0xFFFF, (e1 - e0) & 0xFFFF
         if good + bad == 0:
-            raise SweepError(f"{self.name}: the C64 program is not looping")
+            raise StartError(f"{self.name}: the C64 program is not looping")
         if bad:
             raise SweepError(f"{self.name}: {bad} of {good + bad} {self.unit} bad at the defaults: "
                              f"{self.bad_at_defaults}")

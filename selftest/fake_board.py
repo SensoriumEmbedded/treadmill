@@ -346,8 +346,13 @@ class FakeBoard:
     def run(self, path: str) -> None:
         """What a launched program does to the screen: hello.a paints its text
         and starts its heartbeat; anything else leaves the screen as the menu
-        left it. Either way the board is busy until a reset."""
+        left it. Either way the board is busy until a reset. The next
+        faults["dead_launches"] launches never come up: nothing runs, as a
+        C128 can hang its boot after one."""
         self.busy = True
+        if self.faults.get("dead_launches"):
+            self.faults["dead_launches"] -= 1
+            return
         if path.rpartition("/")[2] == TR_BASIC_ITEM:
             self.deaf = True
             return

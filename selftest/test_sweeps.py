@@ -19,7 +19,8 @@ from treadmill.observe.channels import ScreenChannel
 from treadmill.observe.golden import Golden
 from treadmill.probes import IdReadProbe, MenuProbe
 from treadmill.station import load_station
-from treadmill.sweeps import KNOBS, Point, Sample, SearchSpec, Sweep, SweepError, knob_named, search
+from treadmill.sweeps import (KNOBS, Point, Sample, SearchSpec, StartError, Sweep, SweepError, knob_named, search,
+                              start)
 
 REPO = Path(__file__).resolve().parents[1]
 ROOT_GOLDEN = REPO / "tests" / "golden" / "menu" / "root.screen.txt"
@@ -533,6 +534,64 @@ def test_a_probe_whose_setup_fails_is_torn_down(fake_station):
     with pytest.raises(SweepError, match="not looping"):
         Sweep(dbg, KNOBS["p"], [first, failing], SearchSpec(stop=250, step=20), log=lambda m: None).run()
     assert failing.torn_down == 1 and fake.knobs == KNOB_DEFAULTS
+
+
+def test_a_program_that_never_came_up_is_launched_once_more(fake_station):
+    """G11: one launch that does not come up is torn down and launched
+    again, kept in the board's recoveries; two in a row end the sweep."""
+    fake, board = fake_station
+    dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})
+
+    class SlowToStart(Window):
+        def __init__(self, dead: int):
+            super().__init__(fake, "p", (100, 260))
+            self.board, self.dead, self.setups, self.torn_down = board, dead, 0, 0
+
+        def setup(self) -> None:
+            self.setups += 1
+            if self.setups <= self.dead:
+                raise StartError("the C64 program never reported ready")
+
+        def teardown(self) -> None:
+            self.torn_down += 1
+
+    once = SlowToStart(dead=1)
+    Sweep(dbg, KNOBS["p"], once, SearchSpec(stop=250, step=20), log=lambda m: None).run()
+    assert (once.setups, once.torn_down) == (2, 2), "torn down before the second launch and at the end"
+    assert board.recoveries == ["setup-retry window"]
+    twice = SlowToStart(dead=2)
+    with pytest.raises(StartError, match="never reported ready"):
+        Sweep(dbg, KNOBS["p"], twice, SearchSpec(stop=250, step=20), log=lambda m: None).run()
+    assert (twice.setups, twice.torn_down) == (2, 2) and fake.knobs == KNOB_DEFAULTS
+    assert board.recoveries == ["setup-retry window"] * 2
+
+
+def test_a_failed_teardown_between_launches_ends_the_start(fake_station):
+    """A MinimalBoot hand-off that never answered can leave a teardown that
+    fails (the port never dropped). The launch that never came up is then
+    what start() raises, with the teardown's error logged, not its context;
+    nothing is launched on top, and no retry is recorded."""
+    _, board = fake_station
+
+    class Stuck:
+        name = "minimal-idread"
+
+        def __init__(self):
+            self.board, self.setups = board, 0
+
+        def setup(self) -> None:
+            self.setups += 1
+            raise StartError("MinimalBoot did not answer within 20 s of the hand-off")
+
+        def teardown(self) -> None:
+            raise LinkError("the port did not drop")
+
+    probe, logged = Stuck(), []
+    with pytest.raises(StartError, match="MinimalBoot did not answer") as got:
+        start(probe, logged.append)
+    assert got.value.__context__ is None
+    assert probe.setups == 1 and board.recoveries == []
+    assert any("the port did not drop" in m for m in logged)
 
 
 def test_menu_probe_sees_the_misread_marks(fake_station, tmp_path: Path):

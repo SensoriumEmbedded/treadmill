@@ -521,8 +521,12 @@ idread under MinimalBoot, each where the station can run it. The C64's
 round and pass counters are 16-bit (the REU client's wrap about every
 460 s), so a soak reads them every 10 s and adds the differences, back to
 back with no gap between readings (`treadmill/soaks.py`); a hang counts, the
-probe is relaunched, and the soak goes on. `soak.json` in each test's folder
-keeps every interval. No knob moves, so the build needs no debug define.
+probe is relaunched, and the soak goes on. A probe whose program never
+comes up (no ready flag, no counter moving) is launched once more, at a
+soak's or a sweep's start and at a soak's relaunch, and `run.json`'s
+recoveries say so (`setup-retry idread`); a second launch that does not come
+up fails the test. `soak.json` in each test's folder keeps every interval.
+No knob moves, so the build needs no debug define.
 
 `treadmill sweep p --station <id> --fw ref=main --define Dbg_SerTimChg --both`
 finds a bus timing knob's margin each way: the knob (`p`, `tp` or
@@ -1195,7 +1199,7 @@ session (`board`, `link`, `screen_channel()`, `menu()`, `keys()`, `dbg()`,
 
 Every run leaves `reports/<timestamp>/`: `run.json` (station with its
 video standard, keyboard board and power control, the `--power-check`
-timings and the ladder's recoveries, board, the
+timings, the ladder's recoveries and any probe launched twice, board, the
 firmware spec with its commit, dirty hash, defines, tag, hex and stamp,
 capabilities, capture mode, calibration residual, the suite's own commit, the
 options, every test's outcome, duration and message, the summary and exit

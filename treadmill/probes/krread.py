@@ -40,7 +40,7 @@ from treadmill.board import Board
 from treadmill.link import DebugCommands
 from treadmill.observe.channels import CONFIDENCE_FLOOR, ScreenChannel
 from treadmill.probes.idread import SHOW_DIGITS
-from treadmill.sweeps import Sample, Setting, SweepError, at_defaults, relaunch_reset, stalled, with_stall
+from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_defaults, relaunch_reset, stalled, with_stall
 
 KERNAL, KERNAL_SIZE = 0xE000, 0x2000
 READY, READY_VALUE = 0xC104, 0x5A
@@ -165,7 +165,7 @@ class KrReadProbe:
             seen = passes if passes is not None else seen
             time.sleep(CHECK_S / 4)
         shown = [r.strip() for r in self.screen.read_video().rows() if r.strip()][:4]
-        raise SweepError(f"krread is not counting on the C64's top row; the screen shows {shown}")
+        raise StartError(f"krread is not counting on the C64's top row; the screen shows {shown}")
 
     def _rate(self) -> float | None:
         """Passes a second over CHECK_S, each count taken when its read came back."""

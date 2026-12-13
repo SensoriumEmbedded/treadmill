@@ -12,7 +12,7 @@ from treadmill.link import LinkError, TransportError
 from treadmill.observe.channels import CONFIDENCE_FLOOR, ScreenChannel
 from treadmill.programs.build import CHIP_SIZE
 from treadmill.probes.usbload import usb_load
-from treadmill.sweeps import Sample, Setting, SweepError, at_defaults, stalled, with_stall
+from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_defaults, stalled, with_stall
 
 IDREAD_RESULTS = 0xC000           # idread.a's counters: passes (16-bit), wrong ROM reads, wrong IO2 reads (24-bit)
 IDREAD_ROM_READS_PER_PASS = 512   # two ROM pages, 256 rounds
@@ -90,7 +90,7 @@ class IdReadProbe:
                     self._stalled = False
                     self.rate = self._rate()
                     return
-        raise SweepError("idread is not running on the C64: its pass counter does not move")
+        raise StartError("idread is not running on the C64: its pass counter does not move")
 
     def counters(self) -> tuple[int, int, int, float]:
         return unpack_counters(self.board.link.read_memory(IDREAD_RESULTS, 8))
@@ -194,7 +194,7 @@ class MinimalIdReadProbe(IdReadProbe):
         deadline = time.monotonic() + MINIMAL_S
         while self.board.link.fw_check() != "minimal":
             if time.monotonic() > deadline:
-                raise SweepError(f"MinimalBoot did not answer within {MINIMAL_S:.0f} s of the hand-off")
+                raise StartError(f"MinimalBoot did not answer within {MINIMAL_S:.0f} s of the hand-off")
             time.sleep(0.5)
         deadline = time.monotonic() + IDREAD_START_S
         seen, moves = None, 0
@@ -211,7 +211,7 @@ class MinimalIdReadProbe(IdReadProbe):
                     return
             seen = passes if passes is not None else seen
             time.sleep(0.3)
-        raise SweepError("idread is not counting on the C64's top row under MinimalBoot")
+        raise StartError("idread is not counting on the C64's top row under MinimalBoot")
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
         if self._stalled:

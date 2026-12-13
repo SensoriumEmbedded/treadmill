@@ -13,7 +13,8 @@ A probe whose counters can be read that way (``counters``, ``workload`` and
 ``delta``: idread, the REU loop, cpuwatch) is read back to back, each
 reading the start of the next interval, so no round goes uncounted. Any
 other probe is sampled one interval at a time. A hang is counted, the probe
-is relaunched, and the soak goes on to its end.
+is relaunched, and the soak goes on to its end. A launch whose program never
+comes up gets one more (``sweeps.start``), at the start and at a relaunch.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from treadmill.sweeps import Probe, Sample, SweepError
+from treadmill.sweeps import Probe, Sample, SweepError, start
 
 
 @dataclass
@@ -102,7 +103,7 @@ def soak(probe: Probe, seconds: float, interval: float = 10.0, *, log=print,
     probe.dwell = interval
     result = Soak(probe.name, seconds, interval)
     try:                                       # a setup that launched and then failed is torn down too
-        probe.setup()
+        start(probe, log)
         t0 = time.monotonic()
         gapless = _gapless(probe)
         before = _counters(probe) if gapless else None
@@ -127,7 +128,7 @@ def soak(probe: Probe, seconds: float, interval: float = 10.0, *, log=print,
             if step.hung and gapless:
                 log(f"[soak] {probe.name} hung; relaunching")
                 probe.teardown()
-                probe.setup()
+                start(probe, log)
                 before = _counters(probe)
         if hasattr(probe, "info"):
             result.info = probe.info()

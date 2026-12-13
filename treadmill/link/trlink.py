@@ -38,6 +38,8 @@ REPLY_S = 5.0
 DRAIN_S = 0.3
 FW_CHECK_S = 3.0
 POST_DATA_S = 180.0
+POST_CHUNK = 0x10000     # bytes a write: the port's 5 s write_timeout covers one write, and a 4 MB body
+                         # in one write outlasted it (TR+, 250425 C64 with a Kawari, 2026-12-13)
 SPANS_DATA_S = 30.0
 GET_DATA_S = 180.0
 LISTING_S = 120.0
@@ -362,7 +364,8 @@ class Link:
         self._ack(f"post {path}")
         body = data if truncate is None else data[:truncate]
         if pace is None:
-            self._s.write(body)
+            for i in range(0, len(body), POST_CHUNK):
+                self._s.write(body[i:i + POST_CHUNK])
         else:
             chunk, pause = pace
             for i in range(0, len(body), chunk):

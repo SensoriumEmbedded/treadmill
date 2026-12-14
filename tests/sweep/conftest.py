@@ -78,8 +78,10 @@ def margin_check(station, firmware, run_dir, artifacts, warn):
     load); a cold pass's record is held to no floor either. Returns the
     record."""
 
-    def check(margin: Margin, board, *, image: str = "main", name: str | None = None, floor: bool = True) -> dict:
-        record = margins.build(margin.to_dict(), margins.context_for(board, firmware.record, image=image))
+    def check(margin: Margin, board, *, image: str = "main", name: str | None = None, floor: bool = True,
+              set_rule: str | None = None) -> dict:
+        record = margins.build(margin.to_dict(), margins.context_for(board, firmware.record, image=image),
+                               set_rule=set_rule)
         folder = artifacts / name if name else artifacts
         path = margins.write(folder, record)
         earlier = [r for r in margins.load(run_dir.path.parent) if r.get("_path") != str(path)]

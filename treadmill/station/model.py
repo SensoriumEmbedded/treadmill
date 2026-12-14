@@ -163,6 +163,8 @@ class Station:
     # How the TR meets the expansion port ("direct", "X-Pander 3, slot 1"). An extender moved one machine's
     # timing edges by tens of ns, so every margin record carries it and floors are taken per setup.
     port_setup: str | None = None
+    # The machine's name in public charts ("#24 C64C"): the registry id and model, read by `margins svg`.
+    public_name: str | None = None
 
     def with_probe(self, kind: str, listener_on: bool = False,
                    fw_defines: tuple[str, ...] = (), standard: str | None = None) -> "Station":

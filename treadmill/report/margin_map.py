@@ -43,13 +43,18 @@ cap (its limit) or the walk's stop; a hollow end with "tested to" and a
 paler bar where the walk stopped before the side was found; a hollow end on
 a side not walked. A last row per build draws the window the machines on
 the main image with no other knob set share: a side every one of them
-walked, or "fails at" where one failed there. Behind the
+walked, or "fails at" where one failed there. A record whose set knobs G2's
+rule chose, or ``--hold`` names with their values, counts as one with none
+set, its walk down standing over the unheld ones (where another wait fails
+first), and that shared row names the knob held. Behind the
 rows go the bands asked for (where an old wait landed), over them the
 release value (solid) and the values under review (dashed), named in a
-legend under the title with the knob's note. Rows are labeled by machine
-model and standard alone, with the board, the knobs set, the build (named
-with ``--build``) and the image added only where two rows would otherwise
-read the same. ``key_svg()`` is the key to these charts, a file of its own.
+legend under the title with the knob's note. Rows are labeled by the
+station file's ``public_name`` ("#24 C64C") and the standard, else by
+machine model and standard, with the board, the knobs set, the build (named
+with ``--build``, where builds given one name draw as one) and the image
+added only where two rows would otherwise read the same. ``key_svg()`` is
+the key to these charts, a file of its own.
 """
 
 from __future__ import annotations
@@ -59,6 +64,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from treadmill import margins
 from treadmill.knobs import CYCLE_NS, KNOBS, NS_PER_TEENSY_CYCLE
 
 WIDTH, LABEL_W, PAD = 980, 330, 20
@@ -146,13 +152,16 @@ _LIVE = {"fg": "var(--fg)", "muted": "var(--muted)", "grid": "var(--grid)", "bar
 _FONT = "-apple-system, Segoe UI, Helvetica, Arial, sans-serif"
 
 
-def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = None) -> list[str]:
-    """Row labels for public text: machine model and video standard, never a
-    station or a registry id. What else tells two rows apart is added only
-    where the chart needs it: a number for each of several machines of one
-    model and standard, the board, the probes, the knobs set, and the build
-    (``builds`` names a commit by its first digits, as ``88f5c805=main``)."""
-    builds = builds or {}
+def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = None,
+                  names: Mapping[str, str] | None = None) -> list[str]:
+    """Row labels for public text: the station's public name (``names``, by
+    station id, as "#24 C64C") and the video standard, else machine model and
+    standard; never a station id. What else tells two rows apart is added only
+    where the chart needs it: a number for each of several unnamed machines of
+    one model and standard, the board, the probes, the knobs set, and the build
+    (``builds`` names one by its commit's first digits or its banner tag, as
+    ``88f5c805=main``; ``_build_label``)."""
+    builds, names = builds or {}, names or {}
 
     def build(r: Mapping) -> str:
         return _build_label(r, builds)
@@ -162,6 +171,9 @@ def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = Non
 
     def base(r: Mapping) -> str:
         m = r.get("machine") or {}
+        name = names.get(r.get("station"))
+        if name:
+            return f"{name}, {m.get('standard') or '?'}"
         return f"{'C128' if m.get('c128') else (m.get('model') or '?')} {m.get('standard') or '?'}"
 
     machines: dict[str, list] = defaultdict(list)
@@ -179,10 +191,17 @@ def public_labels(records: list[Mapping], builds: Mapping[str, str] | None = Non
     return labels
 
 
+def build_matches(record: Mapping, key: str) -> bool:
+    """``key`` is the record's banner tag (as ``cand``) or its commit's first digits."""
+    fw = record.get("firmware") or {}
+    key = key.lower()
+    return bool(key) and ((fw.get("tag") or "").lower() == key or (fw.get("commit") or "").lower().startswith(key))
+
+
 def _build_label(record: Mapping, builds: Mapping[str, str] | None) -> str:
-    """A build's name from ``builds`` (by its commit's first digits), else ``short_build``."""
-    commit = (record.get("firmware") or {}).get("commit") or ""
-    named = next((text for prefix, text in (builds or {}).items() if prefix and commit.startswith(prefix)), None)
+    """A build's name from ``builds`` (by its banner tag or its commit's first
+    digits), else ``short_build``. Several keys given one name make one build."""
+    named = next((text for key, text in (builds or {}).items() if build_matches(record, key)), None)
     return named or short_build(record)
 
 
@@ -322,41 +341,64 @@ def _side(records: list[Mapping], way: str) -> dict | None:
     return best
 
 
-def _machine_rows(records: list[Mapping], builds: Mapping[str, str] | None) -> list[dict]:
-    """A row per machine, standard, board, image, knobs set and build
-    (``_side`` for each side), then a row per build for the window its
-    machines on the main image with no other knob set share, where there are
-    two or more of them: a side only every one of them walked, "fails at"
-    where one failed there."""
+def counted(record: Mapping, holds: Mapping[str, Iterable[int]] | None = None) -> bool:
+    """A record whose set knobs count as the swept knob's own measurement:
+    their values chosen by G2's rule (``set_rule``), or every one named with
+    its value in ``holds`` (``--hold``, by knob name), as the release
+    candidate's nS_PLAprop walks with nS_RWnReady at 105."""
+    fixed = record.get("set") or {}
+    return bool(fixed) and (record.get("set_rule") == margins.G2
+                            or all(v in (holds or {}).get(k, ()) for k, v in fixed.items()))
+
+
+def _machine_rows(records: list[Mapping], builds: Mapping[str, str] | None,
+                  public: Mapping[str, str] | None = None,
+                  holds: Mapping[str, Iterable[int]] | None = None) -> list[dict]:
+    """A row per machine, standard, board, image, knobs set and build (builds
+    ``builds`` gives one name count as one; ``_side`` for each side), then a
+    row per build for the window its machines on the main image with no other
+    knob set share, where there are two or more of them: a side only every one
+    of them walked, "fails at" where one failed there. A ``counted`` record
+    joins its machine's row as if no knob were set, its walk down standing
+    over unheld ones, and the shared row then names the knob held.
+    ``public`` names rows (``public_labels``)."""
     groups: dict[tuple, list[Mapping]] = {}
     for r in records:
         if r.get("mode") == "grid":
             continue
         m = r.get("machine") or {}
-        key = (short_build(r), _image(r), _set(r), m.get("standard"), m.get("model"), m.get("id"), r.get("board"))
+        key = (_build_label(r, builds), _image(r), "" if counted(r, holds) else _set(r), m.get("standard"),
+               m.get("model"), m.get("id"), r.get("board"))
         groups.setdefault(key, []).append(r)
     keys = sorted(groups, key=lambda k: (k[1] != "main", k[2] != "", k[3] or "", k[4] or "", k[5] or ""))
     order = list(dict.fromkeys(k[0] for k in keys))
     keys.sort(key=lambda k: order.index(k[0]))
-    reps = [{**groups[k][-1], "probes": []} for k in keys]
-    names = public_labels(reps, builds)
+    reps = [{**groups[k][-1], "probes": [], **({} if k[2] else {"set": {}})} for k in keys]
+    names = public_labels(reps, builds, public)
     images = {k[1] for k in keys}
     rows = []
     for k, rep, name in zip(keys, reps, names):
         if len(images) > 1 and k[1] != "main":
             name = f"{'MinimalBoot' if k[1] == 'minimal' else k[1]}, {name}"
+        # A hold is there so another wait does not fail first on the walk down: an unheld walk's end there is
+        # that wait's, so a counted walk down stands over every unheld one. Up, any walk's end may be the tightest.
+        held_down = [r for r in groups[k]
+                     if counted(r, holds) and _walked(r, (r.get("edges") or {}).get("down"), "down")]
         rows.append({"name": name, "default": rep.get("default"), "build": k[0], "rep": rep,
-                     "shared": k[1] == "main" and not k[2], "down": _side(groups[k], "down"),
-                     "up": _side(groups[k], "up")})
-    scope = (["main image"] if len(images) > 1 else []) + (["no knob held"] if any(k[2] for k in keys) else [])
+                     "shared": k[1] == "main" and not k[2], "down": _side(held_down or groups[k], "down"),
+                     "up": _side(groups[k], "up"),
+                     "held": {n for r in groups[k] if counted(r, holds) for n in r.get("set") or {}}})
+    scope = ["main image"] if len(images) > 1 else []
     shared = []
     for build in order:
         mine = [row for row in rows if row["build"] == build and row["shared"]]
         if len(mine) < 2:
             continue
         defaults = [row["default"] for row in mine if row["default"] is not None]
-        named = [_build_label(mine[0]["rep"], builds)] if len(order) > 1 or builds else []
-        combined = {"name": ", ".join(["All machines"] + named + scope),
+        named = [build] if len(order) > 1 or builds else []
+        held = sorted(set().union(*(row["held"] for row in mine)))
+        knobs = [f"{', '.join(held)} held"] if held else (["no knob held"] if any(k[2] for k in keys) else [])
+        combined = {"name": ", ".join(["All machines"] + named + scope + knobs),
                     "default": max(set(defaults), key=defaults.count) if defaults else None, "all": True}
         for way in ("down", "up"):
             sign = 1 if way == "down" else -1
@@ -374,9 +416,10 @@ def _machine_rows(records: list[Mapping], builds: Mapping[str, str] | None) -> l
 
 def _window_chart(name: str, records: list[Mapping], *, marks: list[int], release: int | None = None,
                   bands: list[tuple[int, int, str]] = (), note: str = "",
-                  builds: Mapping[str, str] | None = None) -> str:
+                  builds: Mapping[str, str] | None = None, public: Mapping[str, str] | None = None,
+                  holds: Mapping[str, Iterable[int]] | None = None) -> str:
     """One knob's chart for a public doc, a row per machine (``_machine_rows``)."""
-    rows = _machine_rows(records, builds)
+    rows = _machine_rows(records, builds, public, holds)
     if not rows:
         return ""
     c = _WIN
@@ -493,7 +536,8 @@ KEY = [("clean", "clean window, from the tightest end any of a machine's probes 
        ("end", "clean to the knob's floor (0), the sweep's cap (its limit), or the walk's stop"),
        ("tested", "tested to: the walk stopped before it found that side; paler where only that far"),
        ("open", "a side not walked"),
-       ("all", "the window the machines share, on the main image with no other knob set"),
+       ("all", "the window the machines share, on the main image with no other knob set, "
+               "unless the row names one held"),
        ("band", "where an old wait landed (named above each chart)"),
        ("line", "the release value; dashed: a value under review")]
 
@@ -533,17 +577,21 @@ def key_svg() -> str:
 def export_svgs(records: Iterable[Mapping], folder: Path, marks: Mapping[str, list[int]] | None = None, *,
                 builds: Mapping[str, str] | None = None, prefix: str = "margin-",
                 release: Mapping[str, int] | None = None, bands: Mapping[str, list[tuple[int, int, str]]] | None = None,
-                notes: Mapping[str, str] | None = None) -> list[Path]:
+                notes: Mapping[str, str] | None = None, public: Mapping[str, str] | None = None,
+                holds: Mapping[str, Iterable[int]] | None = None) -> list[Path]:
     """A static SVG file per knob, ``<prefix><knob>.svg`` in ``folder``, each
     drawing the same on its own, for a public doc (``_window_chart``), and
-    the key to them as ``<prefix>key.svg``. A later export writes over them."""
+    the key to them as ``<prefix>key.svg``. ``public`` names rows by station
+    (``public_labels``); ``holds`` counts set knobs (``counted``). A later
+    export writes over them."""
     marks, release, bands, notes = marks or {}, release or {}, bands or {}, notes or {}
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     for name, rs in by_knob(records).items():
         svg = _window_chart(name, rs, marks=marks.get(name, []), release=release.get(name),
-                            bands=bands.get(name, []), note=notes.get(name, ""), builds=builds)
+                            bands=bands.get(name, []), note=notes.get(name, ""), builds=builds, public=public,
+                            holds=holds)
         if not svg:
             continue
         path = folder / f"{prefix}{name}.svg"

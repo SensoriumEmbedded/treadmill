@@ -161,12 +161,14 @@ def test_rwnready_margin(probe_name, at_menu, dbg, programs, request, pace, arti
     margin_check(margin, board)
 
 
-def held_rwnready(run_dir, probe: str, fine: int, sweep_down) -> tuple[int, str]:
+def held_rwnready(run_dir, probe: str, fine: int, sweep_down) -> tuple[int, str, str | None]:
     """``nS_RWnReady`` for ``nS_PLAprop``'s walk down: a fine step above the
     machine's lowest clean ``nS_RWnReady`` under the same probe, so the
     address read is not what fails first; 0, its limit, when it is clean all
     the way down. From this run's own sweep of it, else measured here first
-    (``sweep_down``, a walk down from its default)."""
+    (``sweep_down``, a walk down from its default). The third value is the
+    record's ``set_rule``: G2, except for the 0 held where no value ran
+    clean, which the survey's rule (``survey.hold_for``) refuses."""
     records = [r for r in margins.load(run_dir.path) if (r.get("knob") or {}).get("name") == "nS_RWnReady"
                and r.get("probes") == [probe] and not r.get("set")]
     if records:
@@ -175,9 +177,11 @@ def held_rwnready(run_dir, probe: str, fine: int, sweep_down) -> tuple[int, str]
     else:
         edge = sweep_down().edges["down"]
         clean, fail, where = edge.clean_to, edge.first_fail, "measured for this hold"
-    if fail is None or clean is None:
-        return 0, f"{probe} found no lower edge of nS_RWnReady {where}"
-    return clean + fine, f"{probe} was clean down to nS_RWnReady {clean} {where}"
+    if fail is None:
+        return 0, f"{probe} found no lower edge of nS_RWnReady {where}", margins.G2
+    if clean is None:
+        return 0, f"{probe} found no clean nS_RWnReady {where} (it failed at {fail})", None
+    return clean + fine, f"{probe} was clean down to nS_RWnReady {clean} {where}", margins.G2
 
 
 @pytest.mark.parametrize("probe_name", PLAPROP_HELD)
@@ -196,7 +200,7 @@ def test_plaprop_down_with_rwnready_held(probe_name, at_menu, dbg, screen, progr
         probe = IdReadProbe(board, programs("idread"), dwell=pace.dwell, log=print)
     else:
         probe = MenuProbe(board, screen, goldens.load("menu/root"), artifacts)
-    hold, why = held_rwnready(run_dir, probe.name, pace.fine, lambda: Sweep(
+    hold, why, rule = held_rwnready(run_dir, probe.name, pace.fine, lambda: Sweep(
         dbg, KNOBS["r"], probe, SearchSpec(stop=0, step=STEPS["r"], fine=pace.fine, repeat=repeat), restart=restart,
         log=print).run())
     print(f"nS_RWnReady held at {hold}: {why}")
@@ -205,4 +209,4 @@ def test_plaprop_down_with_rwnready_held(probe_name, at_menu, dbg, screen, progr
     print(margin.describe())
     assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails the {probe.name} probe "
                                          f"with nS_RWnReady at {hold} ({why}): " + "; ".join(margin.points[0].notes))
-    margin_check(margin, board, floor=False)
+    margin_check(margin, board, floor=False, set_rule=rule)

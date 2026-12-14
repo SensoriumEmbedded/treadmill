@@ -171,6 +171,7 @@ def test_a_survey_runs_its_steps_holds_from_the_step_before_and_recovers_a_wedge
     steps = {s["name"]: s for s in rec["steps"]}
     jobs_p = next(c for c in bench.calls if c[:2] == ["sweep", "p"] and "regread-jobs" in c)
     assert jobs_p[jobs_p.index("--set") + 1] == "nS_RWnReady=72", "G2: jobs-r's lowest clean value plus fine"
+    assert jobs_p[jobs_p.index("--set-rule") + 1] == "G2", "and its record says so"
     assert steps["s-idread"]["status"] == "failed" and "recovered" in steps["s-idread"]["note"]
     assert [r["name"] for r in rec["recoveries"]] == ["s-idread-recover-cycle", "s-idread-recover-check"]
     assert steps["s-reuloop"]["status"] == "ok" and steps["power-off"]["status"] == "ok"

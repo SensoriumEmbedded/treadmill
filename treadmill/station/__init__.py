@@ -24,4 +24,5 @@ from treadmill.station.config import (  # noqa: F401
     list_stations,
     load_rig,
     load_station,
+    public_names,
 )

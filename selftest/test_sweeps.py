@@ -700,11 +700,18 @@ def test_sweep_command_against_the_fake(lab: Path, capsys):  # noqa: F811
     assert "nS_RWnReady twice" in json.loads(capsys.readouterr().err)["error"]
     assert main(["sweep", "p", "--station", "s1", "--set", "x=2", "--json"]) == EXIT_USAGE
     assert "KSenseMode is a mode" in json.loads(capsys.readouterr().err)["error"], "the reason, not the syntax"
+    assert main(["sweep", "p", "--station", "s1", "--set-rule", "G2", "--json"]) == EXIT_USAGE
+    assert "give --set too" in json.loads(capsys.readouterr().err)["error"]
+    assert main(["sweep", "p", "--station", "s1", "--set", "s=40", "--set-rule", "G2", "--json"]) == EXIT_USAGE
+    assert "only --set nS_RWnReady" in json.loads(capsys.readouterr().err)["error"], "G2 holds nS_RWnReady"
+    assert main(["sweep", "s", "--station", "s1", "--set", "r=72", "--set-rule", "G2", "--json"]) == EXIT_USAGE
+    assert "only --set nS_RWnReady" in json.loads(capsys.readouterr().err)["error"], "for an nS_PLAprop walk"
     assert main(["sweep", "p", "--station", "s1", "--reports", str(lab / "reports"), "--fw-defines", "Dbg_SerTimChg",
-                 "--probe", "idread", "--to", "130", "--set", "nS_RWnReady=120", "--step", "20", "--fine", "5",
-                 "--dwell", "0.2", "--json", "--assume-warm"]) == EXIT_OK
+                 "--probe", "idread", "--to", "130", "--set", "nS_RWnReady=120", "--set-rule", "G2", "--step", "20",
+                 "--fine", "5", "--dwell", "0.2", "--json", "--assume-warm"]) == EXIT_OK
     payload = json.loads(capsys.readouterr().out)
     assert payload["set"] == {"nS_RWnReady": 120} and payload["limits"] == [120, 330]
+    assert payload["set_rule"] == "G2", "the record says what chose the set value"
     assert payload["edges"]["down"]["first_fail"] is not None
     # The stored records, read back.
     assert main(["margins", "table", "--reports", str(lab / "reports")]) == EXIT_OK

@@ -552,13 +552,13 @@ cost or a wart with a known, small fix.
    with no SD card; there was no call phase, so the teardown raised
    AttributeError and the run failed on a skip. It now reads the attribute
    with `getattr`, and `selftest/test_plugin.py` holds the case.
-31. **low** The TR BASIC test needs a person. `tests/handlers/test_tr_basic.py`
-   skips without `--attended`, because someone types SYS 49152 at READY
-   and later presses the TeensyROM menu button. On a station with `keys_hw`
-   the keyboard board can type the SYS (`kbd.type`), and with `tr_button`
-   (its `menu` output; the Kawari C64's board has none fitted) it can press
-   the button (`kbd.button`). Fix: use each when the station has it, and keep
-   `--attended` for what is left.
+31. **closed 2026-12-13, with the station's own keys and button.** The TR
+   BASIC test needed a person. `tests/handlers/test_tr_basic.py` skipped
+   without `--attended`, because someone typed SYS 49152 at READY and later
+   pressed the TeensyROM menu button. The SYS now comes from `hw_keys_for()`
+   (a keyboard board, else a C64 Ultimate's `machine:input`) and the button
+   from the keyboard board's `menu` output (`tr_button`; the Kawari C64's
+   board has none fitted); `--attended` is needed only for what is left.
 34. **low** The region test's switch back can hide its failure.
    `tests/keyboard/test_region_switch.py` switches back with
    `set_standard()` in a `finally`; if that raises, its error replaces the

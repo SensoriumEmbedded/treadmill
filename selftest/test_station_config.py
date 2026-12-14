@@ -94,6 +94,15 @@ def test_probe_adds_dma_caps_and_mask_removes_them(lab: Path):
     assert tier(masked) == "0/3"
 
 
+def test_masking_both_key_paths_takes_keys_kernal_too(lab: Path):
+    plus = load_station("rigA-sys1-trplus", lab).with_probe(TR_PLUS)
+    assert not plus.masked({"dma"}).has("keys_kernal")
+    assert plus.masked({"keys_hw"}).has("keys_kernal")
+    kbd = plus.with_keyboard(frozenset())
+    assert kbd.masked({"dma"}).has("keys_kernal")
+    assert not kbd.masked({"dma", "keys_hw"}).has("keys_kernal")
+
+
 def test_the_keyboard_board_keeps_the_probe_s_caps(lab: Path):
     st = load_station("rigA-sys1-trplus", lab).with_probe(TR_PLUS, fw_defines=("Dbg_SerDMA",))
     st = st.with_keyboard(frozenset())

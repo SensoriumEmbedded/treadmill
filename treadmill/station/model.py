@@ -199,8 +199,12 @@ class Station:
 
     def masked(self, removed: set[str]) -> "Station":
         """A station with capabilities taken away (--caps-mask), to prove the
-        baseline tier on a richer rig."""
-        return replace(self, caps=frozenset(c for c in self.caps if c not in removed))
+        baseline tier on a richer rig. Keys reach the KERNAL by DMA or by
+        matrix keys, so ``keys_kernal`` goes too once neither is left."""
+        caps = {c for c in self.caps if c not in removed}
+        if not caps & {"dma", "keys_hw"}:
+            caps.discard("keys_kernal")
+        return replace(self, caps=frozenset(caps))
 
     def has(self, *caps: str) -> bool:
         return all(c in self.caps for c in caps)

@@ -360,6 +360,27 @@ def test_menu_dma_reads_with_nS_MaxAdj_at_its_default(fake_station):
     assert [p.value for p in margin.points] == [d, d - 20]
 
 
+def test_menu_dma_settles_while_the_menu_clock_ticks(fake_station):
+    """A DMA screen read takes about 0.9 s on a TR+ debug build, so each one
+    shows the menu's clock a second on (the Kawari C64, registry 002b,
+    2026-12-13); the clock is a wildcard in the golden."""
+    from treadmill.c64.screen import SCREEN_BYTES, SCREEN_COLUMNS
+    fake, board = fake_station
+    screen = ScreenChannel(board.link, None, None, None, dma_allowed=board.dma_allowed)
+    probe = MenuProbe(board, screen, Golden.load(ROOT_GOLDEN), by_dma=True, settle_timeout=2.0)
+    probe.setup()
+    read, ticks = board.link.read_memory, iter(range(1, 10**6))
+
+    def ticking(address, length, **kw):
+        data = bytearray(read(address, length, **kw))
+        if length == SCREEN_BYTES:
+            seconds = SCREEN_COLUMNS + bytes(data[SCREEN_COLUMNS:2 * SCREEN_COLUMNS]).rindex(b":") + 1
+            data[seconds:seconds + 2] = f"{next(ticks) % 60:02d}".encode()    # digits are their own screen codes
+        return bytes(data)
+    board.link.read_memory = ticking
+    assert probe.sample("s221")[:3] == (0, 1, None)
+
+
 def test_dmasetup_holds_the_release_and_the_latch_and_reads_at_the_defaults(fake_station):
     fake, board = fake_station
     dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})

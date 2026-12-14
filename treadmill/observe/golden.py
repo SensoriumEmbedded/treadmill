@@ -52,6 +52,10 @@ class Golden:
     def text(self) -> str:
         return "\n".join(f"{ROW_PREFIX}{ANY_ROW if r is None else r}{ROW_PREFIX}" for r in self.rows)
 
+    def wildcards(self) -> tuple[bool, ...]:
+        """The cells it matches with anything, row by row as a screen read's codes run."""
+        return tuple(r is None or r[c] == ANY_CELL for r in self.rows for c in range(SCREEN_COLUMNS))
+
 
 @dataclass(frozen=True)
 class Mismatch:

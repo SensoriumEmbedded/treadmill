@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field, replace
-from typing import Callable
+from typing import Callable, Sequence
 
 import numpy as np
 
@@ -317,14 +317,20 @@ class ScreenChannel:
             return text in (rows[row] if row is not None else "\n".join(rows))
         return self.wait(present, timeout, exact, what=f"{text!r}" + (f" on row {row}" if row is not None else ""))
 
-    def wait_settled(self, timeout: float = DEFAULT_TIMEOUT, exact: bool = False) -> ScreenRead:
-        """The first read that the next ``agree`` reads repeat exactly."""
+    def wait_settled(self, timeout: float = DEFAULT_TIMEOUT, exact: bool = False,
+                     ignore: Sequence[bool] | None = None) -> ScreenRead:
+        """The first read that the next ``agree`` reads repeat exactly, apart
+        from the cells ``ignore`` marks (a golden's wildcards): the menu's
+        clock moves on between two DMA reads, which take about 0.9 s each on a
+        TR+ debug build (the Kawari C64, registry 002b, 2026-12-13)."""
+        keep = slice(None) if ignore is None else ~np.asarray(ignore, dtype=bool)
         deadline = time.monotonic() + timeout
         prev: ScreenRead | None = None
         run = 0
         while True:
             cur = self.read(exact)
-            if prev is not None and np.array_equal(prev.codes, cur.codes) and prev.charset == cur.charset:
+            if (prev is not None and np.array_equal(prev.codes[keep], cur.codes[keep])
+                    and prev.charset == cur.charset):
                 run += 1
                 if run >= self.agree:
                     return cur

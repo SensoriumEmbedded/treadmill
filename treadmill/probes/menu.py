@@ -61,7 +61,8 @@ class MenuProbe:
             time.sleep(max(0.0, self.board.dma_hold_until - time.monotonic()))
         try:
             with at_defaults(setting if self.by_dma else None):    # nS_MaxAdj off its default: DMA reads go wrong
-                read = self.screen.wait_settled(timeout=self.settle_timeout, exact=self.by_dma)
+                read = self.screen.wait_settled(timeout=self.settle_timeout, exact=self.by_dma,
+                                                ignore=self.golden.wildcards())
         except ScreenError as e:
             return Sample(1, 1, f"the screen did not settle: {e}")
         mismatches = compare(read.rows(), self.golden)

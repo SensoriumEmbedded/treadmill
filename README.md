@@ -951,7 +951,8 @@ six knobs the release measured best (`nS_RWnReady`, `nS_PLAprop`,
 the default, `all`, adds the rest of `tests/sweep`'s cases for the other
 knobs. `nS_PLAprop`'s steps hold `nS_RWnReady` two above the lowest clean
 value the survey's own `nS_RWnReady` step found with the same probe (0 when
-it found no lower edge; refused when that step left no record or found no
+it was clean down to 0, two above its stop when its walk stopped clean
+above 0; refused when that step left no record or found no
 value at or below the default clean), G2's rule, which their records name
 (`--set-rule G2`). `--only jobs-r,soak` runs the steps
 named, without the `cold-`, `pal-` or `ntsc-` the dry run puts before them;

@@ -258,8 +258,10 @@ def test_only_names_steps_without_their_prefix_and_a_held_step_with_its_source()
 
 
 def test_a_hold_comes_only_from_a_value_found_clean():
-    assert sv.hold_for({"edges": {"down": {"clean_to": 70, "first_fail": 66}}}) == (72, "clean down to 70")
-    assert sv.hold_for({"edges": {"down": {"clean_to": 15, "first_fail": None}}})[0] == 0
+    assert sv.hold_for({"edges": {"down": {"clean_to": 70, "first_fail": 66}}}) == (72, "was clean down to 70")
+    assert sv.hold_for({"edges": {"down": {"clean_to": 0, "first_fail": None}}}) == (0, "found no lower edge")
+    value, why = sv.hold_for({"edges": {"down": {"clean_to": 15, "first_fail": None}}})
+    assert (value, why) == (17, "was clean down to 15, where its walk stopped"), "nothing below the stop was measured"
     value, why = sv.hold_for({"edges": {"down": {"clean_to": None, "first_fail": 143}}})
     assert value is None and "failed at 143" in why, "the default failed: no clean value to hold above"
     assert sv.hold_for({"error": "x"}) == (None, "it left no record")

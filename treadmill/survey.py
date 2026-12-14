@@ -248,18 +248,21 @@ def estimate_min(survey: Survey, warm_wait_s: float = 0.0) -> int:
 def hold_for(payload: dict | None) -> tuple[int | None, str]:
     """G2's rule: nS_RWnReady a fine step above the lowest value the
     machine was clean at under the same probe, so the address read is not
-    what fails first; 0 when it was clean all the way down. None when the
-    step it comes from left no record, or found no value at or below the
-    default clean (0 would be the hold furthest from anything measured)."""
+    what fails first; 0 when it was clean down to 0. A walk that stopped
+    above 0 clean measured nothing below its stop, so the hold is a fine
+    step above the stop there too (d-120 stopped at 15 on the Kawari C64,
+    registry 002b, 2026-12-13, and the hold was 0). None when the step it
+    comes from left no record, or found no value at or below the default
+    clean (0 would be the hold furthest from anything measured)."""
     if not payload or "edges" not in payload:
         return None, "it left no record"
     down = (payload.get("edges") or {}).get("down") or {}
     clean, fail = down.get("clean_to"), down.get("first_fail")
-    if fail is None:
-        return 0, "no lower edge was found"
+    if fail is None and not clean:
+        return 0, "found no lower edge"
     if clean is None:
         return None, f"no value at or below the default was clean (it failed at {fail})"
-    return clean + FINE, f"clean down to {clean}"
+    return clean + FINE, f"was clean down to {clean}" + ("" if fail is not None else ", where its walk stopped")
 
 
 def nothing_ran(payload: dict | None) -> str | None:
@@ -291,7 +294,7 @@ def survey_runner(survey: Survey, folder: Path, runner: Runner, log=print) -> Ru
                                encoding="utf-8")
                 err.write_text("", encoding="utf-8")
                 return EXIT_USAGE
-            log(f"[survey] {step.name}: {HOLD_FROM} held at {value} ({source} was {why})")
+            log(f"[survey] {step.name}: {HOLD_FROM} held at {value} ({source} {why})")
             step.argv[step.argv.index("--json"):step.argv.index("--json")] = ["--set", f"{HOLD_FROM}={value}",
                                                                               "--set-rule", margins.G2]
         code = runner(step, out, err)

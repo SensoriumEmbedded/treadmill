@@ -287,6 +287,44 @@ def test_a_reset_goes_through_a_board_printing_in_a_loop(board_and_link):
     assert "Reset cmd received" in link.reset(through_noise=True) and not board.flooding
 
 
+# Settings' exit on a TR+, as the bench's serial log has it between a DMA read of $DD00 and its Ack.
+EXIT_LINES = "Button detected\nLoading IO handler: TeensyROM          \nResetting C64\r\n"
+
+
+def test_lines_printed_between_a_command_and_its_reply_are_logged_and_the_reply_read(board_and_link):
+    """loop() serves BtnPressed between a command's arrival and its reply, so
+    a Settings exit's lines can come ahead of the Ack: the manufacturing test
+    read 'Bu' as the reply (0x7542) on four boards."""
+    board, link, chatter = board_and_link
+    link.probe()
+    link.drain_when_pending = True
+    board.text_before_reply = EXIT_LINES
+    assert link.read_memory(0xDD00, 1) == b"\x97"
+    assert EXIT_LINES.encode("latin-1") in b"".join(chatter)
+
+
+def test_text_that_runs_into_a_reply_without_ending_its_line_is_still_an_unexpected_reply(board_and_link):
+    board, link, _ = board_and_link
+    link.probe()
+    board.text_before_reply = "Bu"
+    with pytest.raises(LinkError, match=r"read of \$DD00: unexpected reply 0x7542"):
+        link.read_memory(0xDD00, 1)
+
+
+def test_a_board_that_prints_lines_and_never_replies_fails_within_the_reply_time(board_and_link):
+    board, link, _ = board_and_link
+    link.probe()
+    board.silent = True
+    board.flood("?Stat: c3\n")
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(LinkError, match=r"pause: no reply, only text from the board: '\?Stat: c3'"):
+            link.pause(True)
+    finally:
+        board.flooding = False
+    assert time.monotonic() - t0 < trlink.REPLY_S + 2.0
+
+
 def test_a_write_the_port_refuses_is_a_transport_error():
     """pyserial raises 'Write timeout' (an OSError) when the board stopped
     reading or has gone; the stream says so as a TransportError, which the

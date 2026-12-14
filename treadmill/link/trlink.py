@@ -55,6 +55,13 @@ DISCARD_QUIET_S = 1.2
 # Sent on their own whenever a SID's header is parsed, the menu's startup SID partway through a boot
 # included (ControlComms.md): never the reply a command is waiting for.
 ASYNC_TOKENS = (GOOD_SID, BAD_SID)
+# loop() can serve BtnPressed or a status the C64 wrote between a command's arrival and its reply, so
+# whole lines of text ('Button detected', '?Stat: c3') can come where the reply should (seen on the
+# bench in front of a DMA read's Ack). A line's rest arrives with its first bytes. Only a value that is
+# not the token waited for is read as text, and the one printable token, DirStart, is only ever waited for.
+LINE_REST_S = 0.3
+LINE_MAX = 256
+PRINTABLE = range(0x20, 0x7F)
 
 
 class LinkError(TreadmillError):
@@ -441,19 +448,47 @@ class Link:
 
     def _expect(self, token: int, what: str, timeout: float = REPLY_S) -> None:
         deadline = time.monotonic() + timeout
+        text = None
         while True:
             reply = self._s.read(REPLY_BYTES, max(deadline - time.monotonic(), 0.0))
             if len(reply) < REPLY_BYTES:
+                if text is not None:
+                    raise LinkError(f"{what}: no reply, only text from the board: {text!r}")
                 raise NoReply(f"{what}: no reply from the board")
             value = from_board(reply)
-            if value not in ASYNC_TOKENS:
+            if value in ASYNC_TOKENS:
+                self._on_unsolicited(reply)
+                continue
+            line = self._line_from(reply) if value not in (token, FAIL) else None
+            if line is None:
                 break
-            self._on_unsolicited(reply)
+            self._on_unsolicited(line)
+            text = line.decode("latin-1").strip()
+            if time.monotonic() >= deadline:
+                raise LinkError(f"{what}: no reply, only text from the board: {text!r}")
         if value == token:
             return
         if value == FAIL:
             raise Refused(what, self._fail_text())
         raise LinkError(f"{what}: unexpected reply 0x{value:04x}")
+
+    def _line_from(self, head: bytes) -> bytes | None:
+        """The text line that starts with ``head``, through its newline; None
+        when ``head`` is not text or a byte that is not text comes first."""
+        if not all(b in PRINTABLE for b in head):
+            return None
+        line = bytearray(head)
+        limit = time.monotonic() + LINE_REST_S
+        while len(line) < LINE_MAX:
+            byte = self._s.read(1, max(limit - time.monotonic(), 0.0))
+            if not byte:
+                return None
+            line += byte
+            if byte == b"\n":
+                return bytes(line)
+            if byte[0] not in PRINTABLE and byte != b"\r":
+                return None
+        return None
 
     def _fail_text(self) -> str:
         """The line after a FailToken. At the menu, the stats trailer follows

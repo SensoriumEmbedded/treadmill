@@ -151,6 +151,32 @@ def test_the_reboot_rung_writes_a_board_waiting_alone_in_the_bootloader_unnamed(
     assert "named" not in calls[-1], "still running, or beside another waiting board: by --uid, as before"
 
 
+def test_the_reboot_hook_writes_its_lines_to_stderr(lab, monkeypatch, capsys):  # noqa: F811
+    """A sweep's --json record is its stdout, so the reboot's lines go to
+    stderr: a survey once read the flash's lines there as the start of a
+    step's record (the Kawari C64, registry 002b, 2026-12-13)."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import treadmill.firmware.flash as flash_mod
+
+    monkeypatch.setattr(flash_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(flash_mod, "waiting_alone", lambda uid: True)
+    monkeypatch.setattr(flash_mod, "flash", lambda info, uid, primary, log, **kw: log("flashing: node ...")
+                        or flash_mod.Flashed(info, "banner", 0.0, False))
+    _, stream = start_fake_board()
+    board = Board.open(load_station("s1"), link_factory=lambda: Link(stream))
+    try:
+        board.attach_recovery(SimpleNamespace(hex="hex", primary=Path(".")))
+        capsys.readouterr()
+        assert board.reboot_hook() == "banner"
+        out, err = capsys.readouterr()
+        assert out == "", out
+        assert "waits in the bootloader" in err and "flashing: node" in err
+    finally:
+        board.close()
+
+
 def test_open_holds_nothing_when_the_probe_fails(lab):  # noqa: F811
     _, stream = start_fake_board()
     stream.close()                                      # a port that opens, with nothing answering through it

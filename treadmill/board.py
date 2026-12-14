@@ -21,6 +21,7 @@ so the rung puts both back once the menu is up.
 
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -321,7 +322,10 @@ class Board:
         self.reconnect_hook = reconnect
         if firmware is not None and firmware.hex is not None and firmware.primary is not None:
             hex_info, primary = firmware.hex, firmware.primary
-            self.reboot_hook = lambda: relaunch(hex_info, uid, primary, hint)
+            # Diagnostics, so stderr: a sweep's --json record is its stdout, and a survey once read the
+            # flash's lines there as a step's record (the Kawari C64, registry 002b, 2026-12-13).
+            self.reboot_hook = lambda: relaunch(hex_info, uid, primary, hint,
+                                                log=lambda m: print(m, file=sys.stderr))
 
     def probe(self) -> None:
         """Which image and board answer, and the station's capabilities from

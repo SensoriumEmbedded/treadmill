@@ -44,6 +44,16 @@ def test_the_baseline_tier_runs_without_dma(pytester: pytest.Pytester, lab: Path
     assert not list((lab / "reports").rglob("xcheck.json")), "a cross-check ran with DMA masked"
 
 
+def test_the_menu_tests_skip_with_dma_masked_and_no_other_keys(pytester: pytest.Pytester, lab: Path):  # noqa: F811
+    """A TR+ with no keyboard board and no Ultimate: masking DMA leaves no
+    way to press keys, so the menu tests skip instead of failing to move."""
+    result = _run(pytester, lab, "--caps-mask", "dma,screen_dma", "-rs", "-k", "test_item_types or test_navigation")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("failed", 0) == 0 and outcomes.get("errors", 0) == 0, result.stdout.str()
+    assert outcomes.get("skipped", 0) >= 6, outcomes
+    assert "lacks keys_kernal" in result.stdout.str()
+
+
 def test_margin_fine_narrows_every_edge_with_three_samples(pytester: pytest.Pytester, lab: Path):  # noqa: F811
     import json
     result = _run(pytester, lab, "--margin-fine", "2", "-k",

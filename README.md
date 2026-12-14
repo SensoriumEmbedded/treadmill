@@ -138,7 +138,9 @@ What the suite does with it:
 
 - **Keys.** The `keys` fixture presses keys by DMA on a TR+ and through the
   keyboard board's matrix elsewhere, so the menu tests run on a plain TR;
-  `--caps-mask dma` sends a TR+'s keys through the keyboard board too.
+  `--caps-mask dma` sends a TR+'s keys through the keyboard board too,
+  and on a TR+ with no other keys takes `keys_kernal` with it, so the
+  key-driven tests skip.
   The `hw_keys` fixture is real keys on the matrix on any TR: holds by
   matrix position (`Matrix.RUN_STOP` and the rest in
   `treadmill/c64/keys.py`) and RESTORE, from the keyboard board, else from a

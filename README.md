@@ -367,8 +367,9 @@ the card and back (`transfer/`), a launched program (`launch/`), the menu's
 item-type marks and navigation (`menu/`), a debug build's timing knobs
 (`debug/`), a timing knob's margin (`sweep/`), IO handlers the host
 drives over USB (`handlers/`: TR BASIC's
-TPUT and TGET, which needs `--attended` until the test types its SYS
-through the keyboard board, and an ASID stream the C64's reads are logged
+TPUT and TGET, which needs `--attended` where the station has no real
+keys to type its SYS or no keyboard board `menu` output to press the
+TeensyROM menu button, and an ASID stream the C64's reads are logged
 against, which needs `pip install -e .[midi]`), and what the suite relies
 on the keyboard board or an Ultimate's REST for (`keyboard/`: real keys,
 holds and RESTORE, an external reset, the region switch). A test names what it needs

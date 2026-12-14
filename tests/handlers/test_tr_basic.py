@@ -7,9 +7,12 @@ While TR BASIC runs, the board ignores every host command, DMA included, and
 the launch path re-initializes the KERNAL and BASIC, so no hook set before
 it survives. The program (``tputecho.a``) goes in at $C000 by DMA, the "BASIC
 TR Command IO access only" item leaves BASIC at READY under the TR BASIC
-handler, and the person at the bench types SYS 49152 (``--attended``) until
-the keyboard board can. From then on the serial port carries only TPUT and
-TGET bytes, and the way back is the TeensyROM menu button.
+handler, and SYS 49152 starts it. From then on the serial port carries
+only TPUT and TGET bytes, and the way back is the TeensyROM menu button.
+The station's real keys type the SYS (a keyboard board's, else a C64
+Ultimate's REST), and a keyboard board with its menu output fitted presses
+the button; what a station cannot do, the person at the bench does
+(``--attended``).
 
 The burst is far faster than BASIC's TPUT: 13 cycles a byte against the
 firmware's 4 KB ring and its drain in the polling handler. Firmware that
@@ -32,9 +35,10 @@ import time
 
 import pytest
 
-from treadmill.session import fake_requested
+from treadmill.session import fake_requested, hw_keys_for
 
 ITEM = "/TeensyROM Specific/BASIC TR Command IO access only"
+SYS = b"SYS 49152\r"
 PAYLOAD_AT = 0xC000
 PREAMBLE = bytes([0xFE, 0xFD, 0xFC, 0xFB])
 BURST = 64 * 256                        # tputecho.a's BURST_PAGES
@@ -42,6 +46,7 @@ ECHO = 2048                             # inside TR BASIC's 4 KB TGET queue
 CMD_FLOOD = 0x01
 READY_S = 10.0                          # the item's launch, to BASIC's READY
 TYPE_S = 120.0                          # for the person to type SYS 49152
+KEYED_S = 10.0                          # SYS 49152 by the station's keys, to the preamble
 BURST_S = 30.0
 ECHO_S = 10.0
 FLOOD_SAMPLE = 4096
@@ -83,8 +88,13 @@ def _tell_operator(request: pytest.FixtureRequest, text: str) -> None:
 def test_tput_and_tget_then_the_menu_button(request: pytest.FixtureRequest, programs, artifacts):
     if fake_requested():
         pytest.skip("the fake board has no TR BASIC handler")
-    if not request.config.getoption("--attended"):
-        pytest.skip("needs --attended: someone types SYS 49152 and presses the TeensyROM menu button")
+    board = request.getfixturevalue("board")
+    keys = hw_keys_for(board)
+    button = board.kbd if board.station.has("tr_button") else None
+    person = (["types SYS 49152"] if keys is None else []) \
+        + (["presses the TeensyROM menu button"] if button is None else [])
+    if person and not request.config.getoption("--attended"):
+        pytest.skip(f"needs --attended: someone {' and '.join(person)}")
     board = request.getfixturevalue("at_menu")
     link, stream = board.link, board.link.stream
     payload = programs("tputecho").read_bytes()
@@ -93,10 +103,17 @@ def test_tput_and_tget_then_the_menu_button(request: pytest.FixtureRequest, prog
 
     link.launch(ITEM, "teensy")
     board.events.feed(stream.read_idle(READY_S, 1.0, READY_S))     # the handler line: the port is deaf now
-    _tell_operator(request, f"At the C64's READY prompt, type SYS 49152 and press RETURN "
-                            f"(waiting {TYPE_S:.0f} s).")
-    head = stream.read_until(PREAMBLE, TYPE_S)
-    assert head is not None, f"no preamble within {TYPE_S:.0f} s: was SYS 49152 typed at READY?"
+    if keys is not None:
+        # The menu's loader set up the KERNAL before it asked for the handler:
+        # keys typed from here reach BASIC.
+        keys.press(SYS)
+        wait = KEYED_S
+    else:
+        _tell_operator(request, f"At the C64's READY prompt, type SYS 49152 and press RETURN "
+                                f"(waiting {TYPE_S:.0f} s).")
+        wait = TYPE_S
+    head = stream.read_until(PREAMBLE, wait)
+    assert head is not None, f"no preamble within {wait:.0f} s: was SYS 49152 typed at READY?"
     board.events.feed(head[:-len(PREAMBLE)])
 
     burst = stream.read(BURST, BURST_S)
@@ -131,7 +148,10 @@ def test_tput_and_tget_then_the_menu_button(request: pytest.FixtureRequest, prog
     (artifacts / "host_away.json").write_text(json.dumps(away, indent=2), encoding="utf-8")
     assert len(again) == AFTER_SAMPLE and all(b & 0x80 for b in again), \
         f"the flood did not come back after the port was closed for {HOST_AWAY_S:.0f} s: {away}"
-    _tell_operator(request, f"Press the TeensyROM menu button now (waiting {BUTTON_S:.0f} s).")
+    if button is not None:
+        button.button("menu")
+    else:
+        _tell_operator(request, f"Press the TeensyROM menu button now (waiting {BUTTON_S:.0f} s).")
     # Drain the flood until it stops, so the link's commands afterwards do not
     # wade through it; only the board's own text (bit 7 clear) goes to the event log.
     deadline = time.monotonic() + BUTTON_S

@@ -245,6 +245,34 @@ def test_the_static_svgs_draw_a_row_per_machine_and_name_no_station_or_registry_
     assert all(s in drawn for s in (">release 150<", ">old wait<", "where the select read lands"))
 
 
+def test_a_long_label_ends_before_its_row_s_left_end():
+    """An SVG has no text metrics, so the label column is sized from the
+    labels: the release charts' shared row, "All machines, release, main
+    image, nS_RWnReady held", ran past a fixed 250 px into its left end's
+    "130 ✕ 134" (2026-12-13). Widths as Chrome measured Segoe UI: 5.95 px a
+    character at 12 px semibold, 5.25 at 11 px."""
+    import re
+    from treadmill.report import margin_map
+
+    def rec(standard, image, down, up, **extra):
+        r = _record(station="s24", commit="88f5c805aa", default=178, down=down, up=up)
+        r["machine"] = {"id": "24", "model": "C64C", "standard": standard, "c128": False}
+        r["firmware"] = {**r["firmware"], "image": image}
+        return {**r, **extra}
+
+    held = {"set": {"nS_RWnReady": 105}, "set_rule": margins.G2}
+    rs = [rec("PAL", "main", (134, 130), (250, 255), **held), rec("NTSC", "main", (132, 128), (240, 245), **held),
+          rec("PAL", "minimal", (135, None), (285, 286))]
+    svg = margin_map._window_chart("nS_PLAprop", rs, marks=[], builds={"88f5c805": "release"})
+    label = "All machines, release, main image, nS_RWnReady held"
+    shared = svg[svg.index(f">{label}<"):]
+    x, words = re.search(r'<text x="([\d.]+)" y="[\d.]+" fill="#222" font-size="11" text-anchor="end"[^>]*>(.*?)'
+                         r"</text>", shared).groups()
+    words = re.sub(r"<[^>]+>", "", words)
+    assert words == "130 ✕ 134"
+    assert len(label) * 5.95 + 4 < float(x) - len(words) * 5.25, "the label runs into the left end's numbers"
+
+
 def test_rows_take_the_station_s_public_name_and_builds_go_by_tag_or_commit(tmp_path: Path, monkeypatch, capsys):
     """A row is named by its station file's public_name and the standard,
     else by model and standard; a build that recorded no commit is picked

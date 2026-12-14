@@ -291,6 +291,14 @@ WIN_W, WIN_LABEL, WIN_ROW, KEY_ROW = 900, 250, 22, 17
 _HALO = ' paint-order="stroke" stroke="#fff" stroke-width="3"'       # legible over a line or a band
 
 
+def _label_end(row: Mapping) -> float:
+    """Where a row's label ends, estimated: an SVG has no text metrics.
+    Chrome measured Segoe UI at about 5.95 px a character for the shared
+    row's 12 px semibold and 5.25 for a machine row's 11 px; these leave
+    room for Helvetica, which runs wider."""
+    return len(row["name"]) * 6.5 if row.get("all") else 10 + len(row["name"]) * 5.8
+
+
 def _walked(record: Mapping, e: Mapping | None, way: str) -> bool:
     """A side the walk took away from the default: it failed somewhere, or
     its clean end lies past the default. A one-point check, or a side whose
@@ -432,7 +440,7 @@ def _window_chart(name: str, records: list[Mapping], *, marks: list[int], releas
     lo, hi = min(values), max(values)
     span = max(hi - lo, 20)
     lo, hi = lo - span * 0.03, hi + span * 0.03
-    x0, x1 = WIN_LABEL + 64, WIN_W - 64
+    x0, x1 = max([WIN_LABEL] + [_label_end(row) + 8 for row in rows]) + 64, WIN_W - 64
 
     def x(v: float) -> float:
         return x0 + (v - lo) / (hi - lo) * (x1 - x0)

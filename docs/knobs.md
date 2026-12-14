@@ -89,6 +89,9 @@ machine is clean at with the same probe (the same run's sweep of it, else one
 made first), or at 0 when it is clean all the way down: a machine can fail on
 the address read before the selects, as a C64 in NTSC does under the game at
 `nS_RWnReady` 63, and a hold below that fails `nS_PLAprop` at its default.
+A hold chosen that way names G2's rule in its record (`set_rule`), and
+`margins svg` counts the walk as `nS_PLAprop`'s own; the 0 held where no
+value of `nS_RWnReady` ran clean names none (the survey refuses that step).
 
 A side that walked to its limit and stayed clean has no edge: its record
 says `limit` with the value and gives no `margin`, and the table's `limit`
@@ -166,9 +169,10 @@ from the Phi2 rise, a section per firmware routine; then, collapsed, a row per
 record, its clean
 window and every value probed beneath it; `--mermaid` for a PR;
 `treadmill margins svg --out <folder>` a static SVG per knob for a public
-doc, a row per machine from its tightest ends and a row for the window the
-machines on the main image share, with `--release` and `--band` for the release value and an
-old wait's landing), and
+doc, a row per machine (its station file's `public_name`) from its tightest
+ends and a row for the window the machines on the main image share (a walk
+held by G2's rule counts, `--hold` counts older ones), with `--release` and
+`--band` for the release value and an old wait's landing), and
 `treadmill margins suggest --station <id> --commit <sha>`
 prints the `[margins]` floors to copy into the station file, from the records
 of the commit that ships only (and with `--port-setup`, of one port setup:
@@ -182,3 +186,8 @@ and when an edge stops short of its floor, and warns when an edge shrank
 against the newest earlier record of the same station, knob, edge and probes
 on another build.
 Sweeps under USB load are recorded but held to no floor.
+
+`treadmill survey --station <id> --fw ref=<ref>` runs these sweeps on one
+station unattended, by the methods above, with the cold pass during the
+warm-up and the soak, and lists the edges that moved since the station's
+last survey (README "Surveys").

@@ -84,7 +84,9 @@ To add one:
    the rig, the machine (a registry id from the validation tracker's
    `systems.csv`, named in `data/registry.toml`, or an inline `[machine]`
    table) and the board's chip id as its version banner prints it, plus a
-   `[keyboard]` table when the machine has a keyboard board (below). Name
+   `[keyboard]` table when the machine has a keyboard board (below), and the
+   `public_name` that names the machine in public charts (its registry id
+   and model, as "#24 C64C", never a pet name). Name
    stations descriptively (`rigA-sys29-trplus`); `treadmill stations` shows
    the capabilities each one has.
 3. `treadmill calibrate --station <id>` finds the text area in the picture
@@ -587,8 +589,12 @@ below the default `nS_RWnReady`, so it is swept with `nS_RWnReady` held low:
 `nS_RWnReady` where the address read fails first (the margin test's rule,
 `docs/knobs.md`).
 Such a record carries `set`, is compared only with records that set the
-same, and gives no floor. A spec past the limits is refused. `KSenseMode` is
-a mode, set with `tx`, not swept, and `td` leaves it where it was.
+same, and gives no floor. `--set-rule G2` says G2's rule chose the hold
+(`nS_PLAprop` swept with only `nS_RWnReady` set; the survey gives it, and
+the margin test records the same), and the record keeps it as `set_rule`, so
+`margins svg` counts the walk as `nS_PLAprop`'s own. A spec past the limits is refused.
+`KSenseMode` is a mode, set with `tx`, not swept, and `td` leaves it where
+it was.
 
 The TeensyROM cannot see its own read errors, so the probes are the C64's,
 in `treadmill/probes/`: `idread` launches an EasyFlash cartridge that reads
@@ -834,15 +840,24 @@ on the side ran clean, a green end where it ran clean to the knob's floor
 paler bar where the walk stopped before it found the side, and a hollow end
 on a side not walked. A last row draws the window the machines on the main
 image with no other knob set share: a side only where every one of them
-walked it, "fails at" where one failed there. Rows are labeled by machine model and standard only, adding
-the board, the knobs set, the build or the image where two rows would
-otherwise read the same (`--build 88f5c805=main` names a build).
+walked it, "fails at" where one failed there. A held walk counts as the
+swept knob's own when G2's rule chose the hold (`set_rule` in the record)
+or when `--hold nS_RWnReady=105` names the knob and value (the release
+candidate's holds, made before the rule was recorded): it joins its
+machine's row and the last row, which then names the knob held, and on the
+walk down its end stands over an unheld walk's, whose end there is the held
+knob's. Rows are labeled by the station file's `public_name` (as "#24 C64C")
+and the standard, else by machine model and standard, never by a station id,
+adding the board, the knobs set, the build or the image where two rows would
+otherwise read the same (`--build 88f5c805=main` names a build by its
+commit's first digits, `--build cand=release` by its banner tag, and several
+given one name are one build).
 `--release nS_PLAprop=178` draws the release value as a solid line,
 `--band "nS_RWnReady=135:147=old 135: the wait landed 135-147"` shades a
 span behind the rows, `--note KNOB=WORDS` puts a line under the title, and
 `--mark` draws a value under review as a dashed line. Point `--reports` (and
-`--commit`) at the records the chart is for; a later export writes over the
-files.
+`--commit` or `--tag`, a record of either) at the records the chart is for;
+a later export writes over the files.
 `treadmill margins import <run>...` turns runs of
 `scripts/2026-11-12-dmasetup-sweep.py` into records beside each run, the
 screen noise judged as the `noise` probe judges it, so PR #99's sweeps are
@@ -937,7 +952,8 @@ the default, `all`, adds the rest of `tests/sweep`'s cases for the other
 knobs. `nS_PLAprop`'s steps hold `nS_RWnReady` two above the lowest clean
 value the survey's own `nS_RWnReady` step found with the same probe (0 when
 it found no lower edge; refused when that step left no record or found no
-value at or below the default clean). `--only jobs-r,soak` runs the steps
+value at or below the default clean), G2's rule, which their records name
+(`--set-rule G2`). `--only jobs-r,soak` runs the steps
 named, without the `cold-`, `pal-` or `ntsc-` the dry run puts before them;
 a held step needs the step it holds from (`--only jobs-p,jobs-r`).
 `--allow-dirty` builds a `--fw path=` checkout with uncommitted changes.

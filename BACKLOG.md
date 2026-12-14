@@ -996,3 +996,15 @@ cost or a wart with a known, small fix.
    So `compare --warmup 20` waits to minute 20, then its first run or sweep
    step waits again until minute 30 (`treadmill/warmup.py`, `treadmill/cli.py`).
    Fix: the record carries the minutes, and `from_env()` uses them.
+88. **low** `treadmill/knobs.py` keeps PR #121's defaults. TeensyROM 0.9.1
+   sets `nS_RWnReady` 135, `nS_PLAprop` 178 and `nS_VICStart` 220, which
+   `docs/knobs.md` lists; `knobs.py` keeps 143, 150 and 215, and its
+   docstring still says main converts every pass. On a board a sweep and a
+   survey take the listing after `td`, and the margin map's cycle chart
+   uses them only for a knob with no record; the fake board reads them, so
+   its windows sit where #121's defaults put them. With the
+   release values in `knobs.py` on 2026-12-13, 17 of the fast tests failed
+   (`test_sweeps` 14, `test_knobs` 1, `test_dblsample` 2), some by the fake
+   board's behavior around the new defaults, not only their numbers; the
+   probe and offline tests were not tried. Fix: move the three defaults,
+   the fake's windows with them, and the tests.

@@ -1008,3 +1008,18 @@ cost or a wart with a known, small fix.
    board's behavior around the new defaults, not only their numbers; the
    probe and offline tests were not tried. Fix: move the three defaults,
    the fake's windows with them, and the tests.
+89. **medium** A C64 reset does not take the menu to the Teensy Mem root.
+   On a station that cannot press keys, `MenuDriver.ensure_root()`
+   (`treadmill/c64/menu.py`) resets the C64 and waits for the Teensy Mem
+   root, but the firmware's reset command brings the menu back in the
+   directory it was in: it goes to the root only after a remote launch
+   (`Source/Teensy/Teensy.ino` in TeensyROM), a source key or a Teensy
+   start. So a keyless station whose menu was left in a subfolder waits
+   out "the Teensy Mem root after a reset" and fails; the Settings driver,
+   the manufacturing test and `tests/menu/test_item_types.py` call it. The
+   fake menu's `reset()` (`selftest/fake_menu.py`) puts the path at "/"
+   every time, so no self-test sees it, and the same fake hid the menu-dma
+   probe's start from a subfolder until 2b090de. Fix: the fake's reset
+   keeps the source and the path unless the last launch was remote, and
+   `ensure_root()` without keys reaches the root by a remote launch and a
+   reset, or refuses with the directory it found, as the menu probe does.

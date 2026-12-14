@@ -381,6 +381,32 @@ def test_menu_dma_settles_while_the_menu_clock_ticks(fake_station):
     assert probe.sample("s221")[:3] == (0, 1, None)
 
 
+def test_the_menu_probe_starts_from_the_teensy_mem_root(fake_station, monkeypatch):
+    """A C64 reset keeps the menu's directory: the menu sat in /TeensyROM
+    Specific through a survey's menu-dma steps (the Kawari C64, registry
+    002b, 2026-12-13), and the probe's golden is the Teensy Mem root."""
+    fake, board = fake_station
+    menu, reset = fake.menu, fake.menu.reset
+
+    def c64_reset():
+        source, path = menu.source, menu.path
+        reset()
+        menu.source, menu.path = source, path
+        menu.render()
+    monkeypatch.setattr(menu, "reset", c64_reset)
+    menu.path = "/TeensyROM Specific"
+    menu.render()
+    screen = ScreenChannel(board.link, None, None, None, dma_allowed=board.dma_allowed)
+    probe = MenuProbe(board, screen, Golden.load(ROOT_GOLDEN), by_dma=True)
+    probe.setup()
+    assert probe.sample("s221")[:3] == (0, 1, None)
+    menu.path = "/TeensyROM Specific"
+    menu.render()
+    board.mask({"keys_kernal"})
+    with pytest.raises(SweepError, match="TeensyROM Specific, not the Teensy Mem root .* cannot press keys"):
+        MenuProbe(board, screen, Golden.load(ROOT_GOLDEN), by_dma=True).setup()
+
+
 def test_dmasetup_holds_the_release_and_the_latch_and_reads_at_the_defaults(fake_station):
     fake, board = fake_station
     dbg = DebugCommands(board.link, {"Dbg_SerTimChg"})

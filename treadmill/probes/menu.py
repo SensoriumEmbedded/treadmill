@@ -6,9 +6,11 @@ import time
 from pathlib import Path
 
 from treadmill.board import Board
+from treadmill.c64.menu import SOURCES
 from treadmill.link import LinkError, TransportError
 from treadmill.observe.channels import ScreenChannel, ScreenError
 from treadmill.observe.golden import Golden, compare, save_golden
+from treadmill.session import menu_for
 from treadmill.sweeps import Sample, Setting, SweepError, at_defaults
 
 MENU_BOOT_S = 20.0                # a knob that breaks the menu program never boots: do not wait the station's minute
@@ -50,6 +52,15 @@ class MenuProbe:
         if not self.screen.has_video and not self.board.dma_allowed():
             raise SweepError("the menu probe cannot read the screen: the station has no video channel "
                              "(capture, calibration and glyph bank) and no DMA")
+        # A C64 reset keeps the menu's directory, and the golden is the Teensy Mem root: the menu sat in
+        # /TeensyROM Specific through a survey's menu-dma steps (the Kawari C64, registry 002b, 2026-12-13).
+        menu = menu_for(self.board, self.screen)
+        listing = menu.read(exact=self.by_dma)
+        if listing.source != SOURCES["teensy"] or not listing.is_root:
+            if not menu.can_navigate:
+                raise SweepError(f"the menu shows {listing.source} {listing.path}, not the Teensy Mem root its "
+                                 "golden is, and the station cannot press keys to get there")
+            menu.select_source("teensy")
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
         self.board.reset()

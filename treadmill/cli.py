@@ -491,8 +491,10 @@ def cmd_survey(args: argparse.Namespace) -> int:
     for line in lines:
         log(line)
     if warm.how == wu.RELAY:
-        log(f"[survey] {datetime.now():%H:%M} switching the mains on through the relay")
-        wu.switch_on(args.station)
+        # The station check's open switches them on, then waits for the TR+ on USB and rides MinimalBoot's hand-over
+        # to the main image. Opened straight after a switch-on here, it lost the board in that hand-over ("the
+        # connection to the board closed", the Kawari C64, registry 002b, 2026-12-13).
+        log(f"[survey] {datetime.now():%H:%M} the station check switches the mains on through the relay")
     wu.hand_on(warm)
     folder = sv.folder_for(args.reports, args.station)
     code = sv.run(station, make, folder, reports=args.reports, warmup=warm, preflight=pre, log=log)

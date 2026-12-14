@@ -354,3 +354,28 @@ def test_the_dry_run_and_the_command_against_the_fake_board(lab: Path, capsys): 
     default = record["default"]
     assert [p["value"] for p in record["points"]] == [default, default - 120, 0], "d counted from the board's td"
     assert record["probes"] == ["menu-dma"] and record["spec"]["repeat"] == 4
+
+
+def test_the_survey_leaves_mains_that_are_off_to_its_station_check(lab: Path, monkeypatch, capsys):  # noqa: F811
+    """Switched on here, the TR+ was opened at once by the station check, in
+    MinimalBoot, which then starts the main image with its USB gone: "the
+    connection to the board closed", exit 4, nothing run (the Kawari C64,
+    registry 002b, 2026-12-13). The station check's open switches a latched
+    channel on and rides that hand-over, so the survey leaves the mains to it."""
+    from treadmill import cli
+    from treadmill import warmup
+    switched, ran = [], []
+    monkeypatch.setattr(warmup, "relay_is_off", lambda station: True)
+    monkeypatch.setattr(warmup, "switch_on", switched.append)
+    monkeypatch.setattr(cli, "_resolve_ref", lambda station, ref: "0123456789")
+    monkeypatch.setattr(sv, "folder_for", lambda reports, station: lab / "survey")
+
+    def run(station, make, folder, **kw):
+        ran.append((kw["warmup"].how, list(switched)))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / sv.RECORD).write_text(json.dumps({"steps": []}), encoding="utf-8")
+        return EXIT_OK
+    monkeypatch.setattr(sv, "run", run)
+    assert main(["survey", "--station", "s1", "--fw", "ref=main", "--json"]) == EXIT_OK
+    assert ran == [(warmup.RELAY, [])] and switched == [], "the survey switched the mains on before its station check"
+    assert "the station check switches the mains on" in capsys.readouterr().err

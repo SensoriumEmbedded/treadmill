@@ -10,12 +10,13 @@ its default before the bus path it times goes wrong; the tests under
 
 `treadmill/knobs.py` is the table this page describes, and
 `selftest/test_knobs.py` checks its letters, names and digits against the
-configured checkout. The defaults below are TeensyROM PR #121's, whose
-waits convert to Teensy cycles once before they spin; main's
-(`Source/Teensy/MinimalBoot/Common/Common_Defs.h`) convert on every pass, end
-up to 12 ns late, and are up to 8 ns lower (135, 220, 210 and 365 for
-`nS_RWnReady`, `nS_DataSetup`, `nS_VICStart` and `nS_VICDHold`). On a board
-the listing after `td` is the authority. The firmware's
+configured checkout. The defaults below are TeensyROM 0.9.1's
+(`Source/Teensy/MinimalBoot/Common/Common_Defs.h`, and per standard
+`SetVideoStdDMATiming()` in `IOHandlers.h`), whose waits convert to Teensy
+cycles once before they spin. `knobs.py` keeps PR #121's for the fake board
+and the self-tests built on it: `nS_RWnReady` 143, `nS_PLAprop` 150 and
+`nS_VICStart` 215, the rest as below. On a board the listing after `td` is
+the authority. The firmware's
 `docs/Architecture/DMA-Phi2-Timing.md` explains the DMA cycle these knobs
 time, and `docs/Architecture/Constraints.md` why the PHI2 path cannot grow.
 
@@ -28,11 +29,11 @@ second latch `DMAByte()` takes at `nS_DMASetup`.
 | Variable (command) | Digits, unit | Images | Board | What it times | PAL | NTSC | NTSC C128 |
 |---|---|---|---|---|---|---|---|
 | `nS_MaxAdj` (tm) | 4, ns | main, minimal | both | ISR entry: an interrupt this long after the last is late, and the count is pulled back by the excess | 1030 | 993 | 993 |
-| `nS_RWnReady` (tr) | 3, ns | main, minimal | both | from rise: read address and R/W | 143 | 143 | 143 |
-| `nS_PLAprop` (tp) | 3, ns | main, minimal | both | from rise: read ROML/ROMH/IO1/IO2, then drive the byte or call the IO handler | 150 | 150 | 150 |
+| `nS_RWnReady` (tr) | 3, ns | main, minimal | both | from rise: read address and R/W | 135 | 135 | 135 |
+| `nS_PLAprop` (tp) | 3, ns | main, minimal | both | from rise: read ROML/ROMH/IO1/IO2, then drive the byte or call the IO handler | 178 | 178 | 178 |
 | `nS_DataSetup` (ts) | 3, ns | main, minimal | both | from rise: latch a C64 write to a TR-served address | 221 | 221 | 221 |
 | `nS_DataHold` (th) | 3, ns | main, minimal | both | from rise: release a TR-driven read | 390 | 390 | 390 |
-| `nS_VICStart` (tv) | 3, ns | main, minimal | both | from fall: sample address and ROMH in a VIC cycle (Ultimax images) | 215 | 215 | 215 |
+| `nS_VICStart` (tv) | 3, ns | main, minimal | both | from fall: sample address and ROMH in a VIC cycle (Ultimax images) | 220 | 220 | 220 |
 | `nS_VICDHold` (ti) | 3, ns | main | both | from fall: release a VIC-cycle ROMH drive | 370 | 370 | 370 |
 | `nS_DMAAssert` (ta) | 3, ns | main | TR+ | from fall: assert /DMA | 40 | 40 | 40 |
 | `nS_DMABAWait` (tb) | 3, ns | main | TR+ | from fall: sample BA, steal the cycle or skip it | 200 | 200 | 200 |
@@ -79,7 +80,7 @@ value on the way. `--free` moves it alone; `--grid` maps it against
 
 `--set KNOB=VALUE` holds any other knob at a value of its own for the whole
 sweep, and the limits above follow it. `nS_PLAprop`'s lower edge needs it: at
-the default `nS_RWnReady` (143) the address read already lands where the
+the default `nS_RWnReady` (135) the address read already lands where the
 selects are read, so the walk stops there; with `--set nS_RWnReady=0` it goes
 down to 0. A record made that way carries `set`, is compared only with
 records that set the same, and gives no floor. `test_cpu_margins.py` sweeps

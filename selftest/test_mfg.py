@@ -28,7 +28,7 @@ from treadmill.c64.screen import (
     CHARSET_LOWER_UPPER, COLOR_RAM, SCREEN_BYTES, SCREEN_RAM_DEFAULT, VIC_BORDER, screen_rows,
 )
 from treadmill.cli import EXIT_FAILED, EXIT_OK, main
-from treadmill.firmware.hexinfo import MAIN_BASE, encode_hex, inspect_hex
+from treadmill.firmware.hexinfo import EPC_STATUS_MARK, MAIN_BASE, XPT_STATUS_MARK, encode_hex, inspect_hex
 from treadmill import mfg
 from treadmill.link.banner import parse_banner
 from treadmill.link.transport import ByteStream
@@ -36,7 +36,7 @@ from treadmill.link.trlink import DRAIN_S, Link
 from treadmill.mfg import (
     CSV_FIELDS, CIA1_ICR, EPC_EARLY_PRESS, EPC_ENDED, FAIL, HELLO, IGETIN, INSTRUCTIONS, LAUNCHED, NO_KEY, NOT_RUN, PASS, RED, RESET_BUTTON,
     SET_STANDARD,
-    SID, BoardLog, BoardRecord, Console, Ctx, MfgProfile, RealBench, StepFailed, hold_epc_prompt,
+    SID, BoardLog, BoardRecord, Console, Ctx, MfgProfile, RealBench, StepFailed, VideoKit, hold_epc_prompt,
     _ntp_stamp, arrival, clock_delta, clock_problem, ntp_offset, pc_clock_offset, utc_at,
     ReuView, compare_sd, epc_reason, firmware_problems, reu_verdict, reu_view, run_session, sd_snapshot,
     package_golden_text, package_rows, same_host, sout_cause, xpt_reason, xpt_serial,
@@ -52,9 +52,11 @@ BANNER = "  FW: {v}\r\n      {d}, {t}\r\n  Teensy: 816MHz 50.0C  UID: 1\r\n  C64
 
 
 def _hex(path: Path, version: str = "TeensyROM+ v0.9", date: str = "Oct 30 2026", time_: str = "10:00:00",
-         host: bytes | None = None) -> Path:
+         host: bytes | None = None, status_lines: bool = False) -> Path:
     pad = b"\x00" * 8
     image = (pad + version.encode() + b"\x00" + pad + date.encode() + b"\x00" + pad + time_.encode() + b"\x00" + pad)
+    if status_lines:
+        image += EPC_STATUS_MARK + b"\n\x00" + XPT_STATUS_MARK + b"PASS\n\x00" + pad
     text = encode_hex(MAIN_BASE, image)
     path.write_text(with_host(text, host) if host is not None else text)
     return path
@@ -67,9 +69,9 @@ def _page(packages=FAKE_PACKAGES) -> list[str]:
     return rows
 
 
-def _profile(folder: Path, extra: str = "") -> Path:
+def _profile(folder: Path, extra: str = "", status_lines: bool = False) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    _hex(folder / "factory.hex")
+    _hex(folder / "factory.hex", status_lines=status_lines)
     (folder / "vms_packages.screen.txt").write_text(package_golden_text(_page()), encoding="utf-8")
     (folder / "sd_root.json").write_text(json.dumps({"entries": SD_ROOT}), encoding="utf-8")
     path = folder / "trplus.toml"
@@ -798,6 +800,38 @@ def test_keys_lost_frames_and_an_early_expansion_port_fail(lab: Path, monkeypatc
     assert [r["failed_step"] for r in rows] == ["External Ports"] * 4 + ["Expansion Port"]
     assert [(r["led_ethernet"], r["led_tr"]) for r in rows[:4]] == [("y", "n"), ("", ""), ("y", "n"), ("y", "n")]
     assert lost and all(r["c64_marked"] == "yes" for r in rows)
+
+
+def test_the_port_tests_own_lines_stand_in_for_video(lab: Path, monkeypatch):  # noqa: F811
+    """Firmware whose port tests send their own lines, on a station with no
+    video at all:
+    1. A port that fails is failed on its line, with the reason the screen
+       shows, not run out as a button that was not detected.
+    2. The operator is told to press once MENU is awaited, not at launch,
+       so a slow Ethernet init does not take the press early. The board
+       passes both port tests and stops at the REU checker, which needs video.
+    3. An Expansion Port pass whose Teensy half stops at its address test
+       fails at once, naming the stage.
+    4. A press made early anyway is still named, though the MENU wait's
+       line follows the messages it dropped."""
+    monkeypatch.setattr(mfg, "NO_VIDEO_SETTLE_S", 0.2)
+    profile = MfgProfile.load(_profile(lab / "mfg", status_lines=True))
+    console, _ = _console()
+    bench = FakeBench(console, boards=[{"status_lines": True, "epc_fail": "usb"},
+                                       {"status_lines": True, "epc_prompt_after_s": 1.5},
+                                       {"status_lines": True, "xpt_early_fail_pass": 1},
+                                       {"status_lines": True, "epc_press_early": True}])
+    run_session(load_station("s1"), profile, bench, console, VideoKit(None, None, None), RunDir(lab / "reports"),
+                boards=4, log=lambda m: None)
+    rows = _rows(profile.log)
+    assert [r["failed_step"] for r in rows] == ["External Ports", "REU", "Expansion Port", "External Ports"]
+    assert rows[3]["reason"] == EPC_EARLY_PRESS
+    assert rows[0]["reason"] == "Could not init USB"
+    assert rows[1]["external_ports"] == PASS and rows[1]["expansion_port"] == PASS
+    assert rows[1]["reason"] == "the REU checker's verdict needs the video channel"
+    assert rows[2]["reason"] == "pass 1: Miscompare at $0010: Exp $04, Rd $00 (Walking ones address Test)"
+    waits = [json.loads((Path(r["evidence"]) / "result.json").read_text(encoding="utf-8"))["waits"] for r in rows]
+    assert waits[1]["epc_prompt"] >= 1.5 and waits[2]["xpt1_lines"] < 2
 
 
 def test_this_pcs_clock_is_measured_for_each_board(lab: Path, monkeypatch):  # noqa: F811

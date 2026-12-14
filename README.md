@@ -1073,7 +1073,12 @@ and with it the REU's size):
    by then), counted while video reads frames that show no prompt; with
    every frame lost, `epc_timeout_s` is added. `epc_timeout_s` (180 s)
    starts when video shows the prompt. A C64 whose jiffy clock stands
-   still for 1 s under the LED questions fails then.
+   still for 1 s under the LED questions fails then. Firmware that sends
+   the test's own serial lines (found in the factory hex; 0.9 sends none)
+   says when MENU is awaited and why a port failed: with or without video,
+   the operator is asked and `epc_timeout_s` starts at that line, the
+   board's part is 45 s from the launch, and a failed port fails the board
+   at once with its reason.
 5. External reset: the station's keyboard board pulses the C64's /RESET
    when its reset output is fitted; otherwise, or when it does not answer
    (with a warning saying why), the operator presses the C64's reset
@@ -1084,7 +1089,9 @@ and with it the REU's size):
    `reset_timeout_s`.
 6. Expansion Port: the built-in test passes `xpt_passes` times. A pass that
    stops at its address tests, which report on screen only, fails on the
-   screen's reason as soon as its prompt shows. A C64 that stops mid-test
+   screen's reason as soon as its prompt shows. Firmware that ends the
+   Teensy's half with its own serial line ends the wait on that line, with
+   or without video, and a fail names the stage it stopped in. A C64 that stops mid-test
    fails the pass as serial shows it: the TR+'s `Sout Timeout!` (a message
    the C64 did not take), or one line 50 times in a row (a loop, such as
    `?Stat: c3` from a C64 writing a status the TR+ does not know, named in

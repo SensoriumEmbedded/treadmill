@@ -264,6 +264,9 @@ class FakeBoard:
     boot_polls: int = 0                  # how many version polls say "in progress" after a reset
     booting_for: int = 0
     startup_sid: bool = False            # the menu's startup SID, loaded partway through a boot, still to report
+    # Printed once in front of the next command's reply: loop() serving BtnPressed (a Settings exit,
+    # a MENU press) between a command's arrival and its reply (seen on the bench, ahead of a DMA read's Ack).
+    text_before_reply: str = ""
     heartbeat: bool = False              # a launched hello.a is ticking its bottom-right cell
     flooding: bool = False               # a line printed in a loop (flood())
     dma_bit_once: tuple = ()             # screen cells the next DMA read of the screen returns with bit 1 low
@@ -773,6 +776,9 @@ class FakeBoard:
                 # command after a reset can find it in front of its reply (seen on the bench).
                 self.startup_sid = False
                 end.write(board_reply(GOOD_SID))
+            if self.text_before_reply:
+                text, self.text_before_reply = self.text_before_reply, ""
+                end.write(text.encode("latin-1"))
             if handler is None:
                 end.write(f"Unk cmd: 0x{value:04x}\n".encode("latin-1"))
                 continue

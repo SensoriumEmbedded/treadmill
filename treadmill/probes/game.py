@@ -54,6 +54,12 @@ its edge has silenced a TR+, BACKLOG 39 and 59), and the station's
 recovery ladder brings it back, through the mains relay where that is the
 only way. That makes it the probe that may walk ``nS_VICDHold`` past its
 cap (``Sweep(past_cap=True)``).
+
+A reset back to the menu from the game can leave the TeensyROM at "Boot: in
+progress" for good, with the C64 at a BASIC warm start: a C128 in 64 mode
+(#29) does it now and then, at the defaults, and a second reset brings the
+menu back. The probe takes that one more reset, logs it and
+counts it in ``boot_resets``; a menu still not up after it stops the sweep.
 """
 
 from __future__ import annotations
@@ -66,6 +72,8 @@ import numpy as np
 
 from treadmill.board import Board
 from treadmill.knobs import parse_listing
+from treadmill.link import LinkError, TransportError
+from treadmill.link.state import MENU_BOOTING
 from treadmill.observe.calibrate import Calibration
 from treadmill.observe.capture import FrameSource
 from treadmill.errors import TreadmillError
@@ -165,6 +173,7 @@ class GameProbe:
         self.sheets: list[str] = []
         self.silenced = 0             # samples in which the board stopped answering
         self.retaken = 0              # samples taken again for too few crops on the page
+        self.boot_resets = 0          # second resets for a menu stuck at "Boot: in progress"
 
     @property
     def listens(self) -> bool:
@@ -227,11 +236,29 @@ class GameProbe:
             time.sleep(0.25)
         return None
 
+    def _to_menu(self) -> None:
+        """The C64 reset to the menu, with one more reset for a menu stuck booting."""
+        self.board.reset()
+        try:
+            self.board.wait_for_menu()
+        except LinkError:
+            if not self._booting():
+                raise
+            self.boot_resets += 1
+            self.log('[sweep] game: the menu stuck at "Boot: in progress" after the reset; resetting once more')
+            self.board.reset()
+            self.board.wait_for_menu()
+
+    def _booting(self) -> bool:
+        try:
+            return self.board.state().kind == MENU_BOOTING
+        except (LinkError, TransportError):
+            return False
+
     def _launch(self) -> None:
         """A fresh launch, ready, and the reference taken on the page: all at the defaults."""
         for attempt in (1, 2):
-            self.board.reset()
-            self.board.wait_for_menu()
+            self._to_menu()
             self.board.link.launch(self.remote, self.drive)
             self.launches += 1
             self.ready_after = self._ready()
@@ -272,8 +299,7 @@ class GameProbe:
         silence the board before a listing hears it."""
         if self.listens:
             with at_defaults(setting, always=True):
-                self.board.reset()
-                self.board.wait_for_menu()
+                self._to_menu()
 
     def setup(self) -> None:
         if self.video is None or self.calibration is None:
@@ -352,12 +378,12 @@ class GameProbe:
 
     def teardown(self) -> None:
         self.reference, self.fresh, self.pending = None, False, None
-        self.board.reset()
-        self.board.wait_for_menu()
+        self._to_menu()
 
     def info(self) -> dict:
         return {"game": self.remote if self.local is None else self.local.name, "view": "ship" if self.lander
                 else "text area", "crops": self.crops, "every": self.every, "ref_crops": self.ref_crops,
                 "ref_every": self.ref_every, "launches": self.launches, "ready_after": self.ready_after,
                 "levels": LEVELS, "margin": MARGIN, "wrong_min": WRONG_MIN, "wrong_x": WRONG_X,
-                "sheets": self.sheets, "listens": self.listens, "silenced": self.silenced, "retaken": self.retaken}
+                "sheets": self.sheets, "listens": self.listens, "silenced": self.silenced, "retaken": self.retaken,
+                "boot_resets": self.boot_resets}

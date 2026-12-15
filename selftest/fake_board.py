@@ -1032,6 +1032,10 @@ class FakeBoard:
             self.usb_restart()
         self.flooding = False            # the C64's reset ends what it was looping on
         self.booting_for = self.boot_polls
+        if self.busy and self.faults.get("stuck_boots"):
+            # A C128 in 64 mode after Jupiter Lander: "Boot: in progress" until the next reset.
+            self.faults["stuck_boots"] -= 1
+            self.booting_for = 1 << 30
         self.startup_sid = True
         self.busy = False
         self.heartbeat = False

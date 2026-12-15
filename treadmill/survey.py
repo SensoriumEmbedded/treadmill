@@ -110,8 +110,10 @@ REST: tuple[Plan, ...] = (
     Plan("cpu-rest", ("--tests", f"{CPU}[nS_MaxAdj]", "--tests", f"{CPU}[nS_MaxAdj-usbload]",
                       "--tests", f"{CPU}[nS_DataHold]"), "run", 15,
          "nS_MaxAdj (idread; up under USB load) and nS_DataHold (idread; up with noise)"),
+    # The four took 80 min on #24 (a C64C in PAL); on #29 (a C128 in NTSC) nS_DMABAWait alone took 77, clean
+    # to both limits in every pass, and 30 min (its timeout 90) cut the other three.
     Plan("dma", tuple(a for k in ("nS_DMABAWait", "nS_DMASetup", "nS_DMADataHold", "nS_DMADataSetup")
-                      for a in ("--tests", f"{DMA}[{k}]")), "run", 30,
+                      for a in ("--tests", f"{DMA}[{k}]")), "run", 100,
          "nS_DMABAWait, nS_DMASetup (sums held), nS_DMADataHold, nS_DMADataSetup: zpattern, reuloop, noise",
          ("dma",)),
     Plan("kernal", ("--tests", "tests/sweep/test_kernal_margins.py"), "run", 10,

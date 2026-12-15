@@ -373,7 +373,8 @@ against, which needs `pip install -e .[midi]`), and what the suite relies
 on the keyboard board or an Ultimate's REST for (`keyboard/`: real keys,
 holds and RESTORE, an external reset, the region switch), and cartridge
 images the C64 checks bank for bank (`cartridges/`: EasyFlash images of
-2 MB and 4 MB under MinimalBoot). A test names what it needs
+2 MB and 4 MB under MinimalBoot, and a C128 cartridge in 128 mode, GO64
+after it, and a layout the firmware refuses). A test names what it needs
 (`@pytest.mark.needs("keys_kernal")`, `needs_fw("Dbg_SerTimChg")`) and skips with the reason when the station or the
 build lacks it; `--caps-mask dma,keys_kernal` takes capabilities away to prove
 the plain-TR tier on a richer station, and `--fw-defines` names the defines a

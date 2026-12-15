@@ -35,8 +35,9 @@ from treadmill.report import (
     RunDir, describe_board, describe_station, host_record, render_report, write_board_artifacts,
 )
 from treadmill.session import (  # noqa: F401
-    FAKE_ENV, dbg_for, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate, guard_settings,
-    hw_keys_for, keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
+    FAKE_ENV, dbg_for, fake_board_options, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate,
+    guard_settings, hw_keys_for, keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video,
+    picture_ok,
 )
 from treadmill.station.u64settings import SettingsDrift, set_kernal
 from treadmill.station.power import PowerUnavailable
@@ -287,7 +288,8 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     factory = kbd_factory = power_factory = ultimate = None
     if fake_requested():
         from selftest.fake_board import start_fake_board
-        fake, stream = start_fake_board(debug_defines=set(firmware.defines))   # the build the run claims
+        fake, stream = start_fake_board(debug_defines=set(firmware.defines),   # the build the run claims
+                                        **fake_board_options(station))
         factory = lambda: Link(stream)  # noqa: E731
         kbd_factory = fake_keyboard(station, fake)
         ultimate = fake_ultimate(station, fake)

@@ -1,0 +1,77 @@
+; c128cart.a: a C128 function ROM as a "C128 CARTRIDGE" .crt, ROML 16 KB at
+; $8000 and ROMH 16 KB at $C000 (PR #59's layout), for the C128 cartridge test.
+; At reset the C128 KERNAL polls the external function ROM at $8000 and $C000
+; for "CBM" at offset 7 and keeps the ID byte at offset 6 (POLL, $E26B in
+; 318020-05). An ID of 1 is called there, before IOINIT and CINT, with no
+; screen yet; any other ID is called by PHOENIX ($F867), which BASIC 7.0's
+; cold start runs once its banner is up, with ext ROM at $8000-$FFFF and I/O.
+; So with ID 2 the ROM prints one line through CHROUT and returns, and BASIC
+; goes on to READY in 128 mode.
+; The line's first half comes from ROML's upper 8 KB and its second half from
+; ROMH's upper 8 KB, so an 8 KB mask on either half prints "8k?" instead of
+; "16k". With A000, the ROML half alone as two 8 KB chips at $8000 and $A000:
+; a C64-style 16 KB layout the firmware must refuse in a C128 .crt.
+
+CHROUT = $ffd2
+MMUCR = $ff00                       ; the MMU's configuration register, seen in every configuration
+SYSTEM_KERNAL = $0a                 ; I/O, RAM 0, ext ROM at $8000, the KERNAL at $C000
+COPY = $1300                        ; free RAM under BASIC's program area: ROMH's half, read before the KERNAL is in
+BORDER = $d020
+BACKGROUND = $d021
+BLACK = 0
+ID = 2
+
+!ifndef A000 { A000 = 0 }
+
+* = $8000
+    jmp cold                        ; cold start: PHOENIX calls offset 0
+    jmp warm
+    !byte ID
+    !text "CBM"                     ; raw ASCII: POLL compares it with $43 $42 $4D
+
+cold:
+    ldx #$00
+-   lda romh_half,x
+    sta COPY,x
+    beq +
+    inx
+    bne -
++   lda #SYSTEM_KERNAL
+    sta MMUCR
+    lda #BLACK                      ; the video reader garbled 128 mode's light green on dark gray (#29, S-Video);
+    sta BORDER                      ; on black it reads the menu's light green
+    sta BACKGROUND
+    ldx #$00
+-   lda roml_half,x
+    beq +
+    jsr CHROUT                      ; keeps X: the editor's print pushes and pulls A, X and Y
+    inx
+    bne -
++   ldx #$00
+-   lda COPY,x
+    beq +
+    jsr CHROUT
+    inx
+    bne -
++   lda #$0d
+    jsr CHROUT
+warm:
+    rts                             ; JSRFAR, in RAM, puts the configuration back
+
+    !fill $9000 - *, $ff
+    !pet "treadmill c128 roml 8k?", 0    ; what $B000 reads under an 8 KB mask
+    !fill $b000 - *, $ff
+roml_half:
+    !pet "treadmill c128 roml 16k", 0
+    !fill $c000 - *, $ff
+
+!if A000 = 0 {
+    !fill $d000 - *, $ff            ; I/O covers $D000-$DFFF, but an 8 KB mask serves this for $F000
+    !pet " romh 8k?", 0
+    !fill $f000 - *, $ff
+romh_half:
+    !pet " romh 16k", 0
+    !fill $10000 - *, $ff
+} else {
+romh_half = roml_half               ; the firmware refuses this layout, so it never runs
+}

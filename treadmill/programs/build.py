@@ -44,9 +44,12 @@ PAYLOADS = {
     "menuread": ("menuread.a", {}, 0xC000),
 }
 
+CHIP_SIZE = 0x2000
+CRT_SIGNATURE = b"C64 CARTRIDGE   "
+
 
 class Cartridge(NamedTuple):
-    """8 KB chips assembled back to back, wrapped as a .crt."""
+    """Chips assembled back to back, wrapped as a .crt."""
     source: str
     defines: dict[str, int]
     hardware: int                   # the CRT hardware type
@@ -54,11 +57,14 @@ class Cartridge(NamedTuple):
     loads: tuple[int, ...]          # each chip's load address, in the order assembled
     lines: tuple[int, int]          # (EXROM, GAME) as the header gives them
     banks: tuple[int, ...] = ()     # each chip's bank; all 0 when empty
+    chip_size: int = CHIP_SIZE      # every chip's size
+    signature: bytes = CRT_SIGNATURE
 
 
 # An EasyFlash image's header names Ultimax mode and its ROMH chips load at $A000.
 CRT_EASYFLASH = 32
 CRT_NORMAL = 0
+CRT_SIGNATURE_C128 = b"C128 CARTRIDGE  "
 CARTRIDGES = {
     # Bank 1 has a ROML only: the loop alternates the bank through $DE00 in 8K mode.
     "idread": Cartridge("idread.a", {}, CRT_EASYFLASH, "TREADMILL IDREAD", (0x8000, 0xA000, 0x8000), (1, 0),
@@ -73,6 +79,12 @@ CARTRIDGES = {
     # Bank 0 of a 2 MB EasyFlash image; treadmill.programs.easyflash adds the other banks.
     "efbanks": Cartridge("efbanks.a", {"LAST": 127, "LOOPFROM": 0, "ALIAS": 1}, CRT_EASYFLASH, "TREADMILL EFBANKS",
                          (0x8000, 0xA000), (1, 0)),
+    # A C128 function ROM to the CRT spec (PR #59): 16 KB at $8000 and 16 KB at $C000, generic hardware.
+    "c128cart": Cartridge("c128cart.a", {}, CRT_NORMAL, "TREADMILL C128 CART", (0x8000, 0xC000), (1, 1),
+                          chip_size=0x4000, signature=CRT_SIGNATURE_C128),
+    # Its ROML as a C64 16 KB cartridge lays it out, 8 KB at $8000 and $A000: no C128 layout.
+    "c128cart-a000": Cartridge("c128cart.a", {"A000": 1}, CRT_NORMAL, "TREADMILL C128 A000", (0x8000, 0xA000),
+                               (1, 1), signature=CRT_SIGNATURE_C128),
 }
 # The sparse grid allcodes.a draws: cell i of page p shows code p * 228 + i.
 SPARSE_ROWS, SPARSE_COLS, SPARSE_CELLS = 12, 19, 228
@@ -93,8 +105,6 @@ def sparse_pages() -> list[tuple[list[int], list[int]]]:
     return pages
 ACME_ENV = "TREADMILL_ACME"
 PRG_LOAD = 0x0801
-CHIP_SIZE = 0x2000
-CRT_SIGNATURE = b"C64 CARTRIDGE   "
 CRT_HEADER = 0x40
 
 
@@ -118,20 +128,20 @@ def find_acme(primary: Path | None = None) -> Path | None:
 
 
 def crt_image(rom: bytes, name: str, hardware: int, loads: tuple[int, ...], lines: tuple[int, int],
-              banks: tuple[int, ...] = ()) -> bytes:
-    """A .crt file: the 64-byte header (version 1.0, ``lines`` as EXROM and
-    GAME) and one CHIP packet per 8 KB of ``rom``, loading at ``loads`` in
-    order, in ``banks`` (all bank 0 when empty). The format's multi-byte
-    fields are big-endian."""
-    if len(rom) != CHIP_SIZE * len(loads):
-        raise AssembleError(f"{len(loads)} chip(s) are {CHIP_SIZE * len(loads)} bytes, not {len(rom)}")
+              banks: tuple[int, ...] = (), chip_size: int = CHIP_SIZE, signature: bytes = CRT_SIGNATURE) -> bytes:
+    """A .crt file: the 64-byte header (``signature``, version 1.0, ``lines``
+    as EXROM and GAME) and one CHIP packet per ``chip_size`` bytes of ``rom``,
+    loading at ``loads`` in order, in ``banks`` (all bank 0 when empty). The
+    format's multi-byte fields are big-endian."""
+    if len(rom) != chip_size * len(loads):
+        raise AssembleError(f"{len(loads)} chip(s) are {chip_size * len(loads)} bytes, not {len(rom)}")
     banks = banks or (0,) * len(loads)
     if len(banks) != len(loads):
         raise AssembleError(f"{len(loads)} chip(s) but {len(banks)} bank(s)")
-    header = (CRT_SIGNATURE + CRT_HEADER.to_bytes(4, "big") + (0x0100).to_bytes(2, "big")
+    header = (signature + CRT_HEADER.to_bytes(4, "big") + (0x0100).to_bytes(2, "big")
               + hardware.to_bytes(2, "big") + bytes(lines) + bytes(6)
               + name.encode("ascii")[:32].ljust(32, bytes(1)))
-    chips = b"".join(chip_packet(bank, load, rom[i * CHIP_SIZE:(i + 1) * CHIP_SIZE])
+    chips = b"".join(chip_packet(bank, load, rom[i * chip_size:(i + 1) * chip_size])
                      for i, (load, bank) in enumerate(zip(loads, banks)))
     return header + chips
 
@@ -180,7 +190,7 @@ def assemble(name: str, out_dir: Path | None = None, primary: Path | None = None
     if cartridge:
         crt = out.with_suffix(".crt")
         crt.write_bytes(crt_image(data, cartridge.name, cartridge.hardware, cartridge.loads, cartridge.lines,
-                                  cartridge.banks))
+                                  cartridge.banks, cartridge.chip_size, cartridge.signature))
         return crt
     if payload:
         if not data:

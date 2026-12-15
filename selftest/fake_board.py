@@ -17,8 +17,9 @@ from dataclasses import dataclass, field
 from selftest.fake_menu import TREE, UP_DIR, FakeMenu
 from selftest.fake_programs import ExpPort, ExtPorts, ReuChecker
 from treadmill.c64.screen import (
-    KEYBUF, KEYBUF_SIZE, KEYCOUNT, REVERSE_VIDEO, SCREEN_BYTES, SCREEN_COLUMNS, SCREEN_RAM_DEFAULT, SCREEN_ROWS,
-    VIC_MEMPTR, codes_for_text,
+    C128_RESET, CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, KEYBUF, KEYBUF_128, KEYBUF_SIZE, KEYCOUNT, KEYCOUNT_128,
+    RESET_VECTOR, REVERSE_VIDEO, SCREEN_BYTES, SCREEN_COLUMNS, SCREEN_RAM_DEFAULT, SCREEN_ROWS, VIC_MEMPTR,
+    codes_for_text,
 )
 from treadmill.knobs import KNOBS, standard_of
 from treadmill.link.banner import parse_banner
@@ -192,6 +193,41 @@ class EfBanks:
         return int(max(0.0, now - self.start) * EF_PASSES_PER_S), 0, 0, 0
 
 
+C128_SIGNATURE = b"C128 CARTRIDGE"
+C128_LINE = "TREADMILL C128 ROML 16K ROMH 16K"   # c128cart.a's line, printed under BASIC 7.0's banner
+C128_BANNER = ["", " COMMODORE BASIC V7.0 122365 BYTES FREE", "   (C)1985 COMMODORE ELECTRONICS, LTD.",
+               "         (C)1977 MICROSOFT CORP.", "           ALL RIGHTS RESERVED", ""]
+C64_BANNER = ["", "    **** COMMODORE 64 BASIC V2 ****", "", " 64K RAM SYSTEM  38911 BASIC BYTES FREE", "",
+              "READY."]
+C64_RESET = (0xFCE2).to_bytes(2, "little")
+
+
+class C128Basic:
+    """BASIC 7.0 after c128cart.a's line, as far as GO64: the line typed
+    through the 128-mode keyboard buffer, its question, then the C64."""
+
+    def __init__(self, board: "FakeBoard"):
+        self.board, self.line, self.sure = board, "", False
+        self.rows = [*C128_BANNER, C128_LINE, "", "READY."]
+        board.show(self.rows, charset=CHARSET_UPPER_GRAPHICS)
+        board.memory[RESET_VECTOR:RESET_VECTOR + 2] = C128_RESET.to_bytes(2, "little")
+        board.memory[KEYCOUNT_128] = 0
+
+    def key(self, code: int) -> None:
+        if code != 0x0D:
+            self.line += chr(code)
+            return
+        line, self.line = self.line, ""
+        if self.sure and line == "Y":
+            self.board.c128basic = None
+            self.board.show(C64_BANNER, charset=CHARSET_UPPER_GRAPHICS)
+            self.board.memory[RESET_VECTOR:RESET_VECTOR + 2] = C64_RESET
+        elif line == "GO64":
+            self.sure = True
+            self.rows += ["GO64", "ARE YOU SURE?"]
+            self.board.show(self.rows, charset=CHARSET_UPPER_GRAPHICS)
+
+
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
 REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
@@ -320,6 +356,7 @@ class FakeBoard:
     idread: IdRead | None = field(default=None, repr=False)
     idread_show: bool = False            # idread built with SHOW: its counters in hex on the top row
     efbanks: EfBanks | None = field(default=None, repr=False)   # efbanks.a under MinimalBoot
+    c128basic: C128Basic | None = field(default=None, repr=False)  # a C128 cart's 128 mode, up to GO64
     host_stream: object = field(default=None, repr=False)   # the host's side of the pipe now (a re-enumeration
                                                             # makes a new one)
     c64loop: C64Loop | None = field(default=None, repr=False)
@@ -372,6 +409,15 @@ class FakeBoard:
             self.program.start()
             return
         name = path.lower().rpartition("/")[2]
+        if name.endswith(".crt") and self.files.get(path, b"").startswith(C128_SIGNATURE):
+            if self._c128_layout(path):
+                self.c128basic = C128Basic(self)
+            else:
+                # The remote launch's direct start fails quietly; the menu's own try shows why and waits.
+                self.busy = False
+                self.menu.message = ["C128 crt", "C128 chip layout unsupported", "Press any key to return"]
+                self.menu.render()
+            return
         if name.endswith(".crt") and self._crt_name(path) == EF_NAME and self._top_bank(path) >= MINIMAL_BANK:
             # efbanks.a under MinimalBoot: its counts on the top row, and the swaps from SD on serial.
             self.image = "minimal"
@@ -456,12 +502,12 @@ class FakeBoard:
         if self.end is not None:
             self.end.write(text.encode("latin-1"))
 
-    def show(self, rows: list[str], reverse: set[int] = frozenset()) -> None:
-        """A program's screen: these rows, the rest blank, lower/upper case."""
-        self.memory[0xD018] = 0x17
+    def show(self, rows: list[str], reverse: set[int] = frozenset(), charset: str = CHARSET_LOWER_UPPER) -> None:
+        """A program's screen: these rows, the rest blank, in ``charset``."""
+        self.memory[0xD018] = 0x17 if charset == CHARSET_LOWER_UPPER else 0x15
         codes = bytearray()
         for r in range(SCREEN_ROWS):
-            row = codes_for_text((rows[r] if r < len(rows) else "").ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS])
+            row = codes_for_text((rows[r] if r < len(rows) else "").ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS], charset)
             codes += bytes(c | REVERSE_VIDEO for c in row) if r in reverse else row
         self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = codes
 
@@ -523,6 +569,7 @@ class FakeBoard:
             self.heartbeat = False
             self.idread = None
             self.efbanks = None
+            self._leave_c128()
             self.c64loop = None
             self.reghammer = None
             self.menuread = None
@@ -609,6 +656,24 @@ class FakeBoard:
             top = max(top, int.from_bytes(data[at + 10:at + 12], "big"))
             at += int.from_bytes(data[at + 4:at + 8], "big")
         return top
+
+    def _leave_c128(self) -> None:
+        """A reset: the TR's menu cart asserts EXROM and GAME, so the C128 comes up in 64 mode."""
+        self.c128basic = None
+        if self.memory[RESET_VECTOR:RESET_VECTOR + 2] == C128_RESET.to_bytes(2, "little"):
+            self.memory[RESET_VECTOR:RESET_VECTOR + 2] = C64_RESET
+
+    def _c128_layout(self, path: str) -> bool:
+        """MapC128Cart's test: bank 0 chips of 8 or 16 KB, one at $8000 and
+        one at $C000 at most."""
+        data, at, loads = self.files.get(path, b""), 0x40, []
+        while data[at:at + 4] == b"CHIP":
+            bank, load, size = (int.from_bytes(data[at + o:at + o + 2], "big") for o in (10, 12, 14))
+            if bank != 0 or size not in (0x2000, 0x4000) or load not in (0x8000, 0xC000) or load in loads:
+                return False
+            loads.append(load)
+            at += int.from_bytes(data[at + 4:at + 8], "big")
+        return bool(loads)
 
     def _crt_name(self, path: str) -> str:
         """The name field of a CRT's header on the card."""
@@ -1021,6 +1086,7 @@ class FakeBoard:
         self.heartbeat = False
         self.idread = None
         self.efbanks = None
+        self._leave_c128()
         self.c64loop = None
         self.reghammer = None
         self.menuread = None
@@ -1091,6 +1157,11 @@ class FakeBoard:
             self.menuread = MenuRead(time.monotonic(), len(text))
             self.memory[0xC008], self.memory[0xC009] = len(text), 0x5A
             self.memory[0xC010:0xC010 + len(text) + 1] = text + b"\0"
+        if self.c128basic is not None and address <= KEYCOUNT_128 < address + len(data) and self.memory[KEYCOUNT_128]:
+            count = self.memory[KEYCOUNT_128]          # BASIC 7.0's line editor takes them from its own buffer
+            self.memory[KEYCOUNT_128] = 0
+            for code in bytes(self.memory[KEYBUF_128:KEYBUF_128 + count]):
+                self.c128basic.key(code)
         if address <= KEYCOUNT < address + len(data) and self.memory[KEYCOUNT] and self.getin_live() and (
                 self.program is not None or not self.busy):
             # The menu's GETIN loop, or a launched program's, takes the keys as soon as they are in the buffer.

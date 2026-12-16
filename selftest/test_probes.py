@@ -671,6 +671,23 @@ def test_a_page_that_never_comes_up_stops_the_sweep(fake_station, tmp_path: Path
     assert fake.knobs == KNOB_DEFAULTS
 
 
+def test_a_menu_stuck_booting_after_the_game_takes_one_more_reset(fake_station, tmp_path: Path, monkeypatch):
+    """#29's hang: a reset back from Jupiter Lander leaves the TR at "Boot:
+    in progress" until the next reset. The probe resets once more, counts
+    it, and the walk goes on."""
+    import treadmill.board as board_module
+    monkeypatch.setattr(board_module, "BOOT_POLL_S", 0.05)
+    fake, board, dbg = fake_station
+    wait = board.wait_for_menu
+    monkeypatch.setattr(board, "wait_for_menu", lambda timeout=None: wait(0.5 if timeout is None else timeout))
+    fake.faults["stuck_boots"] = 2
+    margin = Sweep(dbg, KNOBS["r"], _game(fake, board, tmp_path, game=None), SearchSpec(stop=95, step=20),
+                   log=lambda m: None).run()
+    assert margin.stopped is None
+    assert margin.probe_info["game"]["boot_resets"] == 2 and fake.faults["stuck_boots"] == 0
+    assert fake.knobs == KNOB_DEFAULTS
+
+
 def test_a_board_gone_silent_past_the_cap_fails_and_the_relay_brings_it_back(power_lab, monkeypatch):  # noqa: F811
     """nS_VICDHold walked past its cap with the game probe listening: past
     the fake's threshold the TR+ answers nothing (BACKLOG 59), the point

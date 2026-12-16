@@ -82,6 +82,10 @@ SIX: tuple[Plan, ...] = (
          ("video",)),
     Plan("i-vicrom", ("i", "--to", "250", "--probe", "vicrom"), "sweep", 8,
          "nS_VICDHold down to 250 by the picture", ("video",)),
+    Plan("v-viccol", ("v", "--both", "--probe", "viccol"), "sweep", 8,
+         "nS_VICStart both ways by the VIC's own collision registers", ("dma",)),
+    Plan("i-viccol", ("i", "--to", "250", "--probe", "viccol"), "sweep", 5,
+         "nS_VICDHold down to 250 by the VIC's own collision registers", ("dma",)),
     Plan("hold", ("i", "--to", "d+120", "--step", "10", *GAME, "--past-cap"), "sweep", 12,
          "nS_VICDHold up to d+120 by 10 under the game, past its cap; a board gone silent is power cycled",
          ("video", "power")),
@@ -106,8 +110,11 @@ REST: tuple[Plan, ...] = (
     Plan("cpu-rest", ("--tests", f"{CPU}[nS_MaxAdj]", "--tests", f"{CPU}[nS_MaxAdj-usbload]",
                       "--tests", f"{CPU}[nS_DataHold]"), "run", 15,
          "nS_MaxAdj (idread; up under USB load) and nS_DataHold (idread; up with noise)"),
+    # The four took 80 min on #24 (a C64C in PAL) and 89 on #14 (a C64 in NTSC). On #29 (a C128 in NTSC)
+    # nS_DMABAWait alone took 77, clean to both limits in every pass, and the other three 145 more, run apart
+    # after 30 min (its timeout 90) cut them.
     Plan("dma", tuple(a for k in ("nS_DMABAWait", "nS_DMASetup", "nS_DMADataHold", "nS_DMADataSetup")
-                      for a in ("--tests", f"{DMA}[{k}]")), "run", 30,
+                      for a in ("--tests", f"{DMA}[{k}]")), "run", 120,
          "nS_DMABAWait, nS_DMASetup (sums held), nS_DMADataHold, nS_DMADataSetup: zpattern, reuloop, noise",
          ("dma",)),
     Plan("kernal", ("--tests", "tests/sweep/test_kernal_margins.py"), "run", 10,

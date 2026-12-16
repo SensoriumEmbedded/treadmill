@@ -61,7 +61,11 @@ def test_each_kind_gets_the_steps_its_caps_allow_and_every_step_parses(kind, set
     assert all("--define" in s.argv for s in warm), "the sweeps run the debug build"
     dropped = {d["step"] for d in survey.dropped}
     if kind == "plain-tr":
-        assert {"jobs-r", "s-menu-dma", "a-ff00"} <= dropped and not any("jobs" in n for n in names)
+        assert {"jobs-r", "s-menu-dma", "a-ff00", "v-viccol", "i-viccol"} <= dropped
+        assert not any("jobs" in n or "viccol" in n for n in names)
+    else:
+        assert any(n.endswith("v-viccol") for n in names) and any(n.endswith("i-viccol") for n in names), \
+            "the VIC knobs by the collision registers wherever the counters can be read by DMA"
     if kind == "c64u":
         assert {"ship-r", "v-vicrom", "hold"} <= dropped, "no capture on the Ultimate's station"
         assert any(n.endswith("min-r") for n in names), "MinimalBoot by readmem on a C64U"

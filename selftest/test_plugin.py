@@ -203,3 +203,30 @@ def test_needs_asset_skips_until_the_manifest_pins_the_file(pytester: pytest.Pyt
                                 "-p", "no:cacheprovider", "-rs")
     result.assert_outcomes(passed=1, skipped=1)
     result.stdout.fnmatch_lines(["*asset other.bin is not declared in*manifest.json*"])
+
+
+def test_a_boot_banner_breaks_a_test_unless_it_reboots_the_board(pytester: pytest.Pytester, lab: Path):
+    """A board that restarted under a test is an invariant broken, unless the
+    test restarts it itself and says so with ``reboots``."""
+    pytester.makeconftest('pytest_plugins = ["treadmill.pytest_plugin"]')
+    pytester.makepyfile(test_hw=textwrap.dedent("""
+        import time
+
+        import pytest
+
+        def _banner(request, board):
+            request.config._treadmill_fake.say("\\r\\nTeensyROM+ v0.9 is on-line\\r\\n")
+            time.sleep(0.5)
+            board.link.ping()
+
+        def test_plain(request, at_menu):
+            _banner(request, at_menu)
+
+        @pytest.mark.reboots
+        def test_rebooting(request, at_menu):
+            _banner(request, at_menu)
+    """))
+    result = pytester.runpytest("--station", "s1", "--reports", str(lab / "reports"), "-p", "no:anyio",
+                                "-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(["*invariants after test_plain: boot_banner*"])

@@ -122,6 +122,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "needs_asset(*names): private assets the test needs",
         "timing_sensitive: skipped on timing-tolerant machines",
         "destructive: changes board settings and restores them",
+        "reboots: restarts the board itself, so a boot banner during it is not a fault",
         "soak: long-running, --soak N minutes; selected only with --soak N",
         "client_path: drives the board through TeensyROM-Web and trom",
         "duration(minutes): the declared estimate",
@@ -390,6 +391,8 @@ def at_menu(request: pytest.FixtureRequest, board: Board, run_dir: RunDir):
     yield board
     events = write_board_artifacts(folder, board, t0, mark)
     kinds = {e.kind for e in events}
+    if request.node.get_closest_marker("reboots"):
+        kinds.discard("boot_banner")
     broken = [k for k in ("crash_report", "boot_banner", "unknown_command") if k in kinds]
     if getattr(request.node, "rep_failed", False):
         board.snapshot_to, board.snapshot_why = folder, "the test failed, and its board was away from its menu"
@@ -630,6 +633,25 @@ def programs(firmware: FirmwareRun):
         except AssembleError as e:
             pytest.skip(f"cannot assemble {name}: {e}")
     return assemble_or_skip
+
+
+@pytest.fixture(scope="session")
+def host_package(firmware: FirmwareRun, run_dir: RunDir) -> Path:
+    """The stock extension host's .TRH, which a TR+ build writes beside its
+    hex (``build-firmware.mjs``); a skip when the run built none, as with
+    ``--fw none``. The fake board's run gets a stand-in."""
+    if fake_requested():
+        from selftest.fake_board import fake_host_package
+        path = run_dir.path / "TeensyROM+_fake_VMBoot.TRH"
+        path.write_bytes(fake_host_package())
+        return path
+    built = firmware.hex
+    if built is None:
+        pytest.skip("no extension host package: the run has no build of its own (--fw ref=, path= or hex=)")
+    package = built.path.with_name(built.path.name.removesuffix("_full.hex") + "_VMBoot.TRH")
+    if not package.is_file():
+        pytest.skip(f"no extension host package beside {built.path.name}: {package.name} is missing")
+    return package
 
 
 @pytest.fixture(scope="session")

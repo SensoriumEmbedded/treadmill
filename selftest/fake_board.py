@@ -21,6 +21,10 @@ from treadmill.c64.screen import (
     RESET_VECTOR, REVERSE_VIDEO, SCREEN_BYTES, SCREEN_COLUMNS, SCREEN_RAM_DEFAULT, SCREEN_ROWS, VIC_MEMPTR,
     codes_for_text,
 )
+from treadmill.firmware.hexinfo import (
+    HOST_FLASH_MAGIC, HOST_ID_MAGIC, HOST_ID_OFFSET, HOST_NONE, HOST_SLOT_BASE, HOST_SLOT_BYTES, HOST_VECTOR_MAGIC,
+    host_line,
+)
 from treadmill.knobs import KNOBS, standard_of
 from treadmill.link.banner import parse_banner
 from treadmill.mfg import IGETIN, JIFFY_CLOCK, LED_ROW
@@ -414,6 +418,9 @@ class FakeBoard:
             self.program.start()
             return
         name = path.lower().rpartition("/")[2]
+        if name.endswith(".trh"):
+            self._install_host(path)
+            return
         if name.endswith(".crt") and self.files.get(path, b"").startswith(C128_SIGNATURE):
             if self._c128_layout(path):
                 self.c128basic = C128Basic(self)
@@ -714,17 +721,65 @@ class FakeBoard:
         """The name field of a CRT's header on the card."""
         return self.files.get(path, b"")[0x20:0x40].rstrip(b"\x00").decode("latin-1")
 
-    def usb_restart(self, delay: float = 0.3) -> None:
+    def usb_restart(self, delay: float = 0.3, hello: str = "") -> None:
         """The board re-enumerating, as a hand-off between images does: the
-        host's stream ends and a new one comes up for the reconnect."""
+        host's stream ends and a new one comes up for the reconnect, with
+        ``hello`` on it ahead of any answer, as an image's setup() prints."""
         def restart() -> None:
             time.sleep(delay)
             stream, far = open_pipe("fake-board")
+            if hello:
+                far.write(hello.encode("latin-1"))
             old, self.host_stream = self.end, stream
             if old is not None:
                 old.close()
             threading.Thread(target=self.serve, args=(far,), name="fake-board", daemon=True).start()
         threading.Thread(target=restart, name="fake-board-usb", daemon=True).start()
+
+    def _install_host(self, path: str) -> None:
+        """DoHostInstall: a TRH1 package's payload written to the slot, and the
+        board rebooted with the record saying so. A package it refuses writes
+        nothing, and the menu says why."""
+        data = self.files.get(path, b"")
+        if not data.startswith(b"TRH1") or len(data) < 64 + 0x2000:
+            self.busy = False
+            self.menu.message = ["Not a valid host package", "Press any key to return"]
+            self.menu.render()
+            return
+        payload = data[64:]
+        self.extension_host = host_line(payload)
+        self._reboot("extension host installed", 0x30, len(payload))
+
+    def uninstall_host(self) -> None:
+        """DoHostUninstall from the Installed Extension page: an empty slot
+        writes nothing and the C64 says so; anything else is erased, and the
+        board reboots with the record saying so."""
+        if self.extension_host == HOST_NONE:
+            self.menu.message = ["No extension host is installed.", "", "Press any key to continue"]
+            return
+        self.extension_host = HOST_NONE
+        self._reboot("extension host removed", 0x40, 0)
+
+    def _reboot(self, phrase: str, code: int, detail: int) -> None:
+        """RebootTR after a write to the slot: the C64 reset to the menu, the
+        USB re-enumerating, and the record printed as the main image starts
+        (VmFail::printBoot) and shown on the C64 (VmFail::report). With the
+        ``host_record_c64_only`` fault the serial copy is lost, as it is to a
+        host that opens the port after the board printed it."""
+        shown = f"Extension: {phrase} (${code:02x}" + (f"/${detail:x})" if detail else ")")
+        with self.lock:
+            self.image = "main"
+            self.busy = False
+            self.program = None
+            self.cold_start()
+            self.menu.reset()
+            codes = codes_for_text(shown)
+            at = SCREEN_RAM_DEFAULT + 20 * SCREEN_COLUMNS          # longer than a row: it wraps onto the next
+            self.memory[at:at + len(codes)] = codes
+        hello = f"\r\n{self.version_string()} is on-line\r\n"
+        if not self.faults.get("host_record_c64_only"):
+            hello += f"Extension boot: {phrase} (code ${code:02x}, detail ${detail:x})\r\n"
+        self.usb_restart(0.0, hello=hello)
 
     def leave_minimal(self, after: float = 0.2) -> None:
         """MinimalBoot starting the main image on its own, after it has
@@ -1387,6 +1442,22 @@ class FakeBoard:
             out += [{"type": "file", "name": e.name, "size": 0}
                     for e in TREE.get(folder.name, []) if e.name != UP_DIR]
         return out
+
+
+def fake_host_package(name: bytes = b"FakeHost") -> bytes:
+    """A TRH1 package as build-firmware.mjs writes one (VMHostInstall.h's
+    header, then the slot's image), its payload the two sectors the firmware
+    requires at least, with the boot words and descriptor the Installed
+    Extension page names it by. The CRCs are left zero: the fake does not
+    check them."""
+    payload = bytearray(b"\xff" * 0x2000)
+    struct.pack_into("<I", payload, 0, HOST_FLASH_MAGIC)
+    struct.pack_into("<2I", payload, 0x1000, HOST_VECTOR_MAGIC, HOST_SLOT_BASE + 0x1001)
+    struct.pack_into("<2I", payload, 0x1020, HOST_SLOT_BASE, len(payload))
+    struct.pack_into("<4I12sI", payload, HOST_ID_OFFSET, HOST_ID_MAGIC, 2, 0x20, len(payload), name, 0)
+    header = struct.pack("<16I", 0x31485254, 1, 64, HOST_SLOT_BASE, HOST_SLOT_BYTES, len(payload), len(payload),
+                         HOST_SLOT_BASE + 0x1001, 2, 0x20, 0, 0, 0, 0, 0, 0)
+    return header + bytes(payload)
 
 
 def start_fake_board(**overrides):

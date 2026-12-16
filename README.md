@@ -375,7 +375,11 @@ on the keyboard board or an Ultimate's REST for (`keyboard/`: real keys,
 holds and RESTORE, an external reset, the region switch), and cartridge
 images the C64 checks bank for bank (`cartridges/`: EasyFlash images of
 2 MB and 4 MB under MinimalBoot, and a C128 cartridge in 128 mode, GO64
-after it, and a layout the firmware refuses). A test names what it needs
+after it, and a layout the firmware refuses), and a TR+'s extension host
+installed and removed again (`extension/`: the stock host the run's own
+TR+ build writes beside its hex, so it skips under `--fw none`; a test that
+restarts the board itself is marked `reboots`, which excuses the boot
+banner from the invariants). A test names what it needs
 (`@pytest.mark.needs("keys_kernal")`, `needs_fw("Dbg_SerTimChg")`) and skips with the reason when the station or the
 build lacks it; `--caps-mask dma,keys_kernal` takes capabilities away to prove
 the plain-TR tier on a richer station, and `--fw-defines` names the defines a
@@ -386,7 +390,7 @@ such as a JiffyDOS KERNAL, are private assets: the bench host declares each
 in `data/sdcard/private/manifest.json` with its name, sha256 and path
 (`treadmill/fixtures/assets.py` has the format), a test names them with
 `needs_asset("jiffydos601.bin")`, and it skips while one is undeclared,
-missing or not the file the manifest pins. These nine folders are the
+missing or not the file the manifest pins. These ten folders are the
 areas; a new one gets a line here when its first test lands.
 
 A station runs in whatever video standard its machine is in, and

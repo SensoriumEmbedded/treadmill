@@ -22,7 +22,9 @@ from treadmill.c64.menu import (
     Entry, mark_for, render_listing, shown_name, shown_path,
 )
 from treadmill.c64.screen import REVERSE_VIDEO, SCREEN_BYTES, SCREEN_RAM_DEFAULT, codes_for_text
-from treadmill.c64.settings import KERNAL_FILE_LABEL, KERNAL_FILE_SET, SPECIAL_IO, SPECIAL_IO_LABEL
+from treadmill.c64.settings import (
+    CONFIRM_UNINSTALL, KERNAL_FILE_LABEL, KERNAL_FILE_SET, SPECIAL_IO, SPECIAL_IO_LABEL, UNINSTALL_KEY, YES_KEY,
+)
 from treadmill.observe.golden import save_golden
 
 _UP = Entry(UP_DIR, MARK_DIR)
@@ -123,6 +125,7 @@ class FakeMenu:
         self.source, self.path, self.page, self.cursor = "teensy", "/", 1, 0
         self.info_page = False
         self.settings_page: int | None = None
+        self.confirming = False                      # the Installed Extension page's "Uninstall?"
         self.message: list[str] | None = None        # a message screen the next key clears (K's answer)
         self.render()
 
@@ -143,6 +146,15 @@ class FakeMenu:
 
     def rows(self) -> list[str]:
         banner = self.board.version_string()
+        if self.message is not None:
+            rows = [banner.center(SCREEN_COLUMNS), ""] + self.message
+            return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows + [""] * (25 - len(rows))]
+        if self.confirming:
+            # MsgConfirmUninstall, the host line, then MsgConfirmPrompt on row 8.
+            rows = [banner.center(SCREEN_COLUMNS), "", " Uninstall Extension ", "", "   " + self.board.extension_host,
+                    "", "", "", f" {CONFIRM_UNINSTALL} y = yes, any other key = no",
+                    " TeensyROM reboots when complete."]
+            return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows + [""] * (25 - len(rows))]
         if self.settings_page is not None:
             # Pg_TRSettings.asm's page 2 in miniature: Special IO's name at row 5 from column 19.
             rows = [banner.center(SCREEN_COLUMNS), "", f" Settings page {self.settings_page}", "", ""]
@@ -159,9 +171,6 @@ class FakeMenu:
                          f"  {KERNAL_FILE_LABEL} ('K' to sel)", "  " + (self.board.kernal_file or "")]
             rows += [""] * (24 - len(rows)) + [" Space: back to the main menu"]
             return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows[:25]]
-        if self.message is not None:
-            rows = [banner.center(SCREEN_COLUMNS), ""] + self.message
-            return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows + [""] * (25 - len(rows))]
         if self.info_page:
             rows = [banner.center(SCREEN_COLUMNS), "", "SID Info Page:", "", " File Information for", "",
                     " This Machine: C64 NTSC 60Hz TOD"]
@@ -216,8 +225,18 @@ class FakeMenu:
             self._set_kernal_file()
             self.render()
             return
+        if self.confirming:
+            self.confirming = False
+            if code == YES_KEY:
+                self.board.uninstall_host()      # a reboot, or the message that the slot is empty
+                if self.settings_page is None:
+                    return                       # the reboot reset the menu and drew it
+            self.render()
+            return
         if self.settings_page is not None:
-            if code == SPACE:
+            if code == UNINSTALL_KEY and self.settings_page == 0:
+                self.confirming = True
+            elif code == SPACE:
                 self.settings_page = None
             elif ord("0") <= code <= ord("4"):
                 self.settings_page = code - ord("0")

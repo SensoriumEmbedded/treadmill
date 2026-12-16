@@ -82,3 +82,12 @@ def test_the_fkey_vector_test_reads_what_each_kernal_sets(pytester: pytest.Pytes
     result = _run(pytester, lab, "-k", "fkey_vector")
     outcomes = result.parseoutcomes()
     assert outcomes.get("passed", 0) == 3 and outcomes.get("failed", 0) == 0, result.stdout.str()
+
+
+def test_the_host_install_test_runs_the_round_trip(pytester: pytest.Pytester, lab: Path):  # noqa: F811
+    """Test 14 on the fake TR+: a stand-in package installed and removed, the
+    reboots it causes excused from the invariants."""
+    result = _run(pytester, lab, "-k", "host_install")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("passed", 0) == 1 and outcomes.get("failed", 0) == 0 and not outcomes.get("errors"), \
+        result.stdout.str()

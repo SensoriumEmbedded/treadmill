@@ -41,6 +41,7 @@ markers = [
     "needs_asset(*names): private assets from data/programs/private/manifest.json",
     "timing_sensitive: skipped on timing-tolerant machines (C64U) unless --include-tolerant",
     "destructive: changes board settings and restores them; needs a station that allows it",
+    "reboots: restarts the board itself, so a boot banner during it is not an invariant broken",
     "soak: long-running; selected only with --soak N",
     "client_path: drives the board through TeensyROM-Web and trom instead of the suite's link",
     "duration(minutes): the declared estimate used by --estimate until history exists",

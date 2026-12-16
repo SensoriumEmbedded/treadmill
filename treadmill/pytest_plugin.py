@@ -500,7 +500,7 @@ def screen_now(request: pytest.FixtureRequest, at_menu: Board, video: FrameSourc
             bank = load_bank(at_menu.station, request.config.getoption("--chargen"), log=_log)
             cal = load_or_calibrate(at_menu, video, bank, log=_log) if bank is not None else None
         live = video if cal is not None and bank is not None else None
-        return ScreenChannel(at_menu.link, live, cal, bank, dma_allowed=at_menu.dma_allowed)
+        return ScreenChannel(lambda: at_menu.link, live, cal, bank, dma_allowed=at_menu.dma_allowed)
     return make
 
 
@@ -511,7 +511,7 @@ def screen(request: pytest.FixtureRequest, at_menu: Board, video: FrameSource | 
     cross-checks it made are written out and the worst one is an invariant."""
     checks: list[XCheck] = []
     has_video = video is not None and calibration is not None and glyph_bank is not None
-    channel = ScreenChannel(at_menu.link, video if has_video else None, calibration, glyph_bank,
+    channel = ScreenChannel(lambda: at_menu.link, video if has_video else None, calibration, glyph_bank,
                             dma_allowed=at_menu.dma_allowed, on_xcheck=checks.append)
     yield channel
     folder = run_dir.for_test(request.node.nodeid)

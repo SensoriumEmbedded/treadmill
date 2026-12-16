@@ -363,7 +363,8 @@ What else the suite takes from a C64 Ultimate:
 ## The hardware tests
 
 `tests/` holds one concern per file: identity and reset (`smoke/`), files to
-the card and back (`transfer/`), a launched program (`launch/`), the menu's
+the card and back (`transfer/`), a launched program (`launch/`, and the
+function-key vector the loader sets for a JiffyDOS or JaffyDOS KERNAL), the menu's
 item-type marks and navigation (`menu/`), a debug build's timing knobs
 (`debug/`), a timing knob's margin (`sweep/`), IO handlers the host
 drives over USB (`handlers/`: TR BASIC's
@@ -380,7 +381,12 @@ build lacks it; `--caps-mask dma,keys_kernal` takes capabilities away to prove
 the plain-TR tier on a richer station, and `--fw-defines` names the defines a
 build flashed by other means carries. Screen goldens live in `tests/golden/`
 (`--golden-dir` for another set); the SD fixtures a test needs are put under
-`/treadmill` on the card by the run itself. These nine folders are the
+`/treadmill` on the card by the run itself. Files the suite cannot carry,
+such as a JiffyDOS KERNAL, are private assets: the bench host declares each
+in `data/sdcard/private/manifest.json` with its name, sha256 and path
+(`treadmill/fixtures/assets.py` has the format), a test names them with
+`needs_asset("jiffydos601.bin")`, and it skips while one is undeclared,
+missing or not the file the manifest pins. These nine folders are the
 areas; a new one gets a line here when its first test lands.
 
 A station runs in whatever video standard its machine is in, and

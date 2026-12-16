@@ -478,11 +478,16 @@ cost or a wart with a known, small fix.
    the firmware appends each listed directory name, slash included, to a
    path that starts as "/" (`shown_path()` in `treadmill/c64/menu.py`), and
    the goldens and the card listing now pin it.
-8. **medium, with test 8** Only generated SD fixtures exist. `type_set()` in
-   `treadmill/fixtures/sdcard.py` makes every byte itself; the private form
-   the plan names (`data/sdcard/<class>/manifest.json` with a sha256 and a
-   local path per file, `needs_asset`) is not built, so the cartridge images
-   of test 8 have nowhere to be declared.
+8. **closed 2026-12-15, with test 17.** Only generated SD fixtures existed:
+   `type_set()` in `treadmill/fixtures/sdcard.py` makes every byte itself,
+   so a file the suite may not carry, such as a commercial KERNAL image,
+   had nowhere to be declared. Such files are now pinned in
+   `data/sdcard/private/manifest.json` (a name, a sha256 and a path per
+   file) and read through the `assets` fixture
+   (`treadmill/fixtures/assets.py`); a test names the ones it needs with
+   `needs_asset`, which skips with the reason when one is undeclared,
+   unreadable or not the file pinned. One manifest holds every private
+   file, not one per class as the plan named.
 11. **closed 2026-11-08, with the cartridge probe.** The idread probe read
    nothing on a board: a launched PRG runs under the `None` IO handler, so
    its reads of $DE05/$DE06 saw the open bus. `idread.a` is now a one-bank

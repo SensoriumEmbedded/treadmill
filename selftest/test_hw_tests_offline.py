@@ -5,6 +5,8 @@ is the bench's to confirm. Cases marked ``alike`` (a sweep of another knob down
 a path another case already takes) are left out: on the fake they add minutes
 and no path."""
 
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -63,3 +65,20 @@ def test_a_soak_runs_its_video_probes_with_no_way_to_press_keys(pytester: pytest
     result = _run(pytester, lab, "--caps-mask", "keys_kernal", "--soak", "1", "-k", "test_soak and vicrom and not high")
     outcomes = result.parseoutcomes()
     assert outcomes.get("passed", 0) == 1, result.stdout.str()
+
+
+def test_the_fkey_vector_test_reads_what_each_kernal_sets(pytester: pytest.Pytester, lab: Path):  # noqa: F811
+    """Test 17 with stand-ins for the private KERNAL images, declared in the
+    lab's manifest: only the bytes the loader looks at are set."""
+    private = lab / "data" / "sdcard" / "private"
+    private.mkdir(parents=True)
+    files = []
+    for name, f7f5, fa00 in (("jiffydos601.bin", 0x33, 0x02), ("jaffydos13.bin", 0xFF, 0x20)):
+        image = bytearray(0x2000)
+        image[0x17F5], image[0x1A00] = f7f5, fa00
+        (private / name).write_bytes(image)
+        files.append({"name": name, "sha256": hashlib.sha256(image).hexdigest(), "path": name})
+    (private / "manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+    result = _run(pytester, lab, "-k", "fkey_vector")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("passed", 0) == 3 and outcomes.get("failed", 0) == 0, result.stdout.str()

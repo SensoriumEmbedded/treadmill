@@ -22,6 +22,7 @@ from treadmill.errors import EXIT_NO_STATION, EXIT_USAGE
 from treadmill.c64.menu import MenuDriver
 from treadmill.firmware.prepare import FirmwareError, FirmwareRun, prepare_firmware, primary_checkout
 from treadmill.firmware.spec import SpecError, parse_spec
+from treadmill.fixtures.assets import MANIFEST, Assets
 from treadmill.fixtures.sdcard import FIXTURE_ROOT, FixtureError, provision, type_set
 from treadmill.link import DebugCommands, Link, LinkError, TransportError
 from treadmill.link.trlink import NotAllowed
@@ -42,7 +43,7 @@ from treadmill.session import (  # noqa: F401
 from treadmill.station.u64settings import SettingsDrift, set_kernal
 from treadmill.station.power import PowerUnavailable
 from treadmill.station.u64 import U64Error
-from treadmill.station import ConfigError, load_station
+from treadmill.station import ConfigError, data_dir, load_station
 from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigBusy, RigLock
@@ -713,9 +714,20 @@ def _lacks(board: Board, missing: list[str]) -> str:
     return f"station {board.station.id} lacks {', '.join(missing)}{why}"
 
 
+@pytest.fixture(scope="session")
+def assets() -> Assets:
+    """The private assets the bench host declares (``assets.read(name)``)."""
+    return Assets.load(data_dir() / MANIFEST)
+
+
 @pytest.fixture(autouse=True)
 def _capability_gate(request: pytest.FixtureRequest):
     item = request.node
+    needs_asset = _marker_args(item, "needs_asset")
+    if needs_asset:
+        problems = request.getfixturevalue("assets").problems(needs_asset)
+        if problems:
+            pytest.skip("; ".join(problems))
     needs = _marker_args(item, "needs")
     needs_fw = _marker_args(item, "needs_fw")
     tolerant_only = item.get_closest_marker("timing_sensitive") is not None

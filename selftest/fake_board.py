@@ -60,6 +60,11 @@ PROGRAMS = {"TeensyROM External Ports Test": ExtPorts, "TR+ C64 Expansion Port T
 # Hot keys at the EEPROM defaults on a TR+ (Teensy.ino): 2 is the REU checker.
 HOT_KEYS = {2: "/Test+Diags/REU-Checker v1.0            +REU"}
 KERNAL_GETIN = (0xF13E).to_bytes(2, "little")     # IGETIN as RESTOR sets it
+# The bytes the menu's loader looks at in a KERNAL (PRGLoadStartReloc.s): JiffyDOS's mark at $F7F5,
+# JaffyDOS's at $FA00, each with the F-key vector it sets; a stock KERNAL (901227-03) has neither.
+F7F5, FA00 = 0x17F5, 0x1A00
+FKEY_MARKS = ((F7F5, 0x33, 0xF672), (FA00, 0x20, 0xFA88))
+STOCK_KERNAL = bytes(0x84 if i == F7F5 else 0xC6 if i == FA00 else 0 for i in range(0x2000))
 # The Installed Extension page's package rows as a TR+ showed them for the master image's card.
 FAKE_PACKAGES = ("  GBVM       gb,gbc", "  GGVM       gg", "  MPE        mpe", "  NESVM      nes",
                  "  TRITARI    a26,a52,a78")
@@ -476,6 +481,9 @@ class FakeBoard:
             self.reghammer = RegHammer(time.monotonic(), self.special_io in REU_NAMES)
             self.memory[0xC104] = 0x5A
             self.memory[0xF7:0xF7 + len(REG_HELD)] = REG_HELD
+        if name == "fkeyvec.prg":
+            self._fkeyvec()
+            return
         if path.lower().endswith("hello.prg"):
             self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = b"\x20" * SCREEN_BYTES
             self.memory[0xD018] = 0x17
@@ -496,6 +504,33 @@ class FakeBoard:
     knobs: dict = field(default_factory=lambda: dict(KNOB_DEFAULTS))
 
     # -- the manufacturing test's programs and hands --------------------------
+
+    def _served_kernal(self) -> bytes:
+        """The KERNAL a launched PRG sees: the Kernal Replace file, when Special
+        IO is Kernal Replace and the file is an 8 KB image on the card, else the
+        machine's own."""
+        if self.special_io == "Kernal Replace" and self.kernal_file:
+            image = self.files.get(re.sub("/+", "/", self.kernal_file.removeprefix("SD:")))
+            if image is not None and len(image) == 0x2000:
+                return image
+        return STOCK_KERNAL
+
+    def _fkeyvec(self) -> None:
+        """The loader's F-key vector for the served KERNAL, then fkeyvec.a's
+        two rows: the vector, and the bytes the loader looked at."""
+        kernal = self._served_kernal()
+        for at, mark, vector in FKEY_MARKS:
+            if kernal[at] == mark:
+                self.memory[0xB0:0xB2] = vector.to_bytes(2, "little")
+        vector = int.from_bytes(self.memory[0xB0:0xB2], "little")
+        self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = b"\x20" * SCREEN_BYTES
+        self.memory[0xD018] = 0x17
+        for row, text in ((12, f"treadmill fkey vector {vector:04x}"),
+                          (13, f"kernal f7f5 {kernal[F7F5]:02x} fa00 {kernal[FA00]:02x}")):
+            at = SCREEN_RAM_DEFAULT + row * SCREEN_COLUMNS + 8
+            codes = codes_for_text(text)
+            self.memory[at:at + len(codes)] = codes
+        self.heartbeat = True
 
     def say(self, text: str) -> None:
         """Unprompted serial text, from any thread."""

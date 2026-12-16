@@ -1008,3 +1008,17 @@ cost or a wart with a known, small fix.
    rows), or the highlighted row read under the confidence floor. Fix:
    `find()`'s error carries the rows each page read, so the next miss says
    which; then the fix that reading calls for.
+91. **medium** A run that builds its firmware aborts on a station whose
+   mains are latched off. The firmware step (`prepare_firmware`,
+   `treadmill/firmware/prepare.py`) looks for the board by its chip id
+   before the session turns latched-off mains on (`on_if_latched`,
+   `treadmill/session.py`), so on 2026-12-16 `run --fw ref=Release_v0.9.1`
+   on #14 (NTSC C64, TR+ on 0.9.1), its mains latched off after the
+   previous run, aborted "no TeensyROM with chip id" with no test run; the
+   skill and the README say the next run turns them on first, which holds
+   only for `--fw none`. Switching the mains on just before the run is no
+   way round it: the firmware step opened the port 2 s after power-on,
+   while MinimalBoot handed over to the main image, and that run aborted
+   "the connection to the board closed". Fix: the firmware step turns
+   latched-off mains on and waits for the board, as the session does,
+   before it looks for it.

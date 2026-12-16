@@ -1029,3 +1029,26 @@ cost or a wart with a known, small fix.
    keeps the source and the path unless the last launch was remote, and
    `ensure_root()` without keys reaches the root by a remote launch and a
    reset, or refuses with the directory it found, as the menu probe does.
+91. **medium** viccol fails a value on one stray frame, and real VIC-IIs
+   give one. `VicColProbe.sample()` (`treadmill/probes/viccol.py`) counts
+   the frames with a collision over its dwell, and the sweep fails the
+   value when that count is above 0. On the C128 #29 (NTSC, 64 mode) and
+   the C64 #14 (NTSC), a TR+ on TeensyROM 0.9.1 with `Dbg_SerTimChg` and
+   `Dbg_SerDMA`, a sample now and then counts one bad frame at any value,
+   the default included. At `nS_VICStart` 220 on #29, 2 of 20 one-second
+   samples and 1 of 6 ten-second samples counted a frame, one each time:
+   the rate goes with the samples, not with the frames counted. Some of
+   those frames show all eight sprites against the background at once. So
+   the survey's `v-viccol` and `i-viccol` steps record edges a few ns
+   either side of the default (#14's `nS_VICStart` 218 and 222), or fail
+   at the default itself, and the walk's closing check at the default
+   fails and restarts the Teensy. `margins svg` draws a machine's row from
+   the tightest end any of its probes found (`treadmill/report/margin_map.py`),
+   so those ends stand over vicrom's (#14: 173 and 287). On the Kawari
+   C64 002b a real edge counted a collision in every frame (`nS_VICStart`
+   125). The cause is not known; the probe reads its counters by DMA at
+   each end of a sample, which fits a once-a-sample fault. Fix: find what
+   puts the frame there (samples with no DMA read between two counter
+   reads, or reads timed away from the sprite fetches); until then, fail a
+   value only when most of its frames collide, or sample a one-frame
+   failure again, and leave viccol records out of the charts.

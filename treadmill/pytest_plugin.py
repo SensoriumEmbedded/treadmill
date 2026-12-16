@@ -22,6 +22,7 @@ from treadmill.errors import EXIT_NO_STATION, EXIT_USAGE
 from treadmill.c64.menu import MenuDriver
 from treadmill.firmware.prepare import FirmwareError, FirmwareRun, prepare_firmware, primary_checkout
 from treadmill.firmware.spec import SpecError, parse_spec
+from treadmill.fixtures.assets import MANIFEST, Assets
 from treadmill.fixtures.sdcard import FIXTURE_ROOT, FixtureError, provision, type_set
 from treadmill.link import DebugCommands, Link, LinkError, TransportError
 from treadmill.link.trlink import NotAllowed
@@ -35,13 +36,14 @@ from treadmill.report import (
     RunDir, describe_board, describe_station, host_record, render_report, write_board_artifacts,
 )
 from treadmill.session import (  # noqa: F401
-    FAKE_ENV, dbg_for, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate, guard_settings,
-    hw_keys_for, keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video, picture_ok,
+    FAKE_ENV, dbg_for, fake_board_options, fake_keyboard, fake_power, fake_relay, fake_requested, fake_ultimate,
+    guard_settings, hw_keys_for, keyboard_line, keys_for, load_bank, load_or_calibrate, menu_for, open_video,
+    picture_ok,
 )
 from treadmill.station.u64settings import SettingsDrift, set_kernal
 from treadmill.station.power import PowerUnavailable
 from treadmill.station.u64 import U64Error
-from treadmill.station import ConfigError, load_station
+from treadmill.station import ConfigError, data_dir, load_station
 from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigBusy, RigLock
@@ -120,6 +122,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "needs_asset(*names): private assets the test needs",
         "timing_sensitive: skipped on timing-tolerant machines",
         "destructive: changes board settings and restores them",
+        "reboots: restarts the board itself, so a boot banner during it is not a fault",
         "soak: long-running, --soak N minutes; selected only with --soak N",
         "client_path: drives the board through TeensyROM-Web and trom",
         "duration(minutes): the declared estimate",
@@ -287,7 +290,8 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     factory = kbd_factory = power_factory = ultimate = None
     if fake_requested():
         from selftest.fake_board import start_fake_board
-        fake, stream = start_fake_board(debug_defines=set(firmware.defines))   # the build the run claims
+        fake, stream = start_fake_board(debug_defines=set(firmware.defines),   # the build the run claims
+                                        **fake_board_options(station))
         factory = lambda: Link(stream)  # noqa: E731
         kbd_factory = fake_keyboard(station, fake)
         ultimate = fake_ultimate(station, fake)
@@ -387,6 +391,8 @@ def at_menu(request: pytest.FixtureRequest, board: Board, run_dir: RunDir):
     yield board
     events = write_board_artifacts(folder, board, t0, mark)
     kinds = {e.kind for e in events}
+    if request.node.get_closest_marker("reboots"):
+        kinds.discard("boot_banner")
     broken = [k for k in ("crash_report", "boot_banner", "unknown_command") if k in kinds]
     if getattr(request.node, "rep_failed", False):
         board.snapshot_to, board.snapshot_why = folder, "the test failed, and its board was away from its menu"
@@ -497,7 +503,7 @@ def screen_now(request: pytest.FixtureRequest, at_menu: Board, video: FrameSourc
             bank = load_bank(at_menu.station, request.config.getoption("--chargen"), log=_log)
             cal = load_or_calibrate(at_menu, video, bank, log=_log) if bank is not None else None
         live = video if cal is not None and bank is not None else None
-        return ScreenChannel(at_menu.link, live, cal, bank, dma_allowed=at_menu.dma_allowed)
+        return ScreenChannel(lambda: at_menu.link, live, cal, bank, dma_allowed=at_menu.dma_allowed)
     return make
 
 
@@ -508,7 +514,7 @@ def screen(request: pytest.FixtureRequest, at_menu: Board, video: FrameSource | 
     cross-checks it made are written out and the worst one is an invariant."""
     checks: list[XCheck] = []
     has_video = video is not None and calibration is not None and glyph_bank is not None
-    channel = ScreenChannel(at_menu.link, video if has_video else None, calibration, glyph_bank,
+    channel = ScreenChannel(lambda: at_menu.link, video if has_video else None, calibration, glyph_bank,
                             dma_allowed=at_menu.dma_allowed, on_xcheck=checks.append)
     yield channel
     folder = run_dir.for_test(request.node.nodeid)
@@ -630,6 +636,25 @@ def programs(firmware: FirmwareRun):
 
 
 @pytest.fixture(scope="session")
+def host_package(firmware: FirmwareRun, run_dir: RunDir) -> Path:
+    """The stock extension host's .TRH, which a TR+ build writes beside its
+    hex (``build-firmware.mjs``); a skip when the run built none, as with
+    ``--fw none``. The fake board's run gets a stand-in."""
+    if fake_requested():
+        from selftest.fake_board import fake_host_package
+        path = run_dir.path / "TeensyROM+_fake_VMBoot.TRH"
+        path.write_bytes(fake_host_package())
+        return path
+    built = firmware.hex
+    if built is None:
+        pytest.skip("no extension host package: the run has no build of its own (--fw ref=, path= or hex=)")
+    package = built.path.with_name(built.path.name.removesuffix("_full.hex") + "_VMBoot.TRH")
+    if not package.is_file():
+        pytest.skip(f"no extension host package beside {built.path.name}: {package.name} is missing")
+    return package
+
+
+@pytest.fixture(scope="session")
 def sd_card(board: Board) -> str:
     """The card answers a listing of its root, or every test on it skips.
     Returns the root the fixtures live under."""
@@ -711,9 +736,20 @@ def _lacks(board: Board, missing: list[str]) -> str:
     return f"station {board.station.id} lacks {', '.join(missing)}{why}"
 
 
+@pytest.fixture(scope="session")
+def assets() -> Assets:
+    """The private assets the bench host declares (``assets.read(name)``)."""
+    return Assets.load(data_dir() / MANIFEST)
+
+
 @pytest.fixture(autouse=True)
 def _capability_gate(request: pytest.FixtureRequest):
     item = request.node
+    needs_asset = _marker_args(item, "needs_asset")
+    if needs_asset:
+        problems = request.getfixturevalue("assets").problems(needs_asset)
+        if problems:
+            pytest.skip("; ".join(problems))
     needs = _marker_args(item, "needs")
     needs_fw = _marker_args(item, "needs_fw")
     tolerant_only = item.get_closest_marker("timing_sensitive") is not None

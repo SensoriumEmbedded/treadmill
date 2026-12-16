@@ -7,7 +7,7 @@ import pytest
 
 from treadmill import asid
 from treadmill.programs.build import (
-    CARTRIDGES, CRT_EASYFLASH, PAYLOADS, PROGRAMS, AssembleError, assemble, crt_image, find_acme,
+    CARTRIDGES, CRT_EASYFLASH, CRT_SIGNATURE, PAYLOADS, PROGRAMS, AssembleError, assemble, crt_image, find_acme,
 )
 
 
@@ -29,11 +29,13 @@ def test_programs_assemble(tmp_path: Path):
 
 @pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
 def test_cartridges_assemble_to_crt_files(tmp_path: Path):
-    for name in CARTRIDGES:
-        loads = CARTRIDGES[name].loads
+    for name, cart in CARTRIDGES.items():
+        loads = cart.loads
         crt = assemble(name, tmp_path, acme=_acme())
         data = crt.read_bytes()
-        assert crt.suffix == ".crt" and len(data) == 0x40 + len(loads) * (0x10 + 0x2000), name
+        assert crt.suffix == ".crt" and len(data) == 0x40 + len(loads) * (0x10 + cart.chip_size), name
+        if cart.signature != CRT_SIGNATURE:
+            continue                                                         # a C128 function ROM: its own test
         if loads[0] == 0x8000:
             assert data[0x50 + 4:0x50 + 9] == b"\xc3\xc2\xcd80", name         # CBM80: the KERNAL starts it
         else:                                                                # Ultimax: the reset vector does
@@ -125,3 +127,63 @@ def test_sparse_layout_covers_every_code_with_blank_neighbors():
 def test_unknown_program_is_refused(tmp_path: Path):
     with pytest.raises(AssembleError):
         assemble("nope", tmp_path, acme=Path("acme"))
+
+
+@pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
+def test_easyflash_images_stamp_every_bank_and_go_to_minimalboot(tmp_path: Path):
+    from treadmill.programs.easyflash import IMAGES, STAMP_PAGES, stamp_page, with_stamped_banks
+    for image, defines in IMAGES.items():
+        crt = with_stamped_banks(assemble("efbanks", tmp_path, acme=_acme(), extra=defines).read_bytes(),
+                                 defines["LAST"])
+        assert crt[0x16:0x18] == bytes([0, CRT_EASYFLASH]) and len(crt) == 0x40 + 2 * (defines["LAST"] + 1) * 0x2010
+        chips = [crt[at:at + 0x2010] for at in range(0x40, len(crt), 0x2010)]
+        for n, chip in enumerate(chips):
+            bank, half = divmod(n, 2)
+            load = 0xA000 if half else 0x8000
+            assert chip[:4] == b"CHIP" and chip[10:14] == bank.to_bytes(2, "big") + load.to_bytes(2, "big")
+            for at in STAMP_PAGES:
+                assert chip[0x10 + at:0x10 + at + 256] == stamp_page(bank, half), (image, bank, half, hex(at))
+        roml, romh = chips[0][0x10:], chips[1][0x10:]
+        assert roml[4:9] == b"\xc3\xc2\xcd80" and romh[-4:-2] == bytes([0x00, 0xE0])   # CBM80; Ultimax reset into ROMH
+        assert defines["LAST"] >= 64, "a bank at 64 or above is what sends an EasyFlash image to MinimalBoot"
+    assert stamp_page(5, 1)[:4] == bytes([5, 1, 5 ^ 0x5A, 3 ^ 5 ^ 0xFF])
+    with pytest.raises(AssembleError):           # bit 7 only folds back under a 2 MB image's $7F mask
+        assemble("efbanks", tmp_path, acme=_acme(), extra={"LAST": 255, "LOOPFROM": 128, "ALIAS": 1})
+
+
+def _chips(crt: bytes) -> list[tuple[int, int, bytes]]:
+    """A .crt's CHIP packets as (bank, load address, ROM)."""
+    chips, at = [], 0x40
+    while crt[at:at + 4] == b"CHIP":
+        size = int.from_bytes(crt[at + 4:at + 8], "big")
+        chips.append((int.from_bytes(crt[at + 10:at + 12], "big"), int.from_bytes(crt[at + 12:at + 14], "big"),
+                      crt[at + 16:at + size]))
+        at += size
+    return chips
+
+
+@pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
+def test_c128_cartridges_are_function_roms_in_the_layouts_the_firmware_takes_and_refuses(tmp_path: Path):
+    def text(rom: bytes, at: int) -> str:            # PETSCII letters as the screen shows them
+        return rom[at:rom.index(0, at)].decode("ascii").lower()
+
+    crt = assemble("c128cart", tmp_path, acme=_acme()).read_bytes()
+    assert crt[:16] == b"C128 CARTRIDGE  " and crt[0x16:0x18] == bytes(2)       # generic hardware
+    (bank_l, load_l, roml), (bank_h, load_h, romh) = _chips(crt)
+    assert (bank_l, load_l, len(roml), bank_h, load_h, len(romh)) == (0, 0x8000, 0x4000, 0, 0xC000, 0x4000)
+    assert roml[0] == 0x4C and roml[6] == 2 and roml[7:10] == b"CBM"   # cold start; ID 2, PHOENIX's; POLL's "CBM"
+    assert romh[7:10] != b"CBM"                                        # one function ROM, not a second at $C000
+    assert text(roml, 0x3000) + text(romh, 0x3000) == "treadmill c128 roml 16k romh 16k"
+    assert "8k?" in text(roml, 0x1000) and "8k?" in text(romh, 0x1000)  # what an 8 KB mask would serve instead
+    refused = assemble("c128cart-a000", tmp_path, acme=_acme()).read_bytes()
+    assert refused[:16] == crt[:16]
+    assert [(load, len(rom)) for _, load, rom in _chips(refused)] == [(0x8000, 0x2000), (0xA000, 0x2000)]
+    assert crt_image(bytes(0x2000), "X", 0, (0x8000,), (0, 1))[:16] == b"C64 CARTRIDGE   "
+
+
+def test_easyflash_names_the_wrong_page():
+    from treadmill.programs.easyflash import describe_page
+    assert describe_page(37, 0xBE) == "bank 37 ROMH page $1E00"
+    assert describe_page(200, 0x90) == "bank 200 ROML page $1000"
+    assert describe_page(5, 0xD0) == "bank 5 ROML page $1000, selected with bit 7 set"   # $90 | $40
+    assert describe_page(9, 0xFE) == "bank 9 ROMH page $1E00, selected with bit 7 set"

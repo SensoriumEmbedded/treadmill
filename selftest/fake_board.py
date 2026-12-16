@@ -17,8 +17,13 @@ from dataclasses import dataclass, field
 from selftest.fake_menu import TREE, UP_DIR, FakeMenu
 from selftest.fake_programs import ExpPort, ExtPorts, ReuChecker
 from treadmill.c64.screen import (
-    KEYBUF, KEYBUF_SIZE, KEYCOUNT, REVERSE_VIDEO, SCREEN_BYTES, SCREEN_COLUMNS, SCREEN_RAM_DEFAULT, SCREEN_ROWS,
-    VIC_MEMPTR, codes_for_text,
+    C128_RESET, CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, KEYBUF, KEYBUF_128, KEYBUF_SIZE, KEYCOUNT, KEYCOUNT_128,
+    RESET_VECTOR, REVERSE_VIDEO, SCREEN_BYTES, SCREEN_COLUMNS, SCREEN_RAM_DEFAULT, SCREEN_ROWS, VIC_MEMPTR,
+    codes_for_text,
+)
+from treadmill.firmware.hexinfo import (
+    HOST_FLASH_MAGIC, HOST_ID_MAGIC, HOST_ID_OFFSET, HOST_NONE, HOST_SLOT_BASE, HOST_SLOT_BYTES, HOST_VECTOR_MAGIC,
+    host_line,
 )
 from treadmill.knobs import KNOBS, standard_of
 from treadmill.link.banner import parse_banner
@@ -59,6 +64,11 @@ PROGRAMS = {"TeensyROM External Ports Test": ExtPorts, "TR+ C64 Expansion Port T
 # Hot keys at the EEPROM defaults on a TR+ (Teensy.ino): 2 is the REU checker.
 HOT_KEYS = {2: "/Test+Diags/REU-Checker v1.0            +REU"}
 KERNAL_GETIN = (0xF13E).to_bytes(2, "little")     # IGETIN as RESTOR sets it
+# The bytes the menu's loader looks at in a KERNAL (PRGLoadStartReloc.s): JiffyDOS's mark at $F7F5,
+# JaffyDOS's at $FA00, each with the F-key vector it sets; a stock KERNAL (901227-03) has neither.
+F7F5, FA00 = 0x17F5, 0x1A00
+FKEY_MARKS = ((F7F5, 0x33, 0xF672), (FA00, 0x20, 0xFA88))
+STOCK_KERNAL = bytes(0x84 if i == F7F5 else 0xC6 if i == FA00 else 0 for i in range(0x2000))
 # The Installed Extension page's package rows as a TR+ showed them for the master image's card.
 FAKE_PACKAGES = ("  GBVM       gb,gbc", "  GGVM       gg", "  MPE        mpe", "  NESVM      nes",
                  "  TRITARI    a26,a52,a78")
@@ -210,6 +220,55 @@ class VicCol:
                       self.last_ss, self.last_sb, check])
 
 
+EF_PASSES_PER_S = 4.0             # efbanks.a as the fake runs it: whole passes a second
+EF_NAME = "TREADMILL EFBANKS"     # efbanks.a's CRT name, as build.py writes it
+EF_SWAP_LINES = "L00: 00104010   H01: 00106020   1 mS swp\nL02: 00108030   2 mS swp\n"   # IOH_EasyFlash.c's format
+
+
+@dataclass
+class EfBanks:
+    """efbanks.a's counts, by the clock: passes, every page right."""
+    start: float
+
+    def counts(self, now: float) -> tuple[int, int, int, int]:
+        return int(max(0.0, now - self.start) * EF_PASSES_PER_S), 0, 0, 0
+
+
+C128_SIGNATURE = b"C128 CARTRIDGE"
+C128_LINE = "TREADMILL C128 ROML 16K ROMH 16K"   # c128cart.a's line, printed under BASIC 7.0's banner
+C128_BANNER = ["", " COMMODORE BASIC V7.0 122365 BYTES FREE", "   (C)1985 COMMODORE ELECTRONICS, LTD.",
+               "         (C)1977 MICROSOFT CORP.", "           ALL RIGHTS RESERVED", ""]
+C64_BANNER = ["", "    **** COMMODORE 64 BASIC V2 ****", "", " 64K RAM SYSTEM  38911 BASIC BYTES FREE", "",
+              "READY."]
+C64_RESET = (0xFCE2).to_bytes(2, "little")
+
+
+class C128Basic:
+    """BASIC 7.0 after c128cart.a's line, as far as GO64: the line typed
+    through the 128-mode keyboard buffer, its question, then the C64."""
+
+    def __init__(self, board: "FakeBoard"):
+        self.board, self.line, self.sure = board, "", False
+        self.rows = [*C128_BANNER, C128_LINE, "", "READY."]
+        board.show(self.rows, charset=CHARSET_UPPER_GRAPHICS)
+        board.memory[RESET_VECTOR:RESET_VECTOR + 2] = C128_RESET.to_bytes(2, "little")
+        board.memory[KEYCOUNT_128] = 0
+
+    def key(self, code: int) -> None:
+        if code != 0x0D:
+            self.line += chr(code)
+            return
+        line, self.line = self.line, ""
+        if self.sure and line == "Y":
+            self.board.c128basic = None
+            self.board.show(C64_BANNER, charset=CHARSET_UPPER_GRAPHICS)
+            self.board.memory[RESET_VECTOR:RESET_VECTOR + 2] = C64_RESET
+        elif line == "GO64":
+            self.sure = True
+            self.rows += ["GO64", "ARE YOU SURE?"]
+            self.board.show(self.rows, charset=CHARSET_UPPER_GRAPHICS)
+
+
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
 REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
@@ -341,6 +400,8 @@ class FakeBoard:
     viccol: VicCol | None = field(default=None, repr=False)    # viccol.a: frames and collisions
     idread: IdRead | None = field(default=None, repr=False)
     idread_show: bool = False            # idread built with SHOW: its counters in hex on the top row
+    efbanks: EfBanks | None = field(default=None, repr=False)   # efbanks.a under MinimalBoot
+    c128basic: C128Basic | None = field(default=None, repr=False)  # a C128 cart's 128 mode, up to GO64
     host_stream: object = field(default=None, repr=False)   # the host's side of the pipe now (a re-enumeration
                                                             # makes a new one)
     c64loop: C64Loop | None = field(default=None, repr=False)
@@ -398,6 +459,30 @@ class FakeBoard:
             self.program.start()
             return
         name = path.lower().rpartition("/")[2]
+        if name.endswith(".trh"):
+            self._install_host(path)
+            return
+        if name.endswith(".crt") and self.files.get(path, b"").startswith(C128_SIGNATURE):
+            if self._c128_layout(path):
+                self.c128basic = C128Basic(self)
+            else:
+                # The remote launch's direct start fails quietly; the menu's own try shows why and waits.
+                self.busy = False
+                self.menu.message = ["C128 crt", "C128 chip layout unsupported", "Press any key to return"]
+                self.menu.render()
+            return
+        if name.endswith(".crt") and self._crt_name(path) == EF_NAME and self._top_bank(path) >= MINIMAL_BANK:
+            # efbanks.a under MinimalBoot: its counts on the top row, and the swaps from SD on serial.
+            self.image = "minimal"
+            self.efbanks = EfBanks(time.monotonic())
+            self.usb_restart()
+
+            def swaps() -> None:
+                time.sleep(0.6)          # after the restart's new stream is up
+                if self.efbanks is not None:
+                    self.say(EF_SWAP_LINES)
+            threading.Thread(target=swaps, name="fake-ef-swaps", daemon=True).start()
+            return
         if name.endswith(".crt") and self._top_bank(path) >= MINIMAL_BANK:
             # FileParsers.ino: an EasyFlash image with a chip this high goes to MinimalBoot, which
             # restarts the board's USB; MinimalBoot then refuses DMA, so idread shows its counters.
@@ -453,6 +538,9 @@ class FakeBoard:
             self.reghammer = RegHammer(time.monotonic(), self.special_io in REU_NAMES)
             self.memory[0xC104] = 0x5A
             self.memory[0xF7:0xF7 + len(REG_HELD)] = REG_HELD
+        if name == "fkeyvec.prg":
+            self._fkeyvec()
+            return
         if path.lower().endswith("hello.prg"):
             self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = b"\x20" * SCREEN_BYTES
             self.memory[0xD018] = 0x17
@@ -474,17 +562,44 @@ class FakeBoard:
 
     # -- the manufacturing test's programs and hands --------------------------
 
+    def _served_kernal(self) -> bytes:
+        """The KERNAL a launched PRG sees: the Kernal Replace file, when Special
+        IO is Kernal Replace and the file is an 8 KB image on the card, else the
+        machine's own."""
+        if self.special_io == "Kernal Replace" and self.kernal_file:
+            image = self.files.get(re.sub("/+", "/", self.kernal_file.removeprefix("SD:")))
+            if image is not None and len(image) == 0x2000:
+                return image
+        return STOCK_KERNAL
+
+    def _fkeyvec(self) -> None:
+        """The loader's F-key vector for the served KERNAL, then fkeyvec.a's
+        two rows: the vector, and the bytes the loader looked at."""
+        kernal = self._served_kernal()
+        for at, mark, vector in FKEY_MARKS:
+            if kernal[at] == mark:
+                self.memory[0xB0:0xB2] = vector.to_bytes(2, "little")
+        vector = int.from_bytes(self.memory[0xB0:0xB2], "little")
+        self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = b"\x20" * SCREEN_BYTES
+        self.memory[0xD018] = 0x17
+        for row, text in ((12, f"treadmill fkey vector {vector:04x}"),
+                          (13, f"kernal f7f5 {kernal[F7F5]:02x} fa00 {kernal[FA00]:02x}")):
+            at = SCREEN_RAM_DEFAULT + row * SCREEN_COLUMNS + 8
+            codes = codes_for_text(text)
+            self.memory[at:at + len(codes)] = codes
+        self.heartbeat = True
+
     def say(self, text: str) -> None:
         """Unprompted serial text, from any thread."""
         if self.end is not None:
             self.end.write(text.encode("latin-1"))
 
-    def show(self, rows: list[str], reverse: set[int] = frozenset()) -> None:
-        """A program's screen: these rows, the rest blank, lower/upper case."""
-        self.memory[0xD018] = 0x17
+    def show(self, rows: list[str], reverse: set[int] = frozenset(), charset: str = CHARSET_LOWER_UPPER) -> None:
+        """A program's screen: these rows, the rest blank, in ``charset``."""
+        self.memory[0xD018] = 0x17 if charset == CHARSET_LOWER_UPPER else 0x15
         codes = bytearray()
         for r in range(SCREEN_ROWS):
-            row = codes_for_text((rows[r] if r < len(rows) else "").ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS])
+            row = codes_for_text((rows[r] if r < len(rows) else "").ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS], charset)
             codes += bytes(c | REVERSE_VIDEO for c in row) if r in reverse else row
         self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = codes
 
@@ -545,6 +660,8 @@ class FakeBoard:
             self.deaf = False
             self.heartbeat = False
             self.idread = None
+            self.efbanks = None
+            self._leave_c128()
             self.c64loop = None
             self.reghammer = None
             self.menuread = None
@@ -632,17 +749,87 @@ class FakeBoard:
             at += int.from_bytes(data[at + 4:at + 8], "big")
         return top
 
-    def usb_restart(self, delay: float = 0.3) -> None:
+    def _leave_c128(self) -> None:
+        """A reset: the TR's menu cart asserts EXROM and GAME, so the C128 comes up in 64 mode."""
+        self.c128basic = None
+        if self.memory[RESET_VECTOR:RESET_VECTOR + 2] == C128_RESET.to_bytes(2, "little"):
+            self.memory[RESET_VECTOR:RESET_VECTOR + 2] = C64_RESET
+
+    def _c128_layout(self, path: str) -> bool:
+        """MapC128Cart's test: bank 0 chips of 8 or 16 KB, one at $8000 and
+        one at $C000 at most."""
+        data, at, loads = self.files.get(path, b""), 0x40, []
+        while data[at:at + 4] == b"CHIP":
+            bank, load, size = (int.from_bytes(data[at + o:at + o + 2], "big") for o in (10, 12, 14))
+            if bank != 0 or size not in (0x2000, 0x4000) or load not in (0x8000, 0xC000) or load in loads:
+                return False
+            loads.append(load)
+            at += int.from_bytes(data[at + 4:at + 8], "big")
+        return bool(loads)
+
+    def _crt_name(self, path: str) -> str:
+        """The name field of a CRT's header on the card."""
+        return self.files.get(path, b"")[0x20:0x40].rstrip(b"\x00").decode("latin-1")
+
+    def usb_restart(self, delay: float = 0.3, hello: str = "") -> None:
         """The board re-enumerating, as a hand-off between images does: the
-        host's stream ends and a new one comes up for the reconnect."""
+        host's stream ends and a new one comes up for the reconnect, with
+        ``hello`` on it ahead of any answer, as an image's setup() prints."""
         def restart() -> None:
             time.sleep(delay)
             stream, far = open_pipe("fake-board")
+            if hello:
+                far.write(hello.encode("latin-1"))
             old, self.host_stream = self.end, stream
             if old is not None:
                 old.close()
             threading.Thread(target=self.serve, args=(far,), name="fake-board", daemon=True).start()
         threading.Thread(target=restart, name="fake-board-usb", daemon=True).start()
+
+    def _install_host(self, path: str) -> None:
+        """DoHostInstall: a TRH1 package's payload written to the slot, and the
+        board rebooted with the record saying so. A package it refuses writes
+        nothing, and the menu says why."""
+        data = self.files.get(path, b"")
+        if not data.startswith(b"TRH1") or len(data) < 64 + 0x2000:
+            self.busy = False
+            self.menu.message = ["Not a valid host package", "Press any key to return"]
+            self.menu.render()
+            return
+        payload = data[64:]
+        self.extension_host = host_line(payload)
+        self._reboot("extension host installed", 0x30, len(payload))
+
+    def uninstall_host(self) -> None:
+        """DoHostUninstall from the Installed Extension page: an empty slot
+        writes nothing and the C64 says so; anything else is erased, and the
+        board reboots with the record saying so."""
+        if self.extension_host == HOST_NONE:
+            self.menu.message = ["No extension host is installed.", "", "Press any key to continue"]
+            return
+        self.extension_host = HOST_NONE
+        self._reboot("extension host removed", 0x40, 0)
+
+    def _reboot(self, phrase: str, code: int, detail: int) -> None:
+        """RebootTR after a write to the slot: the C64 reset to the menu, the
+        USB re-enumerating, and the record printed as the main image starts
+        (VmFail::printBoot) and shown on the C64 (VmFail::report). With the
+        ``host_record_c64_only`` fault the serial copy is lost, as it is to a
+        host that opens the port after the board printed it."""
+        shown = f"Extension: {phrase} (${code:02x}" + (f"/${detail:x})" if detail else ")")
+        with self.lock:
+            self.image = "main"
+            self.busy = False
+            self.program = None
+            self.cold_start()
+            self.menu.reset()
+            codes = codes_for_text(shown)
+            at = SCREEN_RAM_DEFAULT + 20 * SCREEN_COLUMNS          # longer than a row: it wraps onto the next
+            self.memory[at:at + len(codes)] = codes
+        hello = f"\r\n{self.version_string()} is on-line\r\n"
+        if not self.faults.get("host_record_c64_only"):
+            hello += f"Extension boot: {phrase} (code ${code:02x}, detail ${detail:x})\r\n"
+        self.usb_restart(0.0, hello=hello)
 
     def leave_minimal(self, after: float = 0.2) -> None:
         """MinimalBoot starting the main image on its own, after it has
@@ -678,6 +865,9 @@ class FakeBoard:
             b = self.idread.bytes()
             values = ((b[0] | b[1] << 8, 4, 0), (b[2] | b[3] << 8 | b[4] << 16, 6, 5),
                       (b[5] | b[6] << 8 | b[7] << 16, 6, 12))
+        elif self.efbanks is not None:
+            passes, wrong, last, changed = self.efbanks.counts(time.monotonic())
+            values = ((passes, 4, 0), (wrong, 6, 5), (last, 4, 12), (changed, 4, 17))
         else:
             return
         for value, width, cell in values:
@@ -789,7 +979,9 @@ class FakeBoard:
                 break
             first = end.read(1, 60.0)
             if len(first) < 1:
-                break
+                if end.closed or end is not self.end:
+                    break
+                continue                            # a host reading only the screen for a minute is still there
             starve = self.faults.get("vicrom_high_silent_above")
             if starve is not None and self.vicrom_high and self.ultimax_since is not None and self.knobs["i"] > starve:
                 self.silent = True                  # a TR+ under vicrom-high past its nS_VICDHold threshold (BACKLOG 59)
@@ -1036,6 +1228,8 @@ class FakeBoard:
         self.busy = False
         self.heartbeat = False
         self.idread = None
+        self.efbanks = None
+        self._leave_c128()
         self.c64loop = None
         self.reghammer = None
         self.menuread = None
@@ -1110,6 +1304,11 @@ class FakeBoard:
             self.menuread = MenuRead(time.monotonic(), len(text))
             self.memory[0xC008], self.memory[0xC009] = len(text), 0x5A
             self.memory[0xC010:0xC010 + len(text) + 1] = text + b"\0"
+        if self.c128basic is not None and address <= KEYCOUNT_128 < address + len(data) and self.memory[KEYCOUNT_128]:
+            count = self.memory[KEYCOUNT_128]          # BASIC 7.0's line editor takes them from its own buffer
+            self.memory[KEYCOUNT_128] = 0
+            for code in bytes(self.memory[KEYBUF_128:KEYBUF_128 + count]):
+                self.c128basic.key(code)
         if address <= KEYCOUNT < address + len(data) and self.memory[KEYCOUNT] and self.getin_live() and (
                 self.program is not None or not self.busy):
             # The menu's GETIN loop, or a launched program's, takes the keys as soon as they are in the buffer.
@@ -1300,6 +1499,22 @@ class FakeBoard:
             out += [{"type": "file", "name": e.name, "size": 0}
                     for e in TREE.get(folder.name, []) if e.name != UP_DIR]
         return out
+
+
+def fake_host_package(name: bytes = b"FakeHost") -> bytes:
+    """A TRH1 package as build-firmware.mjs writes one (VMHostInstall.h's
+    header, then the slot's image), its payload the two sectors the firmware
+    requires at least, with the boot words and descriptor the Installed
+    Extension page names it by. The CRCs are left zero: the fake does not
+    check them."""
+    payload = bytearray(b"\xff" * 0x2000)
+    struct.pack_into("<I", payload, 0, HOST_FLASH_MAGIC)
+    struct.pack_into("<2I", payload, 0x1000, HOST_VECTOR_MAGIC, HOST_SLOT_BASE + 0x1001)
+    struct.pack_into("<2I", payload, 0x1020, HOST_SLOT_BASE, len(payload))
+    struct.pack_into("<4I12sI", payload, HOST_ID_OFFSET, HOST_ID_MAGIC, 2, 0x20, len(payload), name, 0)
+    header = struct.pack("<16I", 0x31485254, 1, 64, HOST_SLOT_BASE, HOST_SLOT_BYTES, len(payload), len(payload),
+                         HOST_SLOT_BASE + 0x1001, 2, 0x20, 0, 0, 0, 0, 0, 0)
+    return header + bytes(payload)
 
 
 def start_fake_board(**overrides):

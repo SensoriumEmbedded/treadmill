@@ -1,0 +1,121 @@
+; fkeyvec.a: the function-key vector the menu's loader leaves at $B0/$B1, for test 17.
+; Before it runs a program, PRGLoadStartReloc.s points $B0/$B1 at $F672 when the
+; KERNAL has JiffyDOS's command vector table ($33 at $F7F5), then at $FA88 when it has
+; JaffyDOS's initialization vector ($20 at $FA00). This shows the vector in hex on row
+; 12, and the two bytes the loader looked at, as the KERNAL serves them now, on row 13,
+; so a wrong vector tells a KERNAL that was not served from a loader that did not act.
+; Lower/upper case, light grey on black, read by video: host DMA while a program runs
+; under Kernal Replace corrupts it.
+
+* = $0801
+!byte $0b,$08,$0a,$00,$9e,$32,$30,$36,$31,$00,$00,$00   ; 10 SYS2061
+
+ROW = 12
+COL = 8
+VECTOR_CELL = $0400 + ROW * 40 + COL
+KERNAL_CELL = VECTOR_CELL + 40
+
+start:
+    sei
+    lda $b0
+    sta vector
+    lda $b1
+    sta vector+1
+    lda #$00
+    sta $d021                 ; background black
+    lda #$0b
+    sta $d020                 ; border dark grey
+    lda #$17                  ; screen at $0400, lower/upper
+    sta $d018
+    ldx #$00
+-   lda #$0f                  ; light grey
+    sta $d800,x
+    sta $d900,x
+    sta $da00,x
+    sta $db00,x
+    lda #$20
+    sta $0400,x
+    sta $0500,x
+    sta $0600,x
+    sta $0700,x
+    inx
+    bne -
+
+    ldx #$00
+-   lda vector_text,x
+    beq +
+    sta VECTOR_CELL,x
+    inx
+    bne -
++   lda vector+1
+    jsr hex_vector
+    lda vector
+    jsr hex_vector
+
+    ldx #$00
+-   lda kernal_text,x
+    beq +
+    sta KERNAL_CELL,x
+    inx
+    bne -
++   lda $f7f5
+    jsr hex_kernal
+    ldy #$00
+-   lda fa00_text,y
+    beq +
+    sta KERNAL_CELL,x
+    inx
+    iny
+    bne -
++   lda $fa00
+    jsr hex_kernal
+    jmp heartbeat
+
+; A in two hex digits at VECTOR_CELL,X or KERNAL_CELL,X; X moves past them.
+hex_vector:
+    jsr digits
+    sta VECTOR_CELL,x
+    inx
+    tya
+    sta VECTOR_CELL,x
+    inx
+    rts
+
+hex_kernal:
+    jsr digits
+    sta KERNAL_CELL,x
+    inx
+    tya
+    sta KERNAL_CELL,x
+    inx
+    rts
+
+; A's high digit's screen code in A, its low digit's in Y: 0-9, then a-f in the lower case set.
+digits:
+    pha
+    and #$0f
+    jsr digit
+    tay
+    pla
+    lsr
+    lsr
+    lsr
+    lsr
+digit:
+    cmp #10
+    bcc +
+    sbc #9                    ; carry set: 10-15 become 1-6, the screen codes of a-f
+    rts
++   ora #$30
+    rts
+
+!source "heartbeat.i"
+
+vector:
+    !word 0
+vector_text:
+    !scr "treadmill fkey vector ", 0
+kernal_text:
+    !scr "kernal f7f5 ", 0
+fa00_text:
+    !scr " fa00 ", 0

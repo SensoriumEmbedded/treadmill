@@ -367,7 +367,8 @@ What else the suite takes from a C64 Ultimate:
 ## The hardware tests
 
 `tests/` holds one concern per file: identity and reset (`smoke/`), files to
-the card and back (`transfer/`), a launched program (`launch/`), the menu's
+the card and back (`transfer/`), a launched program (`launch/`, and the
+function-key vector the loader sets for a JiffyDOS or JaffyDOS KERNAL), the menu's
 item-type marks and navigation (`menu/`), a debug build's timing knobs
 (`debug/`), a timing knob's margin (`sweep/`), IO handlers the host
 drives over USB (`handlers/`: TR BASIC's
@@ -376,13 +377,25 @@ keys to type its SYS or no keyboard board `menu` output to press the
 TeensyROM menu button, and an ASID stream the C64's reads are logged
 against, which needs `pip install -e .[midi]`), and what the suite relies
 on the keyboard board or an Ultimate's REST for (`keyboard/`: real keys,
-holds and RESTORE, an external reset, the region switch). A test names what it needs
+holds and RESTORE, an external reset, the region switch), and cartridge
+images the C64 checks bank for bank (`cartridges/`: EasyFlash images of
+2 MB and 4 MB under MinimalBoot, and a C128 cartridge in 128 mode, GO64
+after it, and a layout the firmware refuses), and a TR+'s extension host
+installed and removed again (`extension/`: the stock host the run's own
+TR+ build writes beside its hex, so it skips under `--fw none`; a test that
+restarts the board itself is marked `reboots`, which excuses the boot
+banner from the invariants). A test names what it needs
 (`@pytest.mark.needs("keys_kernal")`, `needs_fw("Dbg_SerTimChg")`) and skips with the reason when the station or the
 build lacks it; `--caps-mask dma,keys_kernal` takes capabilities away to prove
 the plain-TR tier on a richer station, and `--fw-defines` names the defines a
 build flashed by other means carries. Screen goldens live in `tests/golden/`
 (`--golden-dir` for another set); the SD fixtures a test needs are put under
-`/treadmill` on the card by the run itself. These eight folders are the
+`/treadmill` on the card by the run itself. Files the suite cannot carry,
+such as a JiffyDOS KERNAL, are private assets: the bench host declares each
+in `data/sdcard/private/manifest.json` with its name, sha256 and path
+(`treadmill/fixtures/assets.py` has the format), a test names them with
+`needs_asset("jiffydos601.bin")`, and it skips while one is undeclared,
+missing or not the file the manifest pins. These ten folders are the
 areas; a new one gets a line here when its first test lands.
 
 A station runs in whatever video standard its machine is in, and

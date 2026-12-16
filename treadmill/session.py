@@ -252,6 +252,16 @@ def fake_relay(station: Station, tr=None):
     return lambda: SerialRelayPower(spec, connect=relay.connect)
 
 
+def fake_board_options(station: Station) -> dict:
+    """For the self-tests: the fake TeensyROM's banner names the station's
+    machine, as the main image's does once the menu reports a C128."""
+    if not station.machine.is_c128:
+        return {}
+    from selftest.fake_board import BANNER
+
+    return {"banner": BANNER.replace("C64 ", "C128")}
+
+
 def fake_ultimate(station: Station, tr=None):
     """For the self-tests: a fake C64 Ultimate, started, for a station whose
     rig names one (``u64_url``, wherever it points), or None. Given the fake
@@ -345,7 +355,7 @@ def power_status(station_id: str, *, attended: bool = False) -> dict:
         if fake_requested():
             from selftest.fake_board import start_fake_board
 
-            fake, _ = start_fake_board()
+            fake, _ = start_fake_board(**fake_board_options(station))
             ultimate = fake_ultimate(station, fake)
             factory = fake_power(station, fake, ultimate)
             power = factory() if factory is not None else make_power(spec, attended, rig=station.rig)
@@ -406,7 +416,7 @@ def cycle_power(station_id: str, *, off_seconds: float | None = None, attended: 
         if fake_requested():
             from selftest.fake_board import start_fake_board
 
-            fake, _ = start_fake_board()
+            fake, _ = start_fake_board(**fake_board_options(station))
             ultimate = fake_ultimate(station, fake)
             factory = fake_power(station, fake, ultimate)
             power = factory() if factory is not None else make_power(spec, attended, rig=station.rig)
@@ -634,7 +644,7 @@ def _open_fake(station: Station, *, attended: bool, fw_defines: tuple[str, ...],
     from treadmill.link import Link
 
     if fake is None:
-        fake, _ = start_fake_board(debug_defines=set(fw_defines))
+        fake, _ = start_fake_board(debug_defines=set(fw_defines), **fake_board_options(station))
         ultimate = fake_ultimate(station, fake)
     try:
         board = Board.open(station, attended=attended, link_factory=lambda: Link(fake.host_stream),

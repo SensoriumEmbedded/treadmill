@@ -11,8 +11,8 @@ survives a power cycle, so a test that changes it restores it in a finally
 shows it on the row after its label (``kernal_file``). ``0`` opens the
 Installed Extension page, whose row 5 from column 3 names the extension host
 in the slot and whose rows 12-20 list the packages in the SD card's /VMS
-(``Pg_InstalledExt.asm``, the firmware's ``VMPackageList.h``; its ``u``
-uninstalls, so it is never typed here). Keys are typed through whatever the station has: the
+(``Pg_InstalledExt.asm``, the firmware's ``VMPackageList.h``); its ``u``,
+then ``y``, removes the host (``uninstall_host``). Keys are typed through whatever the station has: the
 KERNAL key buffer by DMA on a TR+, else the keyboard board; the page is
 read by DMA where the board has it, the names being exact text.
 """
@@ -46,6 +46,8 @@ PACKAGE_ROWS = range(12, 21)       # VMPackageList.h's rows: the packages, then 
 CLOCK_COL = 29
 CLOCK = re.compile(r"\d?\d:\d\d:\d\d")
 PAGE_STILL_S = 3.0
+UNINSTALL_KEY, YES_KEY = 0x55, 0x59          # PETSCII u and y, unshifted
+CONFIRM_UNINSTALL = "Uninstall?"             # MsgConfirmPrompt, which waits for y or any other key
 
 
 @dataclass(frozen=True)
@@ -116,34 +118,63 @@ class Settings:
         self._press(bytes([F8]))
         time.sleep(0.5)
         try:
-            self._press(INSTALLED_EXT_PAGE)
-
-            def host(rows: list[str]) -> str:
-                on_page = any(INSTALLED_EXT_TITLE in r for r in rows[:HOST_ROW])
-                return rows[HOST_ROW][HOST_COL:].strip() if on_page else ""
-
-            def drawn(rows: list[str]) -> bool:
-                clock = rows[1][CLOCK_COL:]
-                return bool(host(rows)) and "Waiting" not in clock and bool(CLOCK.search(clock))
-
-            deadline = time.monotonic() + self.timeout
-            last: list[str] | None = None
-            still_since = time.monotonic()
-            while True:
-                rows = self.screen.read(exact=True).rows()
-                now = time.monotonic()
-                if last is not None and rows[2:] == last[2:] and host(rows):
-                    if drawn(rows) and drawn(last) or now - still_since >= PAGE_STILL_S:
-                        return ExtensionPage(host(rows), tuple(rows))
-                else:
-                    still_since = now
-                if now >= deadline:
-                    raise SettingsError("the Installed Extension page was not drawn within "
-                                        f"{self.timeout:g} s; its host line read {host(rows)!r}")
-                last = rows
-                time.sleep(0.1)
+            return self._extension_page()
         finally:
             self.close()
+
+    def uninstall_host(self) -> ExtensionPage:
+        """The Installed Extension page's ``u``, then ``y`` at its
+        confirmation, each typed once and only once the screen that reads it
+        is up: a second ``u`` would answer the confirmation (the firmware's
+        bench ``Link.remove_host``). Returns the page as it was before. What
+        follows is the board's: a slot holding anything reboots it, and a
+        blank one makes the C64 say so and wait for a key (``DoHostUninstall``,
+        ``Pg_InstalledExt.asm``)."""
+        self._press(bytes([F8]))
+        time.sleep(0.5)
+        page = self._extension_page()
+        self._press(bytes([UNINSTALL_KEY]))
+        self.screen.wait_text(CONFIRM_UNINSTALL, timeout=self.timeout, exact=True)
+        self._press(bytes([YES_KEY]))
+        return page
+
+    def dismiss(self, message: str) -> None:
+        """The Installed Extension page's answer ``message`` taken with SPACE
+        for its "any key" (``AnyKeyMsgWait``), the page drawn again without
+        it, and then the main menu."""
+        self._press(bytes([SPACE]))
+        self.screen.wait(lambda r: message not in r.text() and INSTALLED_EXT_TITLE in r.text(), self.timeout,
+                         exact=True, what=f"the Installed Extension page again after {message!r}")
+        self.close()
+
+    def _extension_page(self) -> ExtensionPage:
+        """From the Settings index, the Installed Extension page once it is drawn."""
+        self._press(INSTALLED_EXT_PAGE)
+
+        def host(rows: list[str]) -> str:
+            on_page = any(INSTALLED_EXT_TITLE in r for r in rows[:HOST_ROW])
+            return rows[HOST_ROW][HOST_COL:].strip() if on_page else ""
+
+        def drawn(rows: list[str]) -> bool:
+            clock = rows[1][CLOCK_COL:]
+            return bool(host(rows)) and "Waiting" not in clock and bool(CLOCK.search(clock))
+
+        deadline = time.monotonic() + self.timeout
+        last: list[str] | None = None
+        still_since = time.monotonic()
+        while True:
+            rows = self.screen.read(exact=True).rows()
+            now = time.monotonic()
+            if last is not None and rows[2:] == last[2:] and host(rows):
+                if drawn(rows) and drawn(last) or now - still_since >= PAGE_STILL_S:
+                    return ExtensionPage(host(rows), tuple(rows))
+            else:
+                still_since = now
+            if now >= deadline:
+                raise SettingsError("the Installed Extension page was not drawn within "
+                                    f"{self.timeout:g} s; its host line read {host(rows)!r}")
+            last = rows
+            time.sleep(0.1)
 
     def special_io_now(self) -> str:
         """Special IO as the TeensyROM page shows it, the menu left as it was."""

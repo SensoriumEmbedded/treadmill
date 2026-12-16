@@ -175,3 +175,58 @@ def test_unknown_capability_fails_collection(pytester: pytest.Pytester, lab: Pat
     result = pytester.runpytest("--station", "s1", "-p", "no:anyio", "-p", "no:cacheprovider")
     assert result.ret != 0
     result.stderr.fnmatch_lines(["*unknown capability dmx*"])
+
+
+def test_needs_asset_skips_until_the_manifest_pins_the_file(pytester: pytest.Pytester, lab: Path):
+    """An asset the bench host has not declared skips the test that names it,
+    with the reason; one the manifest pins reaches the test as its bytes."""
+    import hashlib
+    pytester.makeconftest('pytest_plugins = ["treadmill.pytest_plugin"]')
+    pytester.makepyfile(test_hw=textwrap.dedent("""
+        import pytest
+
+        @pytest.mark.needs_asset("kernal.bin")
+        def test_declared(assets):
+            assert assets.read("kernal.bin") == bytes(8192)
+
+        @pytest.mark.needs_asset("kernal.bin", "other.bin")
+        def test_undeclared(assets):
+            raise AssertionError("must be skipped: other.bin is not declared")
+    """))
+    private = lab / "data" / "sdcard" / "private"
+    private.mkdir(parents=True)
+    (private / "kernal.bin").write_bytes(bytes(8192))
+    (private / "manifest.json").write_text(json.dumps({"files": [
+        {"name": "kernal.bin", "sha256": hashlib.sha256(bytes(8192)).hexdigest(), "path": "kernal.bin"}]}),
+        encoding="utf-8")
+    result = pytester.runpytest("--station", "s1", "--reports", str(lab / "reports"), "-p", "no:anyio",
+                                "-p", "no:cacheprovider", "-rs")
+    result.assert_outcomes(passed=1, skipped=1)
+    result.stdout.fnmatch_lines(["*asset other.bin is not declared in*manifest.json*"])
+
+
+def test_a_boot_banner_breaks_a_test_unless_it_reboots_the_board(pytester: pytest.Pytester, lab: Path):
+    """A board that restarted under a test is an invariant broken, unless the
+    test restarts it itself and says so with ``reboots``."""
+    pytester.makeconftest('pytest_plugins = ["treadmill.pytest_plugin"]')
+    pytester.makepyfile(test_hw=textwrap.dedent("""
+        import time
+
+        import pytest
+
+        def _banner(request, board):
+            request.config._treadmill_fake.say("\\r\\nTeensyROM+ v0.9 is on-line\\r\\n")
+            time.sleep(0.5)
+            board.link.ping()
+
+        def test_plain(request, at_menu):
+            _banner(request, at_menu)
+
+        @pytest.mark.reboots
+        def test_rebooting(request, at_menu):
+            _banner(request, at_menu)
+    """))
+    result = pytester.runpytest("--station", "s1", "--reports", str(lab / "reports"), "-p", "no:anyio",
+                                "-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(["*invariants after test_plain: boot_banner*"])

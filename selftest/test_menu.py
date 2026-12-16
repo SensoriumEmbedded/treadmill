@@ -174,6 +174,17 @@ def test_find_matches_a_name_with_an_underscore(fake):
     assert listing.entries[index].name == "One_Man_and_his_Droid"
 
 
+def test_a_large_post_goes_in_writes_the_port_timeout_covers(fake):
+    from treadmill.link.trlink import POST_CHUNK
+    board, link = fake
+    raw, sizes = link.stream._raw, []
+    write = raw.write
+    raw.write = lambda b: (sizes.append(len(b)), write(b))[1]
+    data = bytes(range(256)) * 1024                         # four writes' worth
+    link.post_file(data, "/T/big.bin")
+    assert board.files["/T/big.bin"] == data and max(sizes) == POST_CHUNK
+
+
 def test_post_file_paced_and_truncated(fake):
     board, link = fake
     data = bytes(range(256)) * 8

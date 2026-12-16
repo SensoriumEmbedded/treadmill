@@ -1,0 +1,314 @@
+; efbanks.a: the C64 side of the EasyFlash bank test, as bank 0 of a 2 MB or
+; 4 MB EasyFlash image whose other banks treadmill.programs.easyflash makes.
+; Any EasyFlash chip in bank 64 or above makes the main image hand the
+; cartridge to MinimalBoot, which keeps about a hundred 8K halves in RAM and
+; reads the rest from SD into its 16 swap buffers when the C64 selects them,
+; holding the C64 by DMA meanwhile (PR #65).
+; Every half carries the same two stamped pages, at offsets $1000 and $1E00:
+; bytes 0-2 are the bank, the half (0 ROML, 1 ROMH) and the bank XOR $5A, the
+; rest i XOR the bank, and XOR $FF in ROMH. Bank 0's ROMH ends with the CPU
+; vectors, so the second page is $1E00, not $1F00.
+; A loop copied to RAM selects each bank in turn through $DE00, in 16K mode,
+; and checks the four stamped pages; a page that does not match counts once.
+; With ALIAS, each bank is selected a second time with bit 7 set, which a
+; 2 MB image's $7F mask must fold back onto the same bank. A pass is banks 0
+; to LAST; later passes start at LOOPFROM, so a 4 MB image with LOOPFROM 128
+; keeps cycling 128 halves no swap buffer can hold.
+;   $C000/1  passes, 16-bit
+;   $C002-4  wrong pages, 24-bit
+;   $C005    the last wrong page's bank
+;   $C006    its page's high byte as the loop reads it ($90, $9E: ROML; $B0,
+;            $BE: ROMH), plus $40 when the bank was selected with bit 7 set
+;   $C007/8  bytes of the loop's RAM copy found changed, 16-bit, summed over
+;            the checks, stopping at $FFFF
+; The loop's code never changes in RAM (it reads through a zero-page
+; pointer), so at every pass end, and before a wrong page is counted, it
+; compares its RAM copy with its image in bank 0's ROML. A floating DMA hold
+; corrupts RAM on some NTSC machines, and every swap is one: corrupted code
+; would otherwise show as wrong pages.
+; MinimalBoot refuses DMA, so every 16th bank and every pass end also write
+; the counters in hex on the top row: passes (cells 0-3), wrong pages (5-10),
+; the last wrong page's bank and page byte (12-15), changed RAM bytes (17-20).
+
+RES  = $c000
+SCREEN = $0400
+LOOP = $c100
+EFBANK = $de00                      ; EasyFlash bank register, write-only
+EFCTL = $de02                       ; EasyFlash control: $06 is 8K mode, $07 16K mode
+ENTRY = $8009                       ; the reset entry, after the vectors and CBM80
+STUB = $0200                        ; Ultimax mode leaves RAM at $0000-$0FFF only
+KRESET = $fce2                      ; the KERNAL's reset: checks $8004 for CBM80 and jumps through $8000
+NMIEXIT = $febc                     ; the KERNAL's NMI exit: pulls Y, X, A, then RTI
+PAGE_A = $10                        ; the stamped pages' offsets in each half, in pages
+PAGE_B = $1e
+BANK = $fb                          ; the bank being checked
+ALIASBIT = $fc                      ; $40 while it is selected with bit 7 set, else 0
+PTR = $fd                           ; the stamped page being checked, low byte 0
+KEY = $02                           ; what the page's bytes 3-255 are XORed with
+
+!if ALIAS & (LAST != 127) { !error "ALIAS folds bit 7: it needs a 2 MB image (LAST 127)" }
+
+!macro stamp .bank, .half {
+    !byte .bank, .half, .bank XOR $5a
+    !for i, 3, 255 { !byte i XOR .bank XOR (.half * $ff) }
+}
+
+* = $8000
+    !word ENTRY, NMIEXIT            ; reset; NMI: RESTORE reaches $8002 with A, X, Y pushed
+    !byte $c3, $c2, $cd, $38, $30   ; "CBM80": the KERNAL's reset jumps through $8000
+    !if * != ENTRY { !error "the entry moved: set ENTRY" }
+    lda #$00
+    sta EFBANK
+    jmp cold
+
+cold:
+    sei
+    jsr $ff84                       ; IOINIT
+    jsr $ff87                       ; RAMTAS
+    jsr $ff8a                       ; RESTOR
+    jsr $ff81                       ; CINT
+    sei
+    lda #$00                        ; light grey on black, the colors the glyph banks are harvested in
+    sta $d020
+    sta $d021
+    lda #$0f
+    ldx #39
+-   sta $d800,x
+    sta $d800+80,x
+    dex
+    bpl -
+    ldx #title_end - title - 1
+-   lda title,x
+    sta SCREEN+80,x
+    dex
+    bpl -
+    lda #$00
+    sta PTR
+    ldx #$08
+-   sta RES,x
+    dex
+    bpl -
+    ldx #$00
+-   lda loop_image,x
+    sta LOOP,x
+    lda loop_image+256,x
+    sta LOOP+256,x
+    inx
+    bne -
+    lda #$07
+    sta EFCTL                       ; 16K mode: ROML at $8000, ROMH at $A000
+    jmp LOOP
+
+title:
+    !scr "treadmill efbanks"
+title_end:
+
+loop_image:
+!pseudopc LOOP {
+    lda #$00
+    sta BANK
+walk:
+    lda BANK
+    sta EFBANK
+    lda #$00
+    sta ALIASBIT
+    jsr check4
+!if ALIAS {
+    lda BANK
+    ora #$80
+    sta EFBANK
+    lda #$40
+    sta ALIASBIT
+    jsr check4
+}
+    lda BANK
+    and #$0f
+    cmp #$0f
+    bne +
+    jsr show
++   lda BANK
+    cmp #LAST
+    beq pass_done
+    inc BANK
+    jmp walk
+pass_done:
+    inc RES
+    bne +
+    inc RES+1
++   jsr ramcheck
+    jsr show
+    lda #LOOPFROM
+    sta BANK
+    jmp walk
+
+check4:                             ; the four stamped pages of BANK, as selected now
+    lda #$80 + PAGE_A
+    ldx #$00
+    jsr check
+    lda #$80 + PAGE_B
+    ldx #$00
+    jsr check
+    lda #$a0 + PAGE_A
+    ldx #$01
+    jsr check
+    lda #$a0 + PAGE_B
+    ldx #$01
+    ; falls through
+
+check:                              ; the page at A * 256, of half X
+    sta PTR+1
+    ldy #$00
+    lda BANK
+    cmp (PTR),y
+    bne bad
+    iny
+    txa
+    cmp (PTR),y
+    bne bad
+    iny
+    lda BANK
+    eor #$5a
+    cmp (PTR),y
+    bne bad
+    lda BANK
+    cpx #$00
+    beq +
+    eor #$ff
++   sta KEY
+    ldy #$03
+-   tya
+    eor KEY
+    cmp (PTR),y
+    bne bad
+    iny
+    bne -
+    rts
+bad:
+    jsr ramcheck                    ; corrupted code shows as changed RAM, not only as this page
+    lda BANK                        ; back to the bank being checked, as it was selected
+    bit ALIASBIT
+    bvc +
+    ora #$80
++   sta EFBANK
+    inc RES+2
+    bne +
+    inc RES+3
+    bne +
+    inc RES+4
++   lda BANK
+    sta RES+5
+    lda PTR+1
+    ora ALIASBIT
+    sta RES+6
+    rts
+
+ramcheck:                           ; the loop's RAM copy against its image in bank 0's ROML
+    lda #$00
+    sta EFBANK
+    ldx #$00
+-   lda LOOP,x
+    cmp loop_image,x
+    beq +
+    jsr changed
++   lda LOOP+256,x
+    cmp loop_image+256,x
+    beq +
+    jsr changed
++   inx
+    bne -
+    rts
+changed:
+    inc RES+7
+    bne +
+    inc RES+8
+    bne +
+    dec RES+7                       ; stays at $FFFF: a count that wrapped would read as going backwards
+    dec RES+8
++   rts
+
+show:                               ; Y counts the cells from 0
+    lda $d012                       ; the beam on line 128, under the top row: the VIC fetches
+    cmp #$80                        ; that row's codes once a frame, on line 51, so it never
+    bne show                        ; takes them half written
+    ldy #$00
+    lda RES+1
+    jsr hex
+    lda RES
+    jsr hex
+    iny
+    lda RES+4
+    jsr hex
+    lda RES+3
+    jsr hex
+    lda RES+2
+    jsr hex
+    iny
+    lda RES+5
+    jsr hex
+    lda RES+6
+    jsr hex
+    iny
+    lda RES+8
+    jsr hex
+    lda RES+7
+    ; falls through
+
+hex:                                ; A as two digits at SCREEN+Y; Y moves on two
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    lda digits,x
+    sta SCREEN,y
+    iny
+    pla
+    and #$0f
+    tax
+    lda digits,x
+    sta SCREEN,y
+    iny
+    rts
+
+digits:                             ; in the loop's RAM copy: a failed ROM read must not show as a count
+    !scr "0123456789abcdef"
+}
+loop_end:
+    !if loop_end - loop_image > 512 { !error "the loop outgrew the two pages cold copies" }
+
+    !fill $8000 + PAGE_A * 256 - *, $ff
+    +stamp 0, 0
+    !fill $8000 + PAGE_B * 256 - *, $ff
+    +stamp 0, 0
+    !fill $a000 - *, $ff
+
+; ROMH, seen at $E000 in Ultimax mode, as the EasyFlash boots.
+!pseudopc $e000 {
+boot:
+    sei
+    ldx #$ff
+    txs
+    cld
+    ldx #stub_end - stub_image - 1
+-   lda stub_image,x
+    sta STUB,x
+    dex
+    bpl -
+    jmp STUB
+stub_image:
+!pseudopc STUB {
+    lda #$06
+    sta EFCTL                       ; ROMH leaves, KERNAL and ROML appear
+    jmp KRESET
+}
+stub_end:
+nmi:
+    rti
+    !fill $e000 + PAGE_A * 256 - *, $ff
+    +stamp 0, 1
+    !fill $e000 + PAGE_B * 256 - *, $ff
+    +stamp 0, 1
+    !fill $fffa - *, $ff
+    !word nmi, boot, nmi            ; NMI, reset, IRQ
+}

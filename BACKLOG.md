@@ -993,3 +993,18 @@ cost or a wart with a known, small fix.
    connect during screen reads) was cued after the run instead. Fix:
    write those lines through pytest's terminal reporter, or start the
    child with `--capture=tee-sys`.
+90. **medium** A menu page can read without a file it lists.
+   `MenuDriver.find()` (`treadmill/c64/menu.py`) pages with CRSR RIGHT,
+   takes the next page once two reads agree on its page number, and looks
+   for the name among the rows read. On 2026-12-15 `Settings.kernal_file()`
+   put back `SD://treadmill/krprobe.bin` after the fkey-vector test on a
+   C128 in 64 mode (#29, NTSC, TR+ on 0.9.1): `find()` paged all three
+   pages of `//treadmill` and raised "'krprobe.bin' is not in //treadmill
+   (3 page(s))", while the run's frames show the file as the highlighted
+   first row of page 3. The test's own checks had passed; it failed in the
+   teardown, and the Kernal file stayed on the test's image. Two readings
+   fit, and the run's downscaled frames cannot tell them apart: the page
+   was taken while the menu still drew it (the legend first, then the
+   rows), or the highlighted row read under the confidence floor. Fix:
+   `find()`'s error carries the rows each page read, so the next miss says
+   which; then the fix that reading calls for.

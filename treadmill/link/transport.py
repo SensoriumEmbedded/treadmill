@@ -135,9 +135,13 @@ class ByteStream:
     def read_until(self, marker: bytes, timeout: float) -> bytes | None:
         return self.read_until_any([marker], timeout)
 
-    def read_idle(self, first: float, idle: float, total: float) -> bytes:
+    def read_idle(self, first: float, idle: float, total: float,
+                  end: Callable[[bytes], int] | None = None) -> bytes:
         """What the board sends next: waits ``first`` for the first byte, then
-        until the stream has been quiet for ``idle``, never longer than ``total``."""
+        until the stream has been quiet for ``idle``, never longer than ``total``.
+        ``end`` returns how many bytes of what has come make the whole reply,
+        0 while they do not yet: a reply with a known last line ends on it,
+        and what follows stays for the next read."""
         limit = time.monotonic() + total
         deadline = time.monotonic() + first
         idle *= self.quiet_scale
@@ -147,6 +151,9 @@ class ByteStream:
                 if len(self._buf) > seen:
                     seen = len(self._buf)
                     deadline = time.monotonic() + idle
+                    done = end(bytes(self._buf)) if end is not None else 0
+                    if done:
+                        return self._take(done)
                 until = min(deadline, limit)
                 left = until - time.monotonic()
                 if left <= 0:

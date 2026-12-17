@@ -71,6 +71,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                 help="run timing_sensitive tests on timing-tolerant machines too")
     g.addoption("--soak", action="store", type=int, default=0,
                 help="run the soak tests, this many minutes each (0 = skip them)")
+    g.addoption("--walk-seed", action="store", type=int, default=None,
+                help="the menu walk's seed, to replay a walk; default: from the clock, recorded in walk.txt")
     g.addoption("--estimate", action="store_true", default=False,
                 help="print the expected duration of the selected tests and exit")
     g.addoption("--reports", action="store", default="reports",

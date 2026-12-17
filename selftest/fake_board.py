@@ -344,6 +344,7 @@ class FakeBoard:
     silent: bool = False                 # an extension image: answers nothing
     starved: bool = False                # silent until the power is cut: faults["game_silent_above"]
     deaf: bool = False                   # TR BASIC's handler: the port's bytes go to the C64 program until a reset
+    stall_until: float = 0.0             # loop() loading a directory (faults["dir_load_s"]): commands wait until then
     dma: bool = True                     # a TR+; a plain TR has no DMA commands at all
     memory: bytearray = field(default_factory=lambda: bytearray(b"\x20" * 0x10000))
     files: dict[str, bytes] = field(default_factory=dict)
@@ -990,6 +991,9 @@ class FakeBoard:
                 self.starved = True                 # a VIC-cycle hold past this silences the TR+ (BACKLOG 39, 59)
             if self.silent or self.deaf or self.starved:
                 continue
+            left = self.stall_until - time.monotonic()
+            if left > 0:
+                time.sleep(left)
             if first != b"d":                       # 0x64: a token follows; anything else is a letter
                 self._letter(end, first.decode("latin-1"))
                 continue

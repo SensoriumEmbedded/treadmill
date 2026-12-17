@@ -59,6 +59,15 @@ def test_parse_sees_handlers_marks_and_the_end_of_a_listing():
         listing.index("missing")
 
 
+def test_a_page_count_of_138_or_more_prints_as_no_number_and_parses_as_0():
+    # As 0.9.1 showed a 4,000-file directory: "Pg 1/" and one character that is no digit.
+    rows = render_listing("sd", "//big", [Entry(UP_DIR, MARK_DIR)], page=(1, 211))
+    assert rows[23].rstrip() == "F1 Teensy Mem  F5 USB Drive  Pg 1/."
+    assert parse_listing(rows).page == (1, 0)
+    assert parse_listing(render_listing("sd", "//big", [], page=(137, 137))).page == (137, 137)
+    assert parse_listing(render_listing("sd", "//big", [], page=(138, 139))).page == (0, 0)
+
+
 def test_marks_follow_the_firmware_extension_table():
     assert [mark_for(n) for n in ("A.PRG", "x.crt", "k.koa", "p.pic", "t.nfo", "s.seq", "d.d81", "r.reu")] == \
         ["Prg", "Crt", "Kla", "Art", "Txt", "Seq", "D81", "REU"]

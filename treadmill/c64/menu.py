@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from treadmill.c64.keys import CRSR_DOWN, CRSR_RIGHT, F1, F3, F5, HOME, RETURN, UP_ARROW, Keys
-from treadmill.c64.screen import SCREEN_COLUMNS, SCREEN_ROWS
+from treadmill.c64.screen import NO_LETTER, SCREEN_COLUMNS, SCREEN_ROWS
 from treadmill.errors import TreadmillError
 from treadmill.observe.channels import DEFAULT_TIMEOUT, POLL_S, ScreenChannel
 
@@ -55,6 +55,10 @@ CLOCK_ANY = "?" * CLOCK_WIDTH
 LEGEND_ROW1 = "F1 Teensy Mem  F5 USB Drive  Pg "
 LEGEND_ROW2 = "F3 SD Card     F7 Help"
 ANY_ROW = "?" * SCREEN_COLUMNS
+# PrintIntByte (StringFunctions.s) tests each digit with a signed branch, so a page number or count of
+# 138 and up prints as one character that is no digit: a directory of 2,604 items or more. Seen in
+# 0.9.1 on a 4,000-file directory. parse_listing reads such a number as 0.
+PRINTS_BELOW = 138
 
 
 class MenuError(TreadmillError):
@@ -74,6 +78,13 @@ def shown_path(path: str) -> str:
     directory name, its leading slash included, to a path that starts as
     "/", so every path off the root begins with two (DriveDirLoad.ino)."""
     return path if path == "/" else "/" + path
+
+
+def path_row(path: str) -> str:
+    """Row 2 for a directory: ``shown_path``, or for one of 40 characters or
+    more "..." and its last 36 (``rsstShortDirPath`` in IOH_TeensyROM.c)."""
+    shown = shown_path(path)
+    return shown if len(shown) < SCREEN_COLUMNS else "..." + shown[-36:]
 
 
 def shown_name(filename: str, show_extensions: bool = False) -> str:
@@ -102,7 +113,7 @@ class Listing:
     source: str                      # as row 1 shows it: "Teensy Mem", "SD Card", "USB Drive"
     path: str
     entries: tuple[Entry, ...]       # this page's
-    page: tuple[int, int]            # (this page, pages)
+    page: tuple[int, int]            # (this page, pages); 0 for one the menu printed as no number
 
     @property
     def names(self) -> list[str]:
@@ -132,7 +143,7 @@ def parse_listing(rows: list[str]) -> Listing | None:
     source = rows[ROW_SOURCE][len("Src: "):CLOCK_COLUMN].rstrip()
     path = rows[ROW_PATH].rstrip()
     pages = rows[ROW_LEGEND1][len(LEGEND_ROW1):].strip().split("/")
-    page = (int(pages[0]), int(pages[1])) if len(pages) == 2 and all(p.isdigit() for p in pages) else (0, 0)
+    page = (_number(pages[0]), _number(pages[1])) if len(pages) == 2 else (0, 0)
     entries = []
     for r in range(FIRST_ITEM_ROW, FIRST_ITEM_ROW + ITEMS_PER_PAGE):
         row = rows[r].ljust(SCREEN_COLUMNS)
@@ -142,6 +153,15 @@ def parse_listing(rows: list[str]) -> Listing | None:
             break
         entries.append(Entry(name, mark, row[HANDLER_COLUMN] == "+"))
     return Listing(source, path, tuple(entries), page)
+
+
+def _number(text: str) -> int:
+    return int(text) if text.isdigit() else 0
+
+
+def _printed(n: int) -> str:
+    """``n`` as the menu prints it (PRINTS_BELOW)."""
+    return str(n) if n < PRINTS_BELOW else NO_LETTER
 
 
 def render_listing(source: str, path: str, entries, page: tuple[int, int] = (1, 1),
@@ -161,7 +181,7 @@ def render_listing(source: str, path: str, entries, page: tuple[int, int] = (1, 
         rows.append("".join(line))
     while len(rows) < ROW_LEGEND1:
         rows.append("")
-    rows.append(f"{LEGEND_ROW1}{page[0]}/{page[1]}")
+    rows.append(f"{LEGEND_ROW1}{_printed(page[0])}/{_printed(page[1])}")
     rows.append(LEGEND_ROW2)
     return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows]
 

@@ -32,18 +32,18 @@ cost or a wart with a known, small fix.
    wedged where a pytest run recovers. `Board.open` now attaches both
    (`attach_recovery`), the reboot rung when the `FirmwareRun` it is given
    knows the hex and the checkout, and `open_station()` takes that run.
-4. **medium, before soak runs** Every command drains for `DRAIN_S` (300 ms)
-   before sending and most waits `TEXT_REPLY`'s 300 ms idle after, in
-   `treadmill/link/trlink.py`; a ping costs about 600 ms on a quiet link
-   and a 200-step menu walk spends two minutes in fixed waits. A design
-   choice: drain only when the tap has seen bytes since the last command,
-   and end a text reply on its known terminator where one exists. The
-   manufacturing test already sends with `Link.drain_when_pending` (a
-   command waits only for stray bytes, and refuses a board whose bytes do
-   not stop); the rest of the suite keeps the fixed drain until soak runs
-   have tried it. Its text replies still end on the idle: about a dozen a
-   board (banner, ping, reset), about 3 s, where the banner reply could end
-   on its `Boot:` line and the ping reply on its `ready!` line.
+4. **medium, the suite-wide switch left** Every command drains for
+   `DRAIN_S` (300 ms) before sending, in `treadmill/link/trlink.py`; a ping
+   cost about 600 ms on a quiet link and a 200-step menu walk spent two
+   minutes in fixed waits. The banner reply now ends on its `Boot:` line
+   (the minimal image's on its UID line) and the ping reply on `ready!`,
+   with the idle kept as the fallback. The manufacturing test and the menu
+   walk (`tests/menu/test_menu_walk.py`) send with `Link.drain_when_pending`
+   (a command waits only for stray bytes, and refuses a board whose bytes do
+   not stop); the walk ran that way for 60 min on a TR+ in the NTSC C128
+   Marco1 in 64 mode (11,453 moves, firmware 0.9.1) and passed. The rest of
+   the suite still drains 300 ms before each command; turning
+   `drain_when_pending` on for it is the step left.
 13. **closed 2026-11-19, with the link-less open and the keyboard board's
    keys.** No way to drive a board whose
    firmware has no USB, such as a TR+ running an extension host (SIDHost).

@@ -10,7 +10,7 @@ from treadmill.c64.screen import (
     C128_RESET, KEYBUF, KEYBUF_128, KEYCOUNT, KEYCOUNT_128, RESET_VECTOR, SCREEN_BYTES,
 )
 from treadmill.link import Link, LinkError, NotAllowed, Refused, trlink
-from treadmill.link.transport import ByteStream, TransportError, open_pipe
+from treadmill.link.transport import PIPE_QUIET_SCALE, ByteStream, TransportError, open_pipe
 from treadmill.link.protocol import DRIVE_SD, ProtocolError
 from selftest.fake_board import BANNER, BANNER_TR, start_fake_board
 
@@ -407,3 +407,38 @@ def test_a_launch_on_a_c128_holds_the_next_dma_command(board_and_link, monkeypat
     link.launch("/treadmill/x.crt")
     link.read_memory(0x0400, 1)
     assert 0.9 < max(slept) <= trlink.C128_LAUNCH_HOLD_S
+
+
+# -- replies that end on their last line, not on the idle after it ---------------------------
+
+MINIMAL_BANNER = (b"\n  FW: TeensyROM+ v0.9.1(minimal)\r\n      Dec 10 2026, 15:08:09\r\n"
+                  b"  Teensy: 816MHz  50.1C  UID: 1\r\n")
+
+
+def test_an_idle_read_with_an_end_returns_at_it_and_leaves_what_follows():
+    stream, far = open_pipe()
+    idle = 1.0 / PIPE_QUIET_SCALE          # a pipe scales quiet periods down: 1 s of quiet here
+    try:
+        far.write(b"line one\nBoot: complete\nLoading IO handler: TeensyROM\n")
+        t0 = time.monotonic()
+        got = stream.read_idle(2.0, idle, 10.0, end=trlink._banner_end)
+        assert got == b"line one\nBoot: complete\n" and time.monotonic() - t0 < 0.5, "the idle was waited"
+        assert stream.read(64, 0.5) == b"Loading IO handler: TeensyROM\n"
+        far.write(MINIMAL_BANNER + b"Busy!\n")
+        assert stream.read_idle(2.0, idle, 10.0, end=trlink._banner_end) == MINIMAL_BANNER
+        assert stream.read(64, 0.5) == b"Busy!\n"
+        far.write(b"no known last line\n")
+        t0 = time.monotonic()
+        assert stream.read_idle(2.0, idle, 10.0, end=trlink._banner_end) == b"no known last line\n"
+        assert time.monotonic() - t0 >= 0.9, "a reply without its last line ends on the idle"
+    finally:
+        stream.close()
+
+
+def test_the_banner_and_the_ready_line_end_without_the_idle(board_and_link, monkeypatch):
+    board, link, _ = board_and_link
+    monkeypatch.setattr(trlink, "TEXT_REPLY", (5.0, 3.0 / PIPE_QUIET_SCALE, 30.0))     # 3 s of quiet here
+    t0 = time.monotonic()
+    assert link.probe().banner.uid == "19277260"
+    assert link.ping() == "TeensyROM+ v0.9 ready!"
+    assert time.monotonic() - t0 < 2.0, "a reply waited out the 3 s idle"

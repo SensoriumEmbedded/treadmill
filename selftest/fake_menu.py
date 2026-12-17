@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import sys
+import time
 from pathlib import Path
 
 from treadmill.c64.keys import (
@@ -19,7 +20,7 @@ from treadmill.c64.keys import (
 )
 from treadmill.c64.menu import (
     ANY_ROW, EMPTY, FIRST_ITEM_ROW, ITEMS_PER_PAGE, MARK_DIR, MARK_NONE, MARK_UNKNOWN, SCREEN_COLUMNS, UP_DIR,
-    Entry, mark_for, render_listing, shown_name, shown_path,
+    Entry, mark_for, path_row, render_listing, shown_name, shown_path,
 )
 from treadmill.c64.screen import REVERSE_VIDEO, SCREEN_BYTES, SCREEN_RAM_DEFAULT, codes_for_text
 from treadmill.c64.settings import (
@@ -181,7 +182,7 @@ class FakeMenu:
             # The NTSC item-type misread: outside the IO read window every other item's type comes back wrong.
             entries = [Entry(e.name, MARK_UNKNOWN if i % 2 == 0 and e.mark != MARK_NONE else e.mark, e.handler)
                        for i, e in enumerate(entries)]
-        return render_listing(self.source, shown_path(self.path), entries, (self.page, self.pages()), clock=CLOCK, banner=banner)
+        return render_listing(self.source, path_row(self.path), entries, (self.page, self.pages()), clock=CLOCK, banner=banner)
 
     def render(self) -> None:
         codes = self._codes(self.rows())
@@ -193,7 +194,7 @@ class FakeMenu:
         frames = [codes]
         if self.draw_by_item and listing:
             entries = self.page_entries()
-            frames = [self._codes(render_listing(self.source, shown_path(self.path), entries[:k],
+            frames = [self._codes(render_listing(self.source, path_row(self.path), entries[:k],
                                                  (self.page, self.pages()), clock="",
                                                  banner=self.board.version_string()))
                       for k in range(len(entries))] + frames
@@ -320,6 +321,9 @@ class FakeMenu:
             else:
                 self.path = entry.name if self.source == "teensy" else f"{self.path.rstrip('/')}/{entry.name[1:]}"
                 self.page, self.cursor = 1, 0
+                load_s = self.board.faults.get("dir_load_s")
+                if load_s:
+                    self.board.stall_until = time.monotonic() + load_s
         elif entry.mark != MARK_NONE:
             self.board.run(f"{self.path.rstrip('/')}/{entry.name}")
 

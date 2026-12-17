@@ -369,7 +369,10 @@ What else the suite takes from a C64 Ultimate:
 `tests/` holds one concern per file: identity and reset (`smoke/`), files to
 the card and back (`transfer/`), a launched program (`launch/`, and the
 function-key vector the loader sets for a JiffyDOS or JaffyDOS KERNAL), the menu's
-item-type marks and navigation (`menu/`), a debug build's timing knobs
+item-type marks and navigation (`menu/`, and a seeded random walk over the
+menu for `--soak N` minutes: each move checked on the screen, the board
+checked every 20 moves, the seed and every move kept in `walk.txt`, and
+`--walk-seed` to replay one), a debug build's timing knobs
 (`debug/`), a timing knob's margin (`sweep/`), IO handlers the host
 drives over USB (`handlers/`: TR BASIC's
 TPUT and TGET, which needs `--attended` where the station has no real

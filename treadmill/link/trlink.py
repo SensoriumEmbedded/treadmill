@@ -14,10 +14,12 @@ bench library's extras (keys, screen, pause, get file).
 from __future__ import annotations
 
 import json
+import re
 import struct
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterator
 
 from treadmill.c64.screen import (
     C128_RESET, CIA2_PORT_A, KEYBUF, KEYBUF_128, KEYBUF_SIZE, KEYCOUNT, KEYCOUNT_128, RESET_VECTOR,
@@ -45,6 +47,13 @@ GET_DATA_S = 180.0
 LISTING_S = 120.0
 TRAILER_S = 0.3
 TEXT_REPLY = (5.0, 0.3, 30.0)    # first byte, idle, total
+# The last line of a reply that has one, so the read ends there and not 300 ms of quiet later
+# (SerUSBIO.ino and Min_SerUSBIO.ino): the main image's banner ends on its Boot: line, MinimalBoot's,
+# which has none, on its UID line, and the ready line on "ready!". A reply of another shape, as an
+# older build's may be, still ends on the idle.
+BANNER_END = re.compile(rb"\n[ \t]*Boot: [^\r\n]*\r?\n")
+MINIMAL_BANNER_END = re.compile(rb"\(minimal\).*?UID: \d+\r?\n", re.S)
+READY_END = re.compile(rb"ready!\r?\n")
 FAIL_TEXT = (1.0, 0.1, 2.0)
 KEYBUF_DRAIN_S = 5.0
 # With drain_when_pending, how long stray bytes may keep arriving before a command is refused: a
@@ -133,6 +142,15 @@ SNOOP_TAKE, SNOOP_ARM, SNOOP_STOP = 0, 1, 2
 C128_LAUNCH_HOLD_S = 1.0
 
 
+def _end_of(pattern: re.Pattern[bytes], data: bytes) -> int:
+    m = pattern.search(data)
+    return m.end() if m else 0
+
+
+def _banner_end(data: bytes) -> int:
+    return _end_of(BANNER_END, data) or _end_of(MINIMAL_BANNER_END, data)
+
+
 class Link:
     def __init__(self, stream: ByteStream, *, dma_allowed: bool = False,
                  on_unsolicited: Callable[[bytes], None] | None = None):
@@ -144,6 +162,18 @@ class Link:
         # False: every command first waits out its drain time and discards what came. True: a
         # command goes at once when nothing is waiting, else after the stray bytes have stopped.
         self.drain_when_pending = False
+        self.reply_s = REPLY_S             # how long a command's reply is awaited (patient())
+
+    @contextmanager
+    def patient(self, seconds: float) -> Iterator[None]:
+        """Replies awaited up to ``seconds`` inside the block: the board
+        answers no command while its main loop loads a large card directory,
+        which took over 5 s on a 0.9.1 TR+."""
+        before, self.reply_s = self.reply_s, seconds
+        try:
+            yield
+        finally:
+            self.reply_s = before
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -177,7 +207,7 @@ class Link:
     def version(self) -> str:
         self._send(to_board(VERSION_INFO))
         self._ack("version")
-        return self._s.read_idle(*TEXT_REPLY).decode("latin-1")
+        return self._s.read_idle(*TEXT_REPLY, end=_banner_end).decode("latin-1")
 
     def banner(self) -> Banner:
         return parse_banner(self.version())
@@ -202,7 +232,7 @@ class Link:
             raise NoReply("ping: no reply from the board")
         if from_board(head) == FAIL:
             raise Refused("ping", self._fail_text())
-        rest = self._s.read_idle(*TEXT_REPLY)
+        rest = self._s.read_idle(*TEXT_REPLY, end=lambda b: max(_end_of(READY_END, head + b) - len(head), 0))
         return (head + rest).decode("latin-1").strip()
 
     # -- control ---------------------------------------------------------
@@ -446,11 +476,11 @@ class Link:
             raise LinkError(f"serial did not go quiet in {FLOOD_S:g} s, so nothing was sent{last}")
         self._s.write(data)
 
-    def _ack(self, what: str, timeout: float = REPLY_S) -> None:
+    def _ack(self, what: str, timeout: float | None = None) -> None:
         self._expect(ACK, what, timeout)
 
-    def _expect(self, token: int, what: str, timeout: float = REPLY_S) -> None:
-        deadline = time.monotonic() + timeout
+    def _expect(self, token: int, what: str, timeout: float | None = None) -> None:
+        deadline = time.monotonic() + (self.reply_s if timeout is None else timeout)
         text = None
         while True:
             reply = self._s.read(REPLY_BYTES, max(deadline - time.monotonic(), 0.0))

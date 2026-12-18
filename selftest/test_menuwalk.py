@@ -209,6 +209,43 @@ def test_a_move_waits_out_a_directory_that_loads_for_longer_than_a_reply(walked,
     assert e.value.step is w.steps[-1]
 
 
+def test_a_walk_stops_before_its_first_move_when_the_board_finds_no_sd_card(walked):
+    # A 0.9.1 TR+ moved to another machine with its card unseated showed one "<Empty>" page at the
+    # card's root, and a 30-minute walk passed having crossed Teensy Mem alone.
+    fake, link, walk = walked
+    fake.faults["no_sd"] = True
+    w = walk()
+    with pytest.raises(menuwalk.NoCard, match=r"no SD card \(Specified storage device was not found: 1\)"):
+        w.run(moves=5)
+    assert w.steps == []
+
+
+def test_a_walk_records_whether_the_board_found_a_usb_drive(walked):
+    fake, link, walk = walked
+    w = walk()
+    w.run(moves=0)
+    assert w.usb is True and "drives: SD card, a USB drive\n" in w.record()
+    fake.faults["usb_ready_after_s"] = None
+    w = walk()
+    w.run(moves=0)
+    assert w.usb is False and "drives: SD card, no USB drive\n" in w.record()
+
+
+def test_by_video_a_walk_never_enters_the_selected_top_entry(walked):
+    # A plain-TR walk on a 0.9.1 TR+ read "_Firmware" in the menu's reversed highlight as " Firmware"
+    # and stopped when the path row it landed on read "_Firmware" (backlog 9).
+    fake, link, walk = walked
+    fake.files["/other/a.prg"] = b"\x01\x08"
+    fake._ensure_directories("/other/a.prg")
+    w = walk(seed=3)
+    w.run(moves=0)
+    w._go(menuwalk.Step(len(w.steps), "source", "sd", Place("sd", "/", 1)), SOURCE_KEYS["sd"])
+    assert [e.mark for e in w.listing.entries[:2]] == [MARK_DIR, MARK_DIR], w.listing.names
+    assert w._enterable(w.place, w.listing.entries) == [0, 1]
+    w._by_video = lambda: True
+    assert w._enterable(w.place, w.listing.entries) == [1]
+
+
 def test_a_long_path_row_keeps_its_last_36_characters():
     from treadmill.c64.menu import path_row
     assert path_row("/") == "/" and path_row("/many/deep") == "//many/deep"

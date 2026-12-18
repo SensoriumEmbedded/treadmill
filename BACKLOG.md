@@ -334,13 +334,22 @@ cost or a wart with a known, small fix.
    each read, so `wait_text()` polls at a few reads a second. Reuse the
    last refined calibration while the frame has not moved, and refine when
    the decode confidence drops.
-9. **low** A reversed edge-line glyph reads as a solid block or a space.
+9. **medium** A reversed edge-line glyph reads as a solid block or a space.
    `match()` in `treadmill/observe/glyphs.py` calls a cell solid when its
-   interior does not vary, and the interior leaves out the two-pixel margin
-   where such a glyph's one dark row lies. On the bench card a directory
-   name's first character is screen code $E4 (reversed $64), which video
-   read as $A0 on one capture and as a space on the next. No golden holds
-   one yet.
+   interior, `INTERIOR` (2 px of the 16) left out on each side, does not
+   vary, before any template is tried, and such a glyph's one dark row lies
+   in that margin. On the bench card a directory name's first character is
+   screen code $E4 (reversed $64, the menu's "_"), which video read as $A0
+   on one capture and as a space on the next. The menu walk stopped on it:
+   on a TR+ in the C64 002b with DMA masked (firmware 0.9.1), the highlight
+   bar over "_Firmware" read as " Firmware", while the path row, not
+   reversed, read right. No golden holds one yet. Not a plain widening of
+   the solid test: a reversed space at the bar's top or bottom edge picks up
+   the black rows beside it through the capture's blur, so it would read as
+   a reversed "_" instead. Fix: in a solid-looking cell, test the outer rows
+   and columns against the templates that differ only there (reversed "_"
+   and its kin), and check against saved frames of the highlight bar. The
+   walk does not enter the highlighted entry by video meanwhile.
 10. **closed 2026-11-19, with the region switch.** Banks and calibrations
    were keyed by machine, not by video standard. `bank_path()` in
    `treadmill/session.py` and `calibration_path()` in

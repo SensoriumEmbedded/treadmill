@@ -29,8 +29,8 @@ from treadmill.knobs import KNOBS, standard_of
 from treadmill.link.banner import parse_banner
 from treadmill.mfg import IGETIN, JIFFY_CLOCK, LED_ROW
 from treadmill.link.protocol import (
-    ACK, C64_PAUSE_OFF, C64_PAUSE_ON, DELETE_FILE, DIR_END, DIR_START, DRIVE_TEENSY, DRIVE_USB, FAIL, FW_CHECK,
-    FW_FULL, FW_MINIMAL, GET_DIR_NDJSON, GET_FILE, GOOD_SID, LAUNCH_FILE, MENU_ONLY, PING, POST_FILE,
+    ACK, C64_PAUSE_OFF, C64_PAUSE_ON, DELETE_FILE, DIR_END, DIR_START, DRIVE_SD, DRIVE_TEENSY, DRIVE_USB, FAIL,
+    FW_CHECK, FW_FULL, FW_MINIMAL, GET_DIR_NDJSON, GET_FILE, GOOD_SID, LAUNCH_FILE, MENU_ONLY, PING, POST_FILE,
     READ_C64_MEM, RESET_C64, SNOOP_TAP, SPANS_LOCKED, SPANS_MAX, VERSION_INFO, WRITE_C64_MEM, WRITE_C64_SPANS,
     board_reply, checksum,
 )
@@ -1475,6 +1475,10 @@ class FakeBoard:
             self._reply(end, DIR_START)
             end.write("".join(json.dumps(e) + "\r\n" for e in self._teensy_listing()).encode("latin-1"))
             self._reply(end, DIR_END)
+            return
+        # faults["no_sd"]: no card in the slot, so SD.begin() fails in GetStorageDevice.
+        if drive == DRIVE_SD and self.faults.get("no_sd"):
+            self._refuse(end, f"Specified storage device was not found: {drive}")
             return
         # faults["usb_ready_after_s"]: the thumb drive mounts that long after power-on, None never; until then
         # its volume does not open, as GetDirectoryCommand finds it.

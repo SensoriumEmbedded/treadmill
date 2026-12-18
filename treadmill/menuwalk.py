@@ -19,8 +19,17 @@ directory whose page count the menu prints as no number (``PRINTS_BELOW``):
 no page of it could be checked, so the walk logs it, goes back up, and never
 enters it again.
 
+Before the first move the walk asks the board over serial for each card's
+root. It stops if the board finds no SD card: the card's root would be one
+"<Empty>" page, and a walk of Teensy Mem alone would pass. A USB drive need
+not be there; the record says whether it was.
+
 Every read is ``exact``: by DMA where the board allows it, so a TR+ walk
-compares screen RAM and never a misread row; by video on a plain TR.
+compares screen RAM and never a misread row; by video on a plain TR. By
+video the walk never enters a page's top entry. Every listing is read with
+the selection there, drawn reversed, and a reversed "_" reads as a space
+(backlog 9), so a name learned from that row need not match the path row
+the move lands on.
 """
 
 from __future__ import annotations
@@ -58,6 +67,10 @@ class WalkMismatch(TreadmillError):
     def __init__(self, step: "Step", why: str, screen: str = ""):
         super().__init__(f"step {step.n} ({step.describe()}): {why}")
         self.step, self.why, self.screen = step, why, screen
+
+
+class NoCard(TreadmillError):
+    """The board finds no SD card, so the walk does not start."""
 
 
 @dataclass(frozen=True)
@@ -157,6 +170,7 @@ class MenuWalk:
         self.listing: Listing | None = None
         self.checks = 0
         self.unprinted: set[tuple[str, str]] = set()     # (drive, path) of directories left unchecked
+        self.usb: bool | None = None                     # whether the board found a USB drive (check_drives)
 
     # -- the walk ----------------------------------------------------------------
 
@@ -168,6 +182,7 @@ class MenuWalk:
         walk has run that way."""
         t0 = time.monotonic()
         self.board.link.drain_when_pending = True
+        self.check_drives()
         self._go(Step(0, "source", "teensy", Place("teensy", "/", 1)), SOURCE_KEYS["teensy"])
         checked = len(self.steps)
         while (until is None or time.monotonic() < until) and (moves is None or len(self.steps) <= moves):
@@ -177,11 +192,25 @@ class MenuWalk:
                 checked = len(self.steps)
         self.check_board(t0)
 
+    def check_drives(self) -> None:
+        """The card roots the board lists over serial: NoCard when it finds no
+        SD card (GetStorageDevice in FileTransfer.ino refuses), and ``usb``
+        set to whether a USB drive's root opened."""
+        link = self.board.link
+        try:
+            link.list_directory("/", "sd", take=1)
+        except Refused as e:
+            raise NoCard(f"the board finds no SD card ({e.text or e})") from None
+        try:
+            link.list_directory("/", "usb", take=1)
+            self.usb = True
+        except Refused:
+            self.usb = False
+
     def move(self) -> Step:
         """One move, drawn from those the current page allows, made and checked."""
         place, entries = self.place, self.listing.entries if self.listing else ()
-        dirs = [i for i, e in enumerate(entries) if e.mark == MARK_DIR and e.name not in (UP_DIR, EMPTY)
-                and (place.drive, _child(place, e.name)) not in self.unprinted]
+        dirs = self._enterable(place, entries)
         allowed = {m: w for m, w in WEIGHTS.items()
                    if not (m == "into" and not dirs) and not (m == "out" and place.path == "/")}
         move = self.rng.choices(list(allowed), weights=list(allowed.values()))[0]
@@ -205,6 +234,18 @@ class MenuWalk:
         if move == "home":
             return self._go(Step(n, move, "", Place(place.drive, place.path, 1)), HOME)
         return self._sid(Step(n, move, "", place))
+
+    def _enterable(self, place: Place, entries: tuple[Entry, ...]) -> list[int]:
+        """The indexes of the page's directories a move may enter: not the
+        up-dir entry, not one left for its page count, and by video not the
+        top entry, the selected one, which the menu draws reversed."""
+        skip_top = self._by_video()
+        return [i for i, e in enumerate(entries) if e.mark == MARK_DIR and e.name not in (UP_DIR, EMPTY)
+                and (place.drive, _child(place, e.name)) not in self.unprinted and not (i == 0 and skip_top)]
+
+    def _by_video(self) -> bool:
+        screen = self.menu.screen
+        return not (screen.link is not None and screen.dma_allowed())
 
     def _go(self, step: Step, *keys: int) -> Step:
         t0 = time.monotonic()
@@ -309,6 +350,8 @@ class MenuWalk:
         """The seed and every step, for the artifacts."""
         lines = [f"seed {self.seed}", f"{len(self.steps)} moves, {self.checks} board checks",
                  f"{len(self.model.seen)} pages of {len(self.model.pages)} directories seen"]
+        if self.usb is not None:
+            lines.append(f"drives: SD card, {'a USB drive' if self.usb else 'no USB drive'}")
         lines += [f"no page count shown (not checked): {SOURCES[d]} {p}" for d, p in sorted(self.unprinted)]
         lines += [f"{s.n:5d} {s.seconds:6.2f}s {s.describe()}" for s in self.steps]
         return "\n".join(lines) + "\n"

@@ -1105,3 +1105,18 @@ cost or a wart with a known, small fix.
    check that the read is a KERNAL (its vectors at $FFFA-$FFFF point into
    $E000-$FFFF) and read again if not, in one helper the three readers
    share.
+
+94. **medium** A one-edge sweep runs one pass whatever `--passes` says,
+   and its record says it ran them all. `Sweep.run()`
+   (`treadmill/sweeps.py`) repeats the walk once a pass for `--both`, a
+   grid and a scan, but a one-edge walk calls `search()` once, as pass 1.
+   The record still stores `passes` as asked and its summary line says
+   "N pass(es)"; `edge_of()` compares the passes its points carry, so with
+   one there is nothing to compare and no drift line is printed. The
+   `--passes` help says it repeats the search, and no self-test runs a
+   one-edge walk with more than one pass. On the C128 Marco1 on
+   2026-12-17, a one-edge `sweep w` up from `nS_DMADataHold`'s default
+   with three probes and `--passes 2` probed 9 values, all pass 1, and its
+   `margins.json` says `"passes": 2`: read as written, it is an edge that
+   held over two passes without drifting. Fix: run the one-edge search
+   once a pass, giving `walk_at()` the pass number, as the other modes do.

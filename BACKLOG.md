@@ -45,8 +45,9 @@ cost or a wart with a known, small fix.
    0.9.1 the walk ran this way for 60 min on a TR+ in the NTSC C128 Marco1
    and 30 min on the C64 002b, a plain TR in the NTSC C128 #29 passed tests
    8 and 15, and a TR+ in the C64 002b passed every test folder but the
-   sweeps and the soak tests, apart from three F-key vector cases that could
-   not put back a Special IO setting a newer build had left.
+   sweeps and the soak tests, apart from three F-key vector cases whose
+   checks passed and whose Special IO put-back failed on a value read
+   before the page had drawn it (95).
 13. **closed 2026-11-19, with the link-less open and the keyboard board's
    keys.** No way to drive a board whose
    firmware has no USB, such as a TR+ running an extension host (SIDHost).

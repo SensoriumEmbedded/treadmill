@@ -13,12 +13,15 @@ import pytest
 import selftest.fake_menu as fake_menu
 import treadmill.link.dbgcmds as dbgcmds
 from selftest.fake_board import KNOB_DEFAULTS, start_fake_board
+from selftest.fake_multiio import FakeMultiIO
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from selftest.test_power_ladder import power_lab  # noqa: F401  (a rig with the mains relay)
 from selftest.test_station_keyboard import kb_lab  # noqa: F401
 from treadmill.board import Board
 from treadmill.c64.keys import KernalKeys
-from treadmill.c64.settings import FORMER_NAMES, REU, SPECIAL_IO, Settings, SettingsError
+from treadmill.c64.settings import (
+    FORMER_NAMES, NONE_FITS, REU, SPECIAL_IO, Settings, SettingsError, multi_io_set,
+)
 from treadmill.link import DebugCommands, Link, LinkError
 from treadmill.observe.channels import ScreenChannel
 from treadmill.probes.cpuwatch import CpuWatchProbe
@@ -114,6 +117,79 @@ def test_special_io_goes_by_either_name_of_a_renamed_handler(fake_station, monke
     assert fake.special_io == "USB Mouse"
     assert settings.set_special_io("USB Keyboard") == "USB Mouse"
     assert fake.special_io == "USB Keyboard"
+
+
+def test_the_multi_io_page_sets_a_set_and_puts_every_field_back(fake_station):
+    """Special IO saved Off with SwiftLink in the set: the row keys change
+    nothing until Special IO is On, and each row is read only once the page
+    is drawn again: a read under the key's "Waiting:" can catch TDrive's
+    KERNAL half printed over Off, and taking that as moved presses again."""
+    fake, board, dbg = fake_station
+    fake.multi_io = FakeMultiIO(Special_IO="Off", SwiftLink="On")
+    settings = _settings(board)
+    with settings.multi_io({"TDrive": "KERNAL", "REU": "On"}) as was:
+        assert was["Special IO"] == "Off" and was["SwiftLink"] == "On" and was["TDrive"] == "Off"
+        assert fake.multi_io.running(fake.multi_io.rows) == {"REU": "On", "TDrive": "KERNAL"}
+        assert fake.multi_io.rows["Special IO"] == "On" and fake.menu.settings_page is None
+        assert fake.serves("REU") and not fake.serves("SwiftLink")
+    assert fake.multi_io.rows == FakeMultiIO(Special_IO="Off", SwiftLink="On").rows
+    assert fake.menu.settings_page is None
+
+
+def test_a_multi_io_set_comes_apart_and_together_in_steps_the_firmware_allows(fake_station):
+    """From all three to the REU alone, TDrive goes last: off SwiftLink +
+    REU it would not move, that set being untested. Back again, SwiftLink
+    shows -- beside the REU alone and waits until TDrive is on."""
+    fake, board, dbg = fake_station
+    fake.multi_io = FakeMultiIO(Special_IO="On", TDrive="KERNAL", SwiftLink="On", REU="On")
+    settings = _settings(board)
+    assert settings.multi_io_now()["SwiftLink"] == "On"
+    with settings.multi_io({"REU": "On"}):
+        assert fake.multi_io.running(fake.multi_io.rows) == {"REU": "On"}
+        assert fake.multi_io.fields()["SwiftLink"] == NONE_FITS
+    assert fake.multi_io.running(fake.multi_io.rows) == {"SwiftLink": "On", "REU": "On", "TDrive": "KERNAL"}
+
+
+def test_an_untested_multi_io_set_needs_untested_sets_allowed_first(fake_station):
+    """SwiftLink + REU fits but nobody has run it: the REU shows -- beside
+    SwiftLink until untested sets are allowed, and hiding them again with
+    the set still on would clear it, so that comes after the set is gone."""
+    fake, board, dbg = fake_station
+    fake.multi_io = FakeMultiIO(Special_IO="On")
+    settings = _settings(board)
+    with settings.multi_io({"SwiftLink": "On", "REU": "On", "Untested": "Allow"}):
+        assert fake.multi_io.running(fake.multi_io.rows) == {"SwiftLink": "On", "REU": "On"}
+    assert fake.multi_io.rows == FakeMultiIO(Special_IO="On").rows
+
+
+def test_a_multi_io_set_that_cannot_run_raises_and_puts_back_what_it_found(fake_station):
+    """MIDI and the REU both clear the IRQ line: with MIDI on, the REU shows
+    --, and the set stops there; the rows it had changed go back."""
+    fake, board, dbg = fake_station
+    fake.multi_io = FakeMultiIO(Special_IO="On", USB_Mouse="On")
+    settings = _settings(board)
+    with pytest.raises(SettingsError) as e:
+        with settings.multi_io({"MIDI": "Sequential", "REU": "On"}):
+            raise AssertionError("the block runs only under its set")
+    assert "REU: '--'" in str(e.value) and "MIDI=Sequential" in str(e.value)
+    assert fake.multi_io.rows == FakeMultiIO(Special_IO="On", USB_Mouse="On").rows
+    with pytest.raises(SettingsError) as e:
+        settings.set_special_io(REU)
+    assert "Multi IO page" in str(e.value) and fake.multi_io.rows["Special IO"] == "On"
+    fake.multi_io = None
+    with pytest.raises(SettingsError) as e:
+        settings.set_multi_io({"REU": "On"})
+    assert "no Multi IO page" in str(e.value) and fake.special_io == "None"
+
+
+def test_multi_io_sets_are_read_from_rows_and_settings():
+    assert multi_io_set("TDrive=KERNAL, swiftlink=on,REU=On") == {"TDrive": "KERNAL", "SwiftLink": "On", "REU": "On"}
+    assert multi_io_set("Kernal Replace=On,untested=allow") == {"Kernal Replace": "On", "Untested IO combos": "Allow"}
+    for text, said in (("TDrive", "give ROW=SETTING"), ("Special IO=On", "give ROW=SETTING"),
+                       ("REU=Maybe", "one of Off, On"), ("REU=On,REU=Off", "REU twice")):
+        with pytest.raises(SettingsError) as e:
+            multi_io_set(text)
+        assert said in str(e.value), text
 
 
 def _reu_program(tmp_path: Path) -> Path:

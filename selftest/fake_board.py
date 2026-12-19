@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from selftest.fake_menu import TREE, UP_DIR, FakeMenu
+from selftest.fake_multiio import FakeMultiIO
 from selftest.fake_programs import ExpPort, ExtPorts, ReuChecker
 from treadmill.c64.screen import (
     C128_RESET, CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, KEYBUF, KEYBUF_128, KEYBUF_SIZE, KEYCOUNT, KEYCOUNT_128,
@@ -58,6 +59,8 @@ IDREAD_WRONG_PER_NS = 0.02
 MINIMAL_BANK = 64                 # a chip in this EasyFlash bank or above makes the main image hand off
 REU_ROUNDS_PER_S = 142.0          # the bench's rate: about 1,420 rounds in 10 s
 REU_NAMES = ("512KB REU", "REU+USB Mouse/Disk")
+# The Special IOs that serve each Multi IO service a probe reads, by the Multi IO row's name.
+SERVED_BY = {"REU": REU_NAMES, "SwiftLink": ("Swift-Turbo/Modem",)}
 # The built-in programs the manufacturing test launches, by the name ending their path.
 PROGRAMS = {"TeensyROM External Ports Test": ExtPorts, "TR+ C64 Expansion Port Test": ExpPort,
             "REU-Checker v1.0            +REU": ReuChecker}
@@ -412,6 +415,7 @@ class FakeBoard:
     reghammer: RegHammer | None = field(default=None, repr=False)
     menuread: MenuRead | None = field(default=None, repr=False)   # menuread.a in the menu's place
     special_io: str = "None"             # the Settings page's Special IO: what a launched PRG runs beside
+    multi_io: FakeMultiIO | None = None  # a build with the Multi IO page: its set, in place of special_io
     kernal_file: str | None = None       # the Kernal Replace file the menu's K chose ("SD:/path")
     extension_host: str = "None installed."   # the Installed Extension page's host line (MakeExtHostStr)
     # Its /VMS package rows from row 12 (VMPackageList.h's layout), last launch included.
@@ -443,6 +447,13 @@ class FakeBoard:
 
     def version_string(self) -> str:
         return parse_banner(self.banner).version or "TeensyROM"
+
+    def serves(self, service: str) -> bool:
+        """Whether a launched PRG runs beside ``service`` (a Multi IO row's
+        name): the Special IO for it, or on a Multi IO build its set."""
+        if self.multi_io is not None:
+            return self.multi_io.serves(service)
+        return self.special_io in SERVED_BY[service]
 
     def run(self, path: str) -> None:
         """What a launched program does to the screen: hello.a paints its text

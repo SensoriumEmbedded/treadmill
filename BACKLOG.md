@@ -476,15 +476,20 @@ cost or a wart with a known, small fix.
    board's banner (`current_banner()`, `find_port()` with no wait) before
    the `board` fixture opens the station, and only `Board.open()` in
    `treadmill/board.py` turns a latched relay channel on, so with the
-   mains latched off the TeensyROM is not on USB and the run should stop
-   with "not found" before it builds, though `power --help` says a run
-   turns the channel on first. A `--fw none` run is not affected. Found by
-   reading the code on 2026-12-13, and seen on the bench on 2026-12-18:
-   two `ref=Release_v0.9.1` runs, a plain TR in the NTSC C128 #29 and a
-   TR+ in the C64 002b, each latched off after the run before, stopped with
-   "firmware: no TeensyROM with chip id ..." before the build, and `power
-   on` first got both past it. Fix: turn a latched channel on and wait for
-   the board before the banner read, as `Board.open()` does.
+   mains latched off the TeensyROM is not on USB and the run stops with
+   "no TeensyROM with chip id ..." before it builds, though `power --help`,
+   the skill and the README say the next run turns the channel on first,
+   which holds only for `--fw none`. Found by reading the code on
+   2026-12-13, then seen on 2026-12-16 on a TR+ in the NTSC C64 #14 and on
+   2026-12-18 on a plain TR in the NTSC C128 #29 and a TR+ in the C64
+   002b, each run `ref=Release_v0.9.1` and each station latched off after
+   the run before. `power on` just before the run is no way round it: on
+   #14 the firmware step opened the port 2 s after power-on, while
+   MinimalBoot handed over to the main image, and the run aborted "the
+   connection to the board closed". `power on`, then a wait until the
+   board was on USB and 20 s more, got #29 and 002b past it. Fix: the
+   firmware step turns a latched channel on and waits for the board, as
+   `Board.open()` does, before the banner read.
 
 ## Tests and fixtures
 
@@ -1064,20 +1069,10 @@ cost or a wart with a known, small fix.
    rows), or the highlighted row read under the confidence floor. Fix:
    `find()`'s error carries the rows each page read, so the next miss says
    which; then the fix that reading calls for.
-91. **medium** A run that builds its firmware aborts on a station whose
-   mains are latched off. The firmware step (`prepare_firmware`,
-   `treadmill/firmware/prepare.py`) looks for the board by its chip id
-   before the session turns latched-off mains on (`on_if_latched`,
-   `treadmill/session.py`), so on 2026-12-16 `run --fw ref=Release_v0.9.1`
-   on #14 (NTSC C64, TR+ on 0.9.1), its mains latched off after the
-   previous run, aborted "no TeensyROM with chip id" with no test run; the
-   skill and the README say the next run turns them on first, which holds
-   only for `--fw none`. Switching the mains on just before the run is no
-   way round it: the firmware step opened the port 2 s after power-on,
-   while MinimalBoot handed over to the main image, and that run aborted
-   "the connection to the board closed". Fix: the firmware step turns
-   latched-off mains on and waits for the board, as the session does,
-   before it looks for it.
+91. **closed 2026-12-19, as a duplicate of 85.** A run that builds its
+   firmware aborts on a station whose mains are latched off; 85 now
+   carries its run on the NTSC C64 #14 and its finding that switching the
+   mains on 2 s before the run does not get past it.
 92. **medium** viccol fails a value on one stray frame, and real VIC-IIs
    give one. `VicColProbe.sample()` (`treadmill/probes/viccol.py`) counts
    the frames with a collision over its dwell, and the sweep fails the

@@ -234,7 +234,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     """Walk one timing knob until a probe fails, bisect the edge (one way, or
     both), or scan a range; restore the defaults; record the margin."""
     from treadmill import margins
-    from treadmill.c64.settings import REU, SWIFTLINK, Settings
+    from treadmill.c64.settings import REU, SWIFTLINK, Settings, SettingsError, multi_io_set
     from treadmill.driver import Harness
     from treadmill.observe.golden import Golden
     from treadmill.knobs import standard_of
@@ -297,6 +297,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if args.set_rule == "G2" and (knob.name != "nS_PLAprop" or [knob_named(k).name for k in fixed] != ["nS_RWnReady"]):
         raise CommandError("--set-rule G2 is nS_RWnReady held for an nS_PLAprop walk: sweep nS_PLAprop with only "
                            "--set nS_RWnReady=N", EXIT_USAGE)
+    multi_io = None
+    if args.multi_io is not None:
+        try:
+            multi_io = multi_io_set(args.multi_io)
+        except SettingsError as e:
+            raise CommandError(f"--multi-io: {e}", EXIT_USAGE) from None
     log = _log_for(args)
     _warm_up(args, log)
     with Harness(_harness_options(args), f"sweep-{knob.letter}", log) as h:
@@ -401,7 +407,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             probes.append(DblSampleProbe(dbg, knob, log=log))
         with contextlib.ExitStack() as stack:
             settings = Settings(ns["screen"], ns["keys"], log=log)
-            if any(isinstance(p, SwiftReadProbe) for p in probes):
+            if multi_io is not None:
+                stack.enter_context(settings.multi_io(multi_io))
+            elif any(isinstance(p, SwiftReadProbe) for p in probes):
                 stack.enter_context(settings.special_io(SWIFTLINK))
             elif any(isinstance(p, ReuLoopProbe) and not isinstance(p, CpuWatchProbe) or isinstance(p, RegReadProbe)
                      for p in probes):
@@ -419,6 +427,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                            past_cap=args.past_cap, log=log).run()
         record = margins.build(margin.to_dict(), margins.context_for(board, h.firmware.record if h.firmware else None,
                                                                      image=args.image), set_rule=args.set_rule)
+        if multi_io is not None:
+            record["multi_io"] = multi_io
         h.run_dir.write_json(margins.NAME, record, h.folder)
         payload = {**record, "run_dir": str(h.run_dir.path), "folder": str(h.folder)}
     _emit(payload, args.json, margin.describe() + f"\n{margins.NAME} in {h.folder}")
@@ -1355,6 +1365,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--set", action="append", metavar="KNOB=VALUE",
                    help="another knob at VALUE for the whole sweep, put back with the defaults (repeatable); the "
                         "swept knob's limits follow it, so nS_PLAprop goes down to an nS_RWnReady set low")
+    s.add_argument("--multi-io", metavar="ROW=SETTING,...",
+                   help="a build with the Multi IO page (Special IO On or Off, a row for each service): Special IO "
+                        "On with exactly these services for the sweep, and every field put back after, in place "
+                        "of the REU or SwiftLink Special IO the probes would set, as TDrive=KERNAL,SwiftLink=On,"
+                        "REU=On (the rows: MIDI, SwiftLink, REU, GeoRAM, Kernal Replace, TDrive, Debug, USB Mouse, "
+                        "Untested IO combos; the named services are switched on in the order given, one with no "
+                        "room yet after the rest, and any other service is switched off); the margin record "
+                        "keeps the set as multi_io")
     s.add_argument("--set-rule", choices=["G2"],
                    help="the rule that chose --set's values, kept in the margin record so the charts count the "
                         "row as the knob's own: G2, nS_RWnReady a fine step above its lowest clean value (the "

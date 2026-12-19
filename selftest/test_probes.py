@@ -1141,6 +1141,28 @@ def test_sweep_command_with_swiftread_sets_swiftlink_and_puts_it_back(lab: Path,
     assert fakes[-1].special_io == "None" and fakes[-1].reghammer is None
 
 
+def test_sweep_command_under_a_multi_io_set(lab: Path, capsys, monkeypatch):  # noqa: F811
+    """--multi-io sets the set for the sweep and puts every field back,
+    Special IO Off included, and the record keeps the set."""
+    from selftest.test_power_ladder import _fake_board_with
+    from treadmill.cli import EXIT_OK, EXIT_USAGE, main
+    import json
+    fakes = []
+
+    def started(fake):
+        fake.multi_io = FakeMultiIO(SwiftLink="On")
+        fakes.append(fake)
+    _fake_board_with(monkeypatch, started)
+    assert main(_swiftread_sweep(lab) + ["--multi-io", "TDrive=KERNAL,SwiftLink=On"]) == EXIT_OK, \
+        capsys.readouterr().err
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["multi_io"] == {"TDrive": "KERNAL", "SwiftLink": "On"} and payload["probes"] == ["swiftread"]
+    assert payload["edges"]["up"]["clean_to"] == 200
+    assert fakes[-1].multi_io.rows == FakeMultiIO(SwiftLink="On").rows
+    assert main(_swiftread_sweep(lab) + ["--multi-io", "TDrive=Turbo"]) == EXIT_USAGE
+    assert "TDrive=Turbo: one of Off, KERNAL, Agent" in _error_json(capsys.readouterr().err)["error"]
+
+
 def test_sweep_command_under_minimalboot(lab: Path, capsys):  # noqa: F811
     from treadmill.cli import EXIT_OK, EXIT_USAGE, main
     import json

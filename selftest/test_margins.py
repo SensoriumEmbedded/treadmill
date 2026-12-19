@@ -50,6 +50,9 @@ def test_a_shrink_against_another_build_is_a_warning():
     assert warnings == [f"nS_PLAprop up: clean to 205, 25 ns inside 230 on old ({old['when']})"]
     assert margins.shrinks(_record(commit="new", up=(225, 230)), [old]) == [], "5 ns is inside the 10 ns grain"
     assert margins.shrinks(now, []) == []
+    multi_io = {**_record(commit="new", up=(205, 210)), "multi_io": {"TDrive": "KERNAL", "REU": "On"}}
+    assert margins.shrinks(multi_io, [old]) == [], "a sweep under a Multi IO set is held to its own set's only"
+    assert margins.suggest([old, multi_io], "s1") == margins.suggest([old], "s1"), "and sets no floor"
 
 
 def test_suggest_takes_a_step_inside_the_worst_edge_and_never_past_the_default():

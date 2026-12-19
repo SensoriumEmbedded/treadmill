@@ -1151,27 +1151,28 @@ cost or a wart with a known, small fix.
    the handler it set. Item 90 may be the same race in `find()`; it stays
    open.
 
-96. **medium** regread counts every read wrong when a register's first
-   read-back was a bad read. With `HAMMER`, `reureadback.a` sets
-   $DF02-$DF08 once and keeps what each first reads back (`expect`, zero
-   page $F7-$FD) as the value every later read is compared with, and
-   `RegReadProbe.setup()` (`treadmill/probes/regread.py`) refuses when more
-   than half the reads at the defaults come back wrong, asking "is Special
-   IO set to an REU?". A first read-back that was itself wrong makes every
-   later read wrong, the right ones included, so a handler that answers
-   late now and then looks like no REU at all. Nor can a sweep walk down
-   from a failing default to find the edge: setup checks at the defaults
-   before the first point, and `--set` values apply only per point. On the
-   C64 #14 (NTSC, TR+) running a Multi IO prototype (ce4f078d on
+96. **closed 2026-12-19, with the reads counted against the values
+   written.** regread counted every read wrong when a register's first
+   read-back was a bad read: with `HAMMER`, `reureadback.a` kept what each
+   register first read back (zero page $F7-$FD) as the value every later
+   read was compared with, and `RegReadProbe.setup()`
+   (`treadmill/probes/regread.py`) refused when more than half the reads at
+   the defaults came back wrong, asking "is Special IO set to an REU?". On
+   the C64 #14 (NTSC, TR+) running a Multi IO prototype (ce4f078d on
    wesbiggs/TeensyROM's proto/combined-special-io), with TDrive's KERNAL
    and the REU on, regread's setup counted every read wrong in two runs on
-   2026-12-19 (9056 and 9051 reads). The program's wrong-value histogram at
-   $C200, read afterward, showed $DF02, written $A5, reading $A5 on about
-   73% of first reads and $A5 with more bits set ($A7, $AF) on the rest;
-   with the REU alone on the same build the registers read clean to
-   `nS_PLAprop` 223. The values the run took as right were lost: the reset
-   back to the menu cleared zero page. Fix: compare each register with the
-   value written, or with that value and the register's fixed bits for one
-   that reads back other bits by design, kept where a return to the menu
-   leaves them. In the same change setup's check could run at the sweep's
-   first value, so a walk down from a failing default can start.
+   2026-12-19 (9056 and 9051 reads), while the program's histogram showed
+   $DF02 reading its written $A5 on about 73% of first reads. The loop now
+   compares each register with the value written, which TeensyROM's REU
+   returns for all seven (`IOH_REU.c`, on main and on that build) and
+   SwiftLink for its two, kept in zero page for the 9-cycle read, and keeps
+   the first read-back at $C148 for the record (`first_read`), where a
+   return to the menu leaves it. The setup of regread and swiftread refuses
+   only where most reads are wrong twice, open bus with nothing serving the
+   registers: a read right on its second try is the handler answering late,
+   so a default where many are starts. A walk still stops at the first
+   value that fails, so the edge below a failing default is found by
+   walking up to it, `--from N --to d`; the default fails its check after
+   the walk as well, and the Teensy is restarted once. Against the old
+   program and setup the new self-tests fail on the first read-back and on
+   the refusal.

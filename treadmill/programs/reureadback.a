@@ -13,11 +13,14 @@
 ; With -DHAMMER=1 there are no transfers: $DF02-$DF08 are set once, and the loop reads them
 ; back over and over, an IO2 read every 9 cycles, so a cycle isrPHI2 answers late is caught
 ; about 60 times as often as by the transfer loop; rounds counts 256 passes over the seven.
-; A read that differs is read again 14 to 17 cycles later. Right then, the first read was
-; answered late, and it counts in the register's misses; wrong again, it counts in its
-; second misses instead, and the register is set again in case it really changed. The
-; wrong value itself is kept, and counted by value in the register's histogram. The split
-; and the histogram follow TeensyROM PR #119's reuhammer.a.
+; A read is right when it is the value written, as TeensyROM's REU returns all seven
+; (IOH_REU.c); a 1764's bank register would read its unused bits as 1. Taking the first
+; read-back as right instead made every read wrong whenever that one was answered late
+; (treadmill backlog 96). A read that differs is read again 14 to 17 cycles later. Right
+; then, the first read was answered late, and it counts in the register's misses; wrong
+; again, it counts in its second misses instead, and the register is set again in case it
+; really changed. The wrong value itself is kept, and counted by value in the register's
+; histogram. The split and the histogram follow TeensyROM PR #119's reuhammer.a.
 ;
 ; With -DSWIFT=1 as well the loop reads SwiftLink's command and control registers, $DE02 and
 ; $DE03, which IO1Hndlr_SwiftLink answers with the values last written: two IO1 reads every
@@ -46,7 +49,8 @@ hist    = $c200         ; HAMMER: per register a page of low bytes and one of hi
 histend = hist + 14 * 256
 source = $4000
 dest   = $5000
-expect = $f7            ; HAMMER: what each register read back once set, 7 bytes
+first  = $c148          ; HAMMER: what each register first read back, 7 bytes, for the record
+expect = $f7            ; HAMMER: the values written, in zero page for the loop's 3-cycle compare
 pass   = $fe            ; HAMMER: passes toward the next round
 ptr    = $f5            ; HAMMER: the histogram page being counted in
 
@@ -107,8 +111,9 @@ fetch    = $91          ; execute now, REU to C64
         ldx #nhregs-1
 -       lda hvals,x
         sta hregs,x
-        lda hregs,x             ; what the register holds, unused bits included
         sta expect,x
+        lda hregs,x
+        sta first,x
         dex
         bpl -
         lda #0

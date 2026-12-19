@@ -11,12 +11,13 @@ to 230 (BACKLOG 35).
 
 ``regread`` runs ``reureadback.a`` built with ``HAMMER``, Special IO at the
 REU: the C64 sets $DF02-$DF08 once and reads them back, an IO2 read every 9
-cycles; a read that comes back wrong is read again a few cycles later and
-counted as late (right then) or wrong twice. The probe starts a CIA2 timer
-NMI that stores to $D418 every 200 cycles, as ``reuhammer.py`` runs it.
-``regread-jobs`` runs host DMA jobs beside it, each slice started on that
-store (``treadmill.probes.hostjobs``), and checks the last job's bytes
-landed: the load under which the REU registers read wrong at the defaults.
+cycles; a read that is not the value written is read again a few cycles
+later and counted as late (right then) or wrong twice. The probe starts a
+CIA2 timer NMI that stores to $D418 every 200 cycles, as ``reuhammer.py``
+runs it. ``regread-jobs`` runs host DMA jobs beside it, each slice started
+on that store (``treadmill.probes.hostjobs``), and checks the last job's
+bytes landed: the load under which the REU registers read wrong at the
+defaults.
 
 ``swiftread`` runs the same loop built with ``SWIFT`` too, Special IO at
 SwiftLink: the C64 sets SwiftLink's command and control registers, $DE02 and
@@ -24,6 +25,14 @@ $DE03, once and reads them back, the command keeping SwiftLink's own
 interrupts off so that only the CIA2 asserts NMI. Under a Multi IO set that
 shares IO1 with TDrive KERNAL's mailbox, its reads go through the set's
 table of who answers each register.
+
+The setup of ``regread`` and ``swiftread`` counts a second at the defaults
+and refuses where most reads are wrong twice: open bus, nothing serving the
+registers at Special IO. A read right on its second try is the handler
+answering late, so a default where many are still starts, and the sweep
+reports it at its points. A walk stops at the first value that fails, so
+the edge below a failing default is found by walking up to it: ``--from N
+--to d``.
 
 ``regread-menu`` reads the TeensyROM menu's own IO1 handler: with the menu
 waiting for a key, the probe writes ``menuread.a`` into the C64's RAM by DMA
@@ -64,7 +73,7 @@ from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_default
 READY, READY_VALUE = 0xC104, 0x5A
 COUNTERS, COUNTER_BYTES = 0xC110, 0x37      # reureadback.a: rounds, bad pages, seed, then per register ...
 MISSES, TWICE = 0x10, 0x28                   # ... late misses and misses wrong twice (low bytes; high 8 on)
-HELD = 0xF7                                  # what each register read back once set
+FIRST = 0xC148                               # what each register first read back once set
 REGISTERS = ("$DF02", "$DF03", "$DF04", "$DF05", "$DF06", "$DF07", "$DF08")
 SWIFT_REGISTERS = ("$DE02", "$DE03")          # with SWIFT: SwiftLink's command and control
 START_S = 15.0
@@ -108,7 +117,7 @@ class RegReadProbe:
         self.name = f"{self.base}-jobs" if jobs else self.base
         self.remote = f"/treadmill/{self.name}.prg"
         self.log = log
-        self.held: bytes | None = None
+        self.first: bytes | None = None
         self.rate: float | None = None    # register reads a second at the defaults
         self.rng = random.Random(1)
         self._jobs = Jobs()
@@ -141,16 +150,15 @@ class RegReadProbe:
                 break
         else:
             raise StartError(f"{self.name}: the C64 program never reported ready")
-        self.held = link.read_memory(HELD, len(self.registers))
+        self.first = link.read_memory(FIRST, len(self.registers))
         start_nmi(link)
         self.rate = None
         before = self.counters()
         self.workload(CHECK_S)
         after = self.counters()
         got = self.delta(before, after)
-        # Open bus answers most of the reads wrong where no REU is; a few wrong at the defaults are the
-        # sweep's to report, at its first point.
-        if got.hung or got.failures * 2 > got.samples:
+        twice = sum((a - b) & 0xFFFF for a, b in zip(after[2], before[2]))
+        if got.hung or twice * 2 > got.samples:
             raise SweepError(f"{self.name}: {got.note or 'the C64 program is not reading'} at the defaults: "
                              f"{self.wanted}")
         self._stalled = self._relaunch = False
@@ -222,7 +230,8 @@ class RegReadProbe:
         self.board.wait_for_menu()
 
     def info(self) -> dict:
-        return {"held": {r: f"${v:02X}" for r, v in zip(self.registers, self.held or b"")}, "jobs": self.jobs}
+        return {"first_read": {r: f"${v:02X}" for r, v in zip(self.registers, self.first or b"")},
+                "jobs": self.jobs}
 
 
 class SwiftReadProbe(RegReadProbe):

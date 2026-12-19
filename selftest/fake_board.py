@@ -276,8 +276,8 @@ class C128Basic:
 
 
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
-REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
-SWIFT_HELD = bytes([0xAA, 0x55])  # with SWIFT too: SwiftLink's command and control registers
+REG_WRITTEN = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
+SWIFT_WRITTEN = bytes([0xAA, 0x55])   # with SWIFT too: SwiftLink's command and control registers
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
 MENU_ENTRY = (0xC050).to_bytes(2, "little")
 HANG_AFTER_S = 0.1                # faults["hangs_partway_above"]: how long a program runs there before it hangs
@@ -286,10 +286,10 @@ HANG_AFTER_S = 0.1                # faults["hangs_partway_above"]: how long a pr
 @dataclass
 class RegHammer:
     """reureadback.a built with HAMMER: its counters at $C110 advanced by the
-    clock. With no REU at Special IO most reads are open bus; with one, a
-    share go wrong while the REU read path's window misses the sample point,
-    each counted as late or, one in ten, wrong twice. ``late`` takes what the
-    host's jobs add as well."""
+    clock. With no REU at Special IO most reads are open bus, wrong again on
+    the second read; with one, a share go wrong while the REU read path's
+    window misses the sample point, each counted as late or, one in ten,
+    wrong twice. ``late`` takes what the host's jobs add as well."""
     last: float
     reu: bool                     # the handler it reads is served (the REU, or SwiftLink with SWIFT)
     rounds: float = 0.0
@@ -307,8 +307,9 @@ class RegHammer:
         share = 0.75 if not self.reu else min(1.0, outside_ns * IDREAD_WRONG_PER_NS)
         reads = dt * REG_ROUNDS_PER_S * 256 * 7 / (1.0 + 5.0 * share)
         self.rounds += reads * (1.0 - share) / (256 * self.registers)
-        self.late += reads * share * 0.9
-        self.twice += reads * share * 0.1
+        late = 0.9 if self.reu else 0.0
+        self.late += reads * share * late
+        self.twice += reads * share * (1.0 - late)
 
     def bytes(self) -> bytes:
         """$C110-$C146: rounds, bad pages, seed, then $DF02's late and twice counts (the others' zero)."""
@@ -556,11 +557,11 @@ class FakeBoard:
         if name.startswith("regread"):
             self.reghammer = RegHammer(time.monotonic(), self.serves("REU"))
             self.memory[0xC104] = 0x5A
-            self.memory[0xF7:0xF7 + len(REG_HELD)] = REG_HELD
+            self.memory[0xC148:0xC148 + len(REG_WRITTEN)] = REG_WRITTEN
         if name.startswith("swiftread"):
             self.reghammer = RegHammer(time.monotonic(), self.serves("SwiftLink"), registers=2, path="swift")
             self.memory[0xC104] = 0x5A
-            self.memory[0xF7:0xF7 + len(SWIFT_HELD)] = SWIFT_HELD
+            self.memory[0xC148:0xC148 + len(SWIFT_WRITTEN)] = SWIFT_WRITTEN
         if name == "fkeyvec.prg":
             self._fkeyvec()
             return

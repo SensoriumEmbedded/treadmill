@@ -800,10 +800,13 @@ where idread was clean to 230. So on a TR+ the test sweeps `nS_PLAprop` on
 three slower reads as well (`treadmill/probes/regread.py`). `regread` runs
 `reureadback.a` built with `HAMMER`, Special IO at the REU (set and put
 back): the C64 sets $DF02-$DF08 once and reads them back every 9 cycles,
-counting the wrong reads, with a CIA2 NMI storing to $D418 every 200
-cycles. `regread-jobs` runs the host's WriteC64Spans jobs beside it, 1 KB
-at $6000 a job, each 33-byte slice started on that store, and checks the
-last job landed: the load under which the REU's registers read wrong at the
+counting the reads that are not the value written, with a CIA2 NMI storing
+to $D418 every 200 cycles. Its setup refuses only where most reads are
+wrong twice, open bus with no REU there, so a default the REU answers late
+starts, and `--from N --to d` walks up to the edge below it. `regread-jobs`
+runs the host's WriteC64Spans jobs beside it, 1 KB at $6000 a job, each
+33-byte slice started on that store, and checks the last job landed: the
+load under which the REU's registers read wrong at the
 defaults (BACKLOG 21). `regread-menu` reads the menu's own IO1 handler:
 with the menu waiting for a key it writes `menuread.a` at $C000 by DMA and
 points $0314 at it, so the C64 runs it in the menu's place, reading the

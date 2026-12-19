@@ -304,9 +304,24 @@ def test_regread_finds_the_reu_registers_edge_inside_idread_s(fake_station, tmp_
     assert fake.windows["reu"][1] < fake.windows["io"][1]
     bad = next(p for p in margin.points if p.failed)
     assert "REU register reads wrong" in bad.notes[0] and "$DF02" in bad.notes[0]
-    assert margin.probe_info["regread"]["held"]["$DF02"] == "$A5" and not margin.probe_info["regread"]["jobs"]
+    assert margin.probe_info["regread"]["first_read"]["$DF02"] == "$A5" and not margin.probe_info["regread"]["jobs"]
     assert fake.memory[0xDD0E] == 0x11, "the CIA2 NMI that stores to $D418 is running"
     assert fake.reghammer is None and margin.restored, "the C64 is reset to the menu after the sweep"
+
+
+def test_regread_starts_where_its_reads_answer_late_and_a_walk_up_finds_the_edge_below(fake_station, tmp_path: Path):
+    """A set slower than the REU alone answers most reads late at the
+    default, right on the second try (the C64 #14 under TDrive's KERNAL and
+    the REU, backlog 96): its setup starts, since only open bus is wrong
+    twice, and the edge below the default is found walking up to it."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.windows["reu"] = (100, 120)                      # the default, 150, lies 30 ns past it: 60% read late
+    probe = _regread(board, tmp_path)
+    margin = Sweep(dbg, KNOBS["p"], probe, SearchSpec(start=105, stop=150, step=10, fine=5), fixed={"r": 100},
+                   log=lambda m: None).run()
+    assert (margin.last_clean, margin.first_fail) == (120, 125)
+    assert margin.after["clean"] is False, "the default still fails after the walk"
 
 
 def test_regread_wants_an_reu_at_special_io(fake_station, tmp_path: Path):
@@ -329,7 +344,7 @@ def test_swiftread_reads_swiftlink_s_two_registers_under_a_multi_io_set(fake_sta
     assert (margin.last_clean, margin.first_fail) == (205, 210) and probe.name == "swiftread"
     bad = next(p for p in margin.points if p.failed)
     assert "SwiftLink register reads wrong" in bad.notes[0] and "$DE02" in bad.notes[0]
-    assert margin.probe_info["swiftread"]["held"] == {"$DE02": "$AA", "$DE03": "$55"}
+    assert margin.probe_info["swiftread"]["first_read"] == {"$DE02": "$AA", "$DE03": "$55"}
     clean = next(p for p in margin.points if not p.failed)
     assert clean.samples % (256 * 2) == 0, "rounds of 256 passes over two registers"
     assert fake.reghammer is None and margin.restored
@@ -1137,7 +1152,7 @@ def test_sweep_command_with_swiftread_sets_swiftlink_and_puts_it_back(lab: Path,
     assert main(_swiftread_sweep(lab)) == EXIT_OK, capsys.readouterr().err
     payload = json.loads(capsys.readouterr().out)
     assert payload["probes"] == ["swiftread"] and payload["edges"]["up"]["clean_to"] == 200
-    assert payload["probe_info"]["swiftread"]["held"] == {"$DE02": "$AA", "$DE03": "$55"}
+    assert payload["probe_info"]["swiftread"]["first_read"] == {"$DE02": "$AA", "$DE03": "$55"}
     assert fakes[-1].special_io == "None" and fakes[-1].reghammer is None
 
 

@@ -18,6 +18,13 @@ NMI that stores to $D418 every 200 cycles, as ``reuhammer.py`` runs it.
 store (``treadmill.probes.hostjobs``), and checks the last job's bytes
 landed: the load under which the REU registers read wrong at the defaults.
 
+``swiftread`` runs the same loop built with ``SWIFT`` too, Special IO at
+SwiftLink: the C64 sets SwiftLink's command and control registers, $DE02 and
+$DE03, once and reads them back, the command keeping SwiftLink's own
+interrupts off so that only the CIA2 asserts NMI. Under a Multi IO set that
+shares IO1 with TDrive KERNAL's mailbox, its reads go through the set's
+table of who answers each register.
+
 ``regread-menu`` reads the TeensyROM menu's own IO1 handler: with the menu
 waiting for a key, the probe writes ``menuread.a`` into the C64's RAM by DMA
 and points the IRQ vector at it, so the C64 runs it in the menu's place
@@ -27,7 +34,7 @@ read, the path the menu's banner comes over. Its one write, the string's
 select, could land in a register the firmware keeps in EEPROM if its
 address were read too early, so it sweeps ``nS_PLAprop`` alone (``only``).
 
-All three read their counters by DMA, so they need a TR+ running its main
+All of them read their counters by DMA, so they need a TR+ running its main
 image; the counters are read at the defaults while a DMA knob is off. A
 sample whose reads (or passes) a second fall under ``STALL_SHARE`` of the
 setup's at the defaults stopped partway and fails as a collapse. A wrong
@@ -35,7 +42,7 @@ read costs the loop time of its own, so a sample with wrong reads is slow
 without having stopped: it counts as stopped only if the counters still
 stand still a moment after it (``ALIVE_S``).
 
-The REU loop's rounds and misses, and the menu's passes, are 16-bit
+The register loops' rounds and misses, and the menu's passes, are 16-bit
 counters, read modulo 16 bits: a reading taken longer apart than the
 fastest takes to wrap undercounts. With every REU read wrong the misses
 wrap in a few seconds, and the menu's passes in about 25 s at the defaults.
@@ -59,7 +66,7 @@ COUNTERS, COUNTER_BYTES = 0xC110, 0x37      # reureadback.a: rounds, bad pages, 
 MISSES, TWICE = 0x10, 0x28                   # ... late misses and misses wrong twice (low bytes; high 8 on)
 HELD = 0xF7                                  # what each register read back once set
 REGISTERS = ("$DF02", "$DF03", "$DF04", "$DF05", "$DF06", "$DF07", "$DF08")
-READS_PER_ROUND = 256 * len(REGISTERS)       # a round is 256 passes over the seven
+SWIFT_REGISTERS = ("$DE02", "$DE03")          # with SWIFT: SwiftLink's command and control
 START_S = 15.0
 CHECK_S = 1.0
 ALIVE_S = 0.25                               # the wait before a slow sample's counters are read again
@@ -87,6 +94,9 @@ class RegReadProbe:
     """The REU's registers, read back by the C64; ``jobs``: host DMA jobs beside it."""
 
     unit = "reads"
+    base = "regread"
+    registers = REGISTERS          # a round is 256 passes over these
+    handler, wanted = "REU", "is Special IO set to an REU?"
 
     def __init__(self, board: Board, program: Path, *, dwell: float = 1.0, jobs: bool = False, drive: str = "sd",
                  log=print):
@@ -95,7 +105,7 @@ class RegReadProbe:
         self.dwell = dwell
         self.jobs = jobs
         self.drive = drive
-        self.name = "regread-jobs" if jobs else "regread"
+        self.name = f"{self.base}-jobs" if jobs else self.base
         self.remote = f"/treadmill/{self.name}.prg"
         self.log = log
         self.held: bytes | None = None
@@ -113,8 +123,8 @@ class RegReadProbe:
         """(rounds, each register's late misses, each one's misses wrong twice, when they were read)."""
         b = self.board.link.read_memory(COUNTERS, COUNTER_BYTES)
         word = lambda at: b[at] | b[at + 8] << 8                # noqa: E731
-        return (b[0] | b[1] << 8, tuple(word(MISSES + k) for k in range(len(REGISTERS))),
-                tuple(word(TWICE + k) for k in range(len(REGISTERS))), time.monotonic())
+        return (b[0] | b[1] << 8, tuple(word(MISSES + k) for k in range(len(self.registers))),
+                tuple(word(TWICE + k) for k in range(len(self.registers))), time.monotonic())
 
     def setup(self) -> None:
         if not self.board.dma_allowed():
@@ -131,7 +141,7 @@ class RegReadProbe:
                 break
         else:
             raise StartError(f"{self.name}: the C64 program never reported ready")
-        self.held = link.read_memory(HELD, len(REGISTERS))
+        self.held = link.read_memory(HELD, len(self.registers))
         start_nmi(link)
         self.rate = None
         before = self.counters()
@@ -142,7 +152,7 @@ class RegReadProbe:
         # sweep's to report, at its first point.
         if got.hung or got.failures * 2 > got.samples:
             raise SweepError(f"{self.name}: {got.note or 'the C64 program is not reading'} at the defaults: "
-                             "is Special IO set to an REU?")
+                             f"{self.wanted}")
         self._stalled = self._relaunch = False
         self.rate = got.samples / max(after[-1] - before[-1], 1e-6)
         self.log(f"[sweep] {self.name} at the defaults: {got.samples} register reads in {CHECK_S:.0f} s"
@@ -190,12 +200,12 @@ class RegReadProbe:
         if rounds == 0 and wrong == 0:
             self._stalled = True
             return Sample(1, 1, f"{self.name} stopped: the C64 hung", hung=True)
-        reads = rounds * READS_PER_ROUND + wrong
+        reads = rounds * 256 * len(self.registers) + wrong
         notes = []
         if wrong:
-            worst = max(range(len(REGISTERS)), key=lambda k: late[k] + twice[k])
-            notes.append(f"{wrong} of {reads} REU register reads wrong ({sum(late)} right on a second read), "
-                         f"most at {REGISTERS[worst]}")
+            worst = max(range(len(self.registers)), key=lambda k: late[k] + twice[k])
+            notes.append(f"{wrong} of {reads} {self.handler} register reads wrong ({sum(late)} right on a second "
+                         f"read), most at {self.registers[worst]}")
         if self._jobs.sent or self._jobs.refused:
             notes.append(f"{self._jobs.sent} host jobs")
         failures = wrong + self._jobs.refused
@@ -212,7 +222,15 @@ class RegReadProbe:
         self.board.wait_for_menu()
 
     def info(self) -> dict:
-        return {"held": {r: f"${v:02X}" for r, v in zip(REGISTERS, self.held or b"")}, "jobs": self.jobs}
+        return {"held": {r: f"${v:02X}" for r, v in zip(self.registers, self.held or b"")}, "jobs": self.jobs}
+
+
+class SwiftReadProbe(RegReadProbe):
+    """SwiftLink's command and control registers, read back by the C64."""
+
+    base = "swiftread"
+    registers = SWIFT_REGISTERS
+    handler, wanted = "SwiftLink", "is Special IO serving SwiftLink?"
 
 
 MENU_ORIGIN = 0xC000                # menuread.a's PAYLOADS origin

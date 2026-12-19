@@ -813,6 +813,10 @@ the string's select, could land in a register kept in EEPROM if its
 address were read early, so it sweeps `nS_PLAprop` alone. All three take
 `--probe` in `treadmill sweep` and run in the soaks.
 
+`swiftread` runs the same loop on SwiftLink's command and control
+registers, $DE02 and $DE03, which its handler answers with the values last
+written, Special IO at Swift-Turbo/Modem (set and put back).
+
 A station's floors are in its `[margins]` table, per edge, as knob values:
 `nS_PLAprop = { up = 200, down = 140 }` means the up edge must be clean at
 least to 200 and the down edge at least to 140. `treadmill margins table`

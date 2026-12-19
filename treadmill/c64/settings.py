@@ -76,6 +76,7 @@ SPECIAL_IO = ("None", "Swift-Turbo/Modem", "MIDI:Datel/Siel", "MIDI:Sequential",
 FORMER_NAMES = {"USB Mouse In": "USB Mouse", "USB Keyboard Out": "USB Keyboard"}
 CURRENT_NAMES = {former: name for name, former in FORMER_NAMES.items()}
 REU = "512KB REU"
+SWIFTLINK = "Swift-Turbo/Modem"
 KERNAL_REPLACE = "Kernal Replace"
 
 

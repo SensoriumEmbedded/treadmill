@@ -277,6 +277,7 @@ class C128Basic:
 
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
 REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
+SWIFT_HELD = bytes([0xAA, 0x55])  # with SWIFT too: SwiftLink's command and control registers
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
 MENU_ENTRY = (0xC050).to_bytes(2, "little")
 HANG_AFTER_S = 0.1                # faults["hangs_partway_above"]: how long a program runs there before it hangs
@@ -290,11 +291,13 @@ class RegHammer:
     each counted as late or, one in ten, wrong twice. ``late`` takes what the
     host's jobs add as well."""
     last: float
-    reu: bool
+    reu: bool                     # the handler it reads is served (the REU, or SwiftLink with SWIFT)
     rounds: float = 0.0
     late: float = 0.0
     twice: float = 0.0
     stops: float | None = None    # when it hung partway (FakeBoard.until)
+    registers: int = 7            # 2 with SWIFT: $DE02 and $DE03
+    path: str = "reu"             # its window in FakeBoard.windows
 
     def advance(self, now: float, outside_ns: int) -> None:
         """A read takes about 10 cycles, a miss about 50 more, so a loop that
@@ -303,7 +306,7 @@ class RegHammer:
         self.last = now
         share = 0.75 if not self.reu else min(1.0, outside_ns * IDREAD_WRONG_PER_NS)
         reads = dt * REG_ROUNDS_PER_S * 256 * 7 / (1.0 + 5.0 * share)
-        self.rounds += reads * (1.0 - share) / (256 * 7)
+        self.rounds += reads * (1.0 - share) / (256 * self.registers)
         self.late += reads * share * 0.9
         self.twice += reads * share * 0.1
 
@@ -379,7 +382,7 @@ class FakeBoard:
     # The REU's registers ("reu") and the menu's own IO1 reads ("io1") run more code before they drive the
     # byte than the EasyFlash IO2 page does, so their windows end lower.
     windows: dict = field(default_factory=lambda: {"io": (146, 210), "rom": (130, 230), "reu": (146, 200),
-                                                   "io1": (146, 195)})
+                                                   "io1": (146, 195), "swift": (146, 205)})
     # The other CPU-cycle knobs, each with a window of its own: outside any of them a path's reads go
     # wrong too. nS_DataSetup latches the C64's writes, so it counts against IO (idread's IO2 page) only.
     knob_windows: dict = field(default_factory=lambda: {"s": (160, 330), "h": (330, 460), "m": (930, 1100)})
@@ -551,9 +554,13 @@ class FakeBoard:
             self.memory[0xC104] = 0x5A
             self.c64loop_ff00 = "ff00" in name
         if name.startswith("regread"):
-            self.reghammer = RegHammer(time.monotonic(), self.special_io in REU_NAMES)
+            self.reghammer = RegHammer(time.monotonic(), self.serves("REU"))
             self.memory[0xC104] = 0x5A
             self.memory[0xF7:0xF7 + len(REG_HELD)] = REG_HELD
+        if name.startswith("swiftread"):
+            self.reghammer = RegHammer(time.monotonic(), self.serves("SwiftLink"), registers=2, path="swift")
+            self.memory[0xC104] = 0x5A
+            self.memory[0xF7:0xF7 + len(SWIFT_HELD)] = SWIFT_HELD
         if name == "fkeyvec.prg":
             self._fkeyvec()
             return
@@ -974,10 +981,10 @@ class FakeBoard:
             self.idread.advance(time.monotonic(), self.outside("rom"), self.outside("io"), 0.3 if slow else 1.0)
         if self.c64loop is not None:
             early = self.c64loop_ff00 and self.knobs["a"] < self.ff00_edge
-            self.c64loop.advance(time.monotonic(), self.special_io in REU_NAMES, self.dma_outside(),
+            self.c64loop.advance(time.monotonic(), self.serves("REU"), self.dma_outside(),
                                  DBL_SHARE if early else 0.0)
         if self.reghammer is not None:
-            self.reghammer.advance(self.until(self.reghammer), self.outside("reu"))
+            self.reghammer.advance(self.until(self.reghammer), self.outside(self.reghammer.path))
         if self.menuread is not None:
             self.menuread.advance(self.until(self.menuread), self.outside("io1"))
         if self.krloop is not None:

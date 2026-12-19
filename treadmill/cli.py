@@ -234,7 +234,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     """Walk one timing knob until a probe fails, bisect the edge (one way, or
     both), or scan a range; restore the defaults; record the margin."""
     from treadmill import margins
-    from treadmill.c64.settings import REU, Settings
+    from treadmill.c64.settings import REU, SWIFTLINK, Settings
     from treadmill.driver import Harness
     from treadmill.observe.golden import Golden
     from treadmill.knobs import standard_of
@@ -248,7 +248,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.probes.launch import LaunchProbe
     from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, SKOE, KrReadProbe, ksense_mode, probe_kernal
     from treadmill.probes.noise import NoiseProbe
-    from treadmill.probes.regread import MenuReadProbe, RegReadProbe
+    from treadmill.probes.regread import MenuReadProbe, RegReadProbe, SwiftReadProbe
     from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
     from treadmill.probes.viccol import VicColProbe
     from treadmill.probes.vicrom import VicRomProbe
@@ -382,6 +382,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             elif name in ("regread", "regread-jobs"):
                 probes.append(RegReadProbe(board, program("reureadback_hammer"), dwell=args.dwell,
                                            jobs=name == "regread-jobs", log=log))
+            elif name == "swiftread":
+                probes.append(SwiftReadProbe(board, program("reureadback_swift"), dwell=args.dwell, log=log))
             elif name == "regread-menu":
                 probes.append(MenuReadProbe(board, program("menuread"), dwell=args.dwell, log=log))
             elif name == "krread":
@@ -399,8 +401,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             probes.append(DblSampleProbe(dbg, knob, log=log))
         with contextlib.ExitStack() as stack:
             settings = Settings(ns["screen"], ns["keys"], log=log)
-            if any(isinstance(p, ReuLoopProbe) and not isinstance(p, CpuWatchProbe) or isinstance(p, RegReadProbe)
-                   for p in probes):
+            if any(isinstance(p, SwiftReadProbe) for p in probes):
+                stack.enter_context(settings.special_io(SWIFTLINK))
+            elif any(isinstance(p, ReuLoopProbe) and not isinstance(p, CpuWatchProbe) or isinstance(p, RegReadProbe)
+                     for p in probes):
                 stack.enter_context(settings.special_io(REU))
             if any(isinstance(p, KrReadProbe) for p in probes):
                 stack.enter_context(settings.kernal_file(MenuDriver(ns["screen"], ns["keys"], board),
@@ -1273,8 +1277,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
     s.add_argument("--probe", choices=["idread", "menu", "menu-dma", "zpattern", "reuloop", "reuloop-sprites",
                                        "reuloop-ff00", "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high",
-                                       "game", "krread", "regread", "regread-jobs", "regread-menu", "dblsample",
-                                       "launch", "u64trace", "viccol", "viccol-high"],
+                                       "game", "krread", "regread", "regread-jobs", "regread-menu", "swiftread",
+                                       "dblsample", "launch", "u64trace", "viccol", "viccol-high"],
                    action="append",
                    help="idread (default), menu, menu-dma (the menu's screen memory read by DMA once it settles, "
                         "where a video read will not settle: a TR+), zpattern (z###, needs Dbg_SerDMA), "
@@ -1294,7 +1298,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "a slower handler than idread's IO2 page; Special IO is set to the REU and put back), "
                         "regread-jobs (the same with the host's DMA write jobs beside it), regread-menu (the "
                         "TeensyROM menu's IO1 handler, read by code put in the menu's place by DMA; nS_PLAprop "
-                        "only), dblsample (beside another probe: a DbgDoubleSample build's own count of the "
+                        "only), swiftread (the C64 reads SwiftLink's command and control registers back in a "
+                        "loop; Special IO is set to Swift-Turbo/Modem and put back), "
+                        "dblsample (beside another probe: a DbgDoubleSample build's own count of the "
                         "bus reads it took too early, read with tq), launch (the --game file as the load, "
                         "launched fresh for every point and judged on nothing, for dblsample to count under), "
                         "u64trace (idread's cartridge on a C64 Ultimate, its reads judged from the Ultimate's bus "
@@ -1357,7 +1363,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--fine", type=int, default=1, help="bisect until clean and failing are this close (default 1)")
     s.add_argument("--repeat", type=int, default=1, help="samples a point, each probe (default 1)")
     s.add_argument("--dwell", type=float, default=1.0,
-                   help="idread, reuloop, vicrom, krread, regread: seconds of counting per sample (default 1)")
+                   help="idread, reuloop, vicrom, krread, regread, swiftread: seconds of counting per sample "
+                        "(default 1)")
     s.set_defaults(func=cmd_sweep, screen_on=True)
 
     s = sub.add_parser("compare", help="one station's margins on a base build and a tip build, each standard, "

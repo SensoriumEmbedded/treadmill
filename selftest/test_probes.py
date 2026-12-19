@@ -316,6 +316,29 @@ def test_regread_wants_an_reu_at_special_io(fake_station, tmp_path: Path):
     assert "is Special IO set to an REU" in str(e.value)
 
 
+def test_swiftread_reads_swiftlink_s_two_registers_under_a_multi_io_set(fake_station, tmp_path: Path):
+    """SwiftLink's command and control registers, read back by the C64,
+    under TDrive KERNAL + SwiftLink: a round is 256 passes over the two, and
+    the notes name SwiftLink's registers. Without SwiftLink in the set its
+    registers read open bus, and the probe says what to set."""
+    from treadmill.probes.regread import SwiftReadProbe
+    fake, board, dbg = fake_station
+    fake.multi_io = FakeMultiIO(Special_IO="On", TDrive="KERNAL", SwiftLink="On")
+    probe = SwiftReadProbe(board, _reu_program(tmp_path), dwell=0.3, log=lambda m: None)
+    margin = Sweep(dbg, KNOBS["p"], probe, SearchSpec(stop=260, step=20, fine=5), log=lambda m: None).run()
+    assert (margin.last_clean, margin.first_fail) == (205, 210) and probe.name == "swiftread"
+    bad = next(p for p in margin.points if p.failed)
+    assert "SwiftLink register reads wrong" in bad.notes[0] and "$DE02" in bad.notes[0]
+    assert margin.probe_info["swiftread"]["held"] == {"$DE02": "$AA", "$DE03": "$55"}
+    clean = next(p for p in margin.points if not p.failed)
+    assert clean.samples % (256 * 2) == 0, "rounds of 256 passes over two registers"
+    assert fake.reghammer is None and margin.restored
+    fake.multi_io = FakeMultiIO(Special_IO="On", TDrive="KERNAL", REU="On")
+    with pytest.raises(SweepError) as e:
+        SwiftReadProbe(board, _reu_program(tmp_path), log=lambda m: None).setup()
+    assert "is Special IO serving SwiftLink" in str(e.value)
+
+
 def test_regread_jobs_counts_what_the_host_s_dma_costs_the_c64_s_reads(fake_station, tmp_path: Path):
     """At the defaults the quiet loop is clean, and the loop beside the
     host's locked jobs is not (BACKLOG 21)."""
@@ -1095,6 +1118,27 @@ def test_sweep_command_with_vicrom_krread_and_a_game(lab: Path, capsys, monkeypa
                  *base]) == EXIT_OK, capsys.readouterr().err
     payload = json.loads(capsys.readouterr().out)
     assert payload["probes"] == ["game"] and payload["probe_info"]["game"]["view"] == "text area"
+
+
+def _swiftread_sweep(lab: Path) -> list[str]:
+    return ["sweep", "p", "--probe", "swiftread", "--station", "s1", "--reports", str(lab / "reports"),
+            "--fw-defines", "Dbg_SerTimChg", "--json", "--dwell", "0.3", "--to", "260", "--step", "20", "--fine",
+            "10", "--assume-warm"]
+
+
+def test_sweep_command_with_swiftread_sets_swiftlink_and_puts_it_back(lab: Path, capsys, monkeypatch):  # noqa: F811
+    """swiftread runs under the SwiftLink Special IO, set for the sweep and
+    put back after."""
+    from selftest.test_power_ladder import _fake_board_with
+    from treadmill.cli import EXIT_OK, main
+    import json
+    fakes = []
+    _fake_board_with(monkeypatch, fakes.append)
+    assert main(_swiftread_sweep(lab)) == EXIT_OK, capsys.readouterr().err
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["probes"] == ["swiftread"] and payload["edges"]["up"]["clean_to"] == 200
+    assert payload["probe_info"]["swiftread"]["held"] == {"$DE02": "$AA", "$DE03": "$55"}
+    assert fakes[-1].special_io == "None" and fakes[-1].reghammer is None
 
 
 def test_sweep_command_under_minimalboot(lab: Path, capsys):  # noqa: F811

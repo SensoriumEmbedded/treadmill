@@ -1134,3 +1134,32 @@ cost or a wart with a known, small fix.
    `margins.json` says `"passes": 2`: read as written, it is an edge that
    held over two passes without drifting. Fix: run the one-edge search
    once a pass, giving `walk_at()` the pass number, as the other modes do.
+
+95. **high** The Settings driver can read Special IO before the page has
+   drawn its value. `Settings.open()` (`treadmill/c64/settings.py`)
+   presses F8 and "2" and returns the first read that has the "Special
+   IO:" label on it; the menu draws the label before the value, and
+   `ScreenChannel.wait` takes one DMA read, so the value can read ''.
+   `set_special_io()` returns that '' as the setting it found, and two
+   things follow. Putting it back raises "Special IO '': one of ...", so
+   `special_io()` fails in its `finally`: `treadmill sweep` writes its
+   record only after that block, and every test that sets Special IO (the
+   cpu, dma, kernal, soak and fkey-vector tests) fails after its checks
+   have run. And a step can overshoot: from '', the first wait takes the
+   page as it stood before the press, whose value is not '', so the loop
+   presses again and stops one past the setting it logs. On the C64C #24
+   (PAL, TR+ on 0.9.1 with `Dbg_SerTimChg` and `Dbg_SerDMA`), every
+   Special IO change in the 2026-12-18 survey started from '', and no
+   jobs, REU, dma or kernal step left a record; the kernal step's
+   `Cyc_KernProp` test launched krread under the Debug handler (its
+   events: "Loading IO handler: Debug") while its log said "Special IO ''
+   -> 'Kernal Replace'". A script on the same board then read "512KB REU"
+   from the page by DMA and by video while `special_io_now()` returned
+   ''. The same evening the fkey-vector test on 002b read '' and failed
+   its put-back without an overshoot; no earlier survey read ''. The fake
+   menu (`selftest/fake_menu.py`) draws the page whole, so no self-test
+   sees a label without its value, and item 90's first reading may be the
+   same race in `find()`. Fix: `open()` waits for a value that is not
+   empty and that two reads in a row agree on, each step waits for a
+   settled value other than the last one, and the fake draws the label a
+   read before its value.

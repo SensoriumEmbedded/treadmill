@@ -285,19 +285,28 @@ HANG_AFTER_S = 0.1                # faults["hangs_partway_above"]: how long a pr
 
 @dataclass
 class RegHammer:
-    """reureadback.a built with HAMMER: its counters at $C110 advanced by the
-    clock. With no REU at Special IO most reads are open bus, wrong again on
-    the second read; with one, a share go wrong while the REU read path's
-    window misses the sample point, each counted as late or, one in ten,
-    wrong twice. ``late`` takes what the host's jobs add as well."""
+    """reureadback.a built with HAMMER: its counters at $C110, its pass at
+    $FE and its histogram at $C200 advanced by the clock. Each read goes
+    wrong with the same chance; an attempt starts at the first register and
+    ends at its first wrong read or at a clean pass, as the loop's do. With
+    no REU at Special IO most reads are open bus, wrong again on the second
+    read; with one, a share go wrong while the REU read path's window misses
+    the sample point, each counted as late or, one in ten (``late_share``),
+    wrong twice, under the written value with bit 1 flipped. ``late[0]``
+    takes what the host's jobs add as well."""
     last: float
     reu: bool                     # the handler it reads is served (the REU, or SwiftLink with SWIFT)
-    rounds: float = 0.0
-    late: float = 0.0
-    twice: float = 0.0
+    written: bytes = REG_WRITTEN
+    late_share: float = 0.9       # faults["reg_late_share"]: the misses right on a second read
+    passes: float = 0.0           # clean passes
+    late: list[float] = field(default_factory=lambda: [0.0] * 7)
+    twice: list[float] = field(default_factory=lambda: [0.0] * 7)
     stops: float | None = None    # when it hung partway (FakeBoard.until)
-    registers: int = 7            # 2 with SWIFT: $DE02 and $DE03
     path: str = "reu"             # its window in FakeBoard.windows
+
+    @property
+    def registers(self) -> int:
+        return len(self.written)
 
     def advance(self, now: float, outside_ns: int) -> None:
         """A read takes about 10 cycles, a miss about 50 more, so a loop that
@@ -306,18 +315,33 @@ class RegHammer:
         self.last = now
         share = 0.75 if not self.reu else min(1.0, outside_ns * IDREAD_WRONG_PER_NS)
         reads = dt * REG_ROUNDS_PER_S * 256 * 7 / (1.0 + 5.0 * share)
-        self.rounds += reads * (1.0 - share) / (256 * self.registers)
-        late = 0.9 if self.reu else 0.0
-        self.late += reads * share * late
-        self.twice += reads * share * (1.0 - late)
+        clean = (1.0 - share) ** self.registers          # an attempt's chance of reading every register right
+        attempts = reads * share / (1.0 - clean) if share else reads / self.registers
+        self.passes += attempts * clean
+        late = self.late_share if self.reu else 0.0
+        for k in range(self.registers):
+            missed = attempts * (1.0 - share) ** k * share
+            self.late[k] += missed * late
+            self.twice[k] += missed * (1.0 - late)
 
     def bytes(self) -> bytes:
-        """$C110-$C146: rounds, bad pages, seed, then $DF02's late and twice counts (the others' zero)."""
+        """$C110-$C146: rounds, bad pages, seed, then each register's late and twice counts."""
         out = bytearray(0x37)
-        rounds, late, twice = int(self.rounds) & 0xFFFF, int(self.late) & 0xFFFF, int(self.twice) & 0xFFFF
-        out[0:2] = rounds.to_bytes(2, "little")
-        out[0x10], out[0x18] = late & 0xFF, late >> 8
-        out[0x28], out[0x30] = twice & 0xFF, twice >> 8
+        out[0:2] = (int(self.passes) // 256 & 0xFFFF).to_bytes(2, "little")
+        for k in range(self.registers):
+            late, twice = int(self.late[k]) & 0xFFFF, int(self.twice[k]) & 0xFFFF
+            out[0x10 + k], out[0x18 + k] = late & 0xFF, late >> 8
+            out[0x28 + k], out[0x30 + k] = twice & 0xFF, twice >> 8
+        return bytes(out)
+
+    def pass_byte(self) -> int:
+        return int(self.passes) % 256
+
+    def histogram(self) -> bytes:
+        out = bytearray(512 * self.registers)
+        for k, v in enumerate(self.written):
+            count = (int(self.late[k]) + int(self.twice[k])) & 0xFFFF
+            out[512 * k + (v ^ 0x02)], out[512 * k + 256 + (v ^ 0x02)] = count & 0xFF, count >> 8
         return bytes(out)
 
 
@@ -555,11 +579,12 @@ class FakeBoard:
             self.memory[0xC104] = 0x5A
             self.c64loop_ff00 = "ff00" in name
         if name.startswith("regread"):
-            self.reghammer = RegHammer(time.monotonic(), self.serves("REU"))
+            self.reghammer = RegHammer(time.monotonic(), self.serves("REU"),
+                                       late_share=self.faults.get("reg_late_share", 0.9))
             self.memory[0xC104] = 0x5A
             self.memory[0xC148:0xC148 + len(REG_WRITTEN)] = REG_WRITTEN
         if name.startswith("swiftread"):
-            self.reghammer = RegHammer(time.monotonic(), self.serves("SwiftLink"), registers=2, path="swift")
+            self.reghammer = RegHammer(time.monotonic(), self.serves("SwiftLink"), SWIFT_WRITTEN, path="swift")
             self.memory[0xC104] = 0x5A
             self.memory[0xC148:0xC148 + len(SWIFT_WRITTEN)] = SWIFT_WRITTEN
         if name == "fkeyvec.prg":
@@ -1289,6 +1314,9 @@ class FakeBoard:
             self.memory[0xC116:0xC118] = (int(self.c64loop.wrong_ff00) & 0xFFFF).to_bytes(2, "little")
         if self.reghammer is not None:
             self.memory[0xC110:0xC147] = self.reghammer.bytes()
+            self.memory[0xFE] = self.reghammer.pass_byte()
+            hist = self.reghammer.histogram()
+            self.memory[0xC200:0xC200 + len(hist)] = hist
         if self.menuread is not None:
             self.memory[0xC000:0xC008] = self.menuread.bytes()
         if self.krloop is not None:
@@ -1379,7 +1407,7 @@ class FakeBoard:
         for address, length in spans:
             self.memory[address:address + length] = end.read(length, WAIT_S)
         if self.reghammer is not None:          # faults["reg_wrong_per_job"]: what each job costs the C64's reads
-            self.reghammer.late += self.faults.get("reg_wrong_per_job", 0)
+            self.reghammer.late[0] += self.faults.get("reg_wrong_per_job", 0)
         self._reply(end, ACK)
 
     def _snoop_tap(self, end: PipeEnd) -> None:

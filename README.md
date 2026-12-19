@@ -801,9 +801,13 @@ three slower reads as well (`treadmill/probes/regread.py`). `regread` runs
 `reureadback.a` built with `HAMMER`, Special IO at the REU (set and put
 back): the C64 sets $DF02-$DF08 once and reads them back every 9 cycles,
 counting the reads that are not the value written, with a CIA2 NMI storing
-to $D418 every 200 cycles. Its setup refuses only where most reads are
-wrong twice, open bus with no REU there, so a default the REU answers late
-starts, and `--from N --to d` walks up to the edge below it. `regread-jobs`
+to $D418 every 200 cycles. An attempt ends at its first wrong read, so a
+register is read on every clean pass and on every attempt that went wrong at
+it or after it, and each point's `measures` keep each register's reads, late
+and twice counts, wrong values and the launch's first read-backs (BACKLOG
+97). Its setup refuses only where most reads are wrong twice, open bus with
+no REU there, so a default the REU answers late starts, and
+`--from N --to d` walks up to the edge below it. `regread-jobs`
 runs the host's WriteC64Spans jobs beside it, 1 KB at $6000 a job, each
 33-byte slice started on that store, and checks the last job landed: the
 load under which the REU's registers read wrong at the

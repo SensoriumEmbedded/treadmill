@@ -1176,3 +1176,28 @@ cost or a wart with a known, small fix.
    the walk as well, and the Teensy is restarted once. Against the old
    program and setup the new self-tests fail on the first read-back and on
    the refusal.
+
+97. **closed 2026-12-19, with every read of an attempt counted and each
+   point keeping its counts.** regread and swiftread counted a register
+   read as right only inside a clean pass: `RegReadProbe.delta()` took the
+   reads as rounds × 256 × the registers, plus the wrong ones. An attempt
+   reads the registers in turn and ends at its first wrong read, so the
+   right reads before it went uncounted, and a clean pass counted only once
+   its round of 256 was complete. On the C64 #14 (NTSC, TR+) under the
+   Multi IO build of item 96, with TDrive's KERNAL and the REU on, a sweep
+   counted 26997 of 26997 reads wrong, where each register's own share,
+   from its counters read during the run, was 40-87%. Setup's open-bus
+   rule, wrong twice on more than half the reads, then came to more misses
+   wrong twice than late, and refused a run with 3266 of 9042 misses late
+   as open bus. And the check at the default after a walk launches the
+   program again, so its histogram and first read-backs, read after the
+   sweep, were the check's. Each register's reads are now the clean passes,
+   rounds × 256 plus the pass toward the next (zero page $FE), and every
+   miss at it or at a register after it; setup compares the wrong-twice
+   reads with all of them; and each sample keeps each register's reads,
+   late and twice counts and wrong values (the histogram, read in the same
+   DMA read as the misses) in its point's `measures`, with its launch's
+   first read-backs. Pass and fail, any wrong read, and the edges are
+   unchanged. Against the old counting the new self-tests fail: 4453 of
+   4453 reads wrong where each read was 60% wrong, a refusal at a default
+   where most misses were wrong twice, and no counts in the points.

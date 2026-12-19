@@ -316,12 +316,74 @@ def test_regread_starts_where_its_reads_answer_late_and_a_walk_up_finds_the_edge
     twice, and the edge below the default is found walking up to it."""
     fake, board, dbg = fake_station
     fake.special_io = REU
-    fake.windows["reu"] = (100, 120)                      # the default, 150, lies 30 ns past it: 60% read late
+    fake.windows["reu"] = (100, 120)                      # the default, 150, lies 30 ns past it: 60% read wrong
     probe = _regread(board, tmp_path)
     margin = Sweep(dbg, KNOBS["p"], probe, SearchSpec(start=105, stop=150, step=10, fine=5), fixed={"r": 100},
                    log=lambda m: None).run()
     assert (margin.last_clean, margin.first_fail) == (120, 125)
     assert margin.after["clean"] is False, "the default still fails after the walk"
+
+
+def test_regread_keeps_each_point_s_counts_in_the_point(fake_station, tmp_path: Path):
+    """The check at the default after a walk launches the program again,
+    so what it holds after the sweep is the check's: each point keeps its own
+    registers' counts, wrong values and first read-backs (backlog 97)."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.windows["reu"] = (100, 120)
+    margin = Sweep(dbg, KNOBS["p"], _regread(board, tmp_path), SearchSpec(start=105, stop=150, step=10, fine=5),
+                   fixed={"r": 100}, log=lambda m: None).run()
+    assert margin.after["clean"] is False, "the check ran at the default, launched again after a wrong point"
+    for p in margin.points:
+        (m,) = p.measures["regread"]
+        regs = m["registers"].values()
+        assert sum(c["reads"] for c in regs) == p.samples and sum(c["late"] + c["twice"] for c in regs) == p.failures
+        assert all(sum(c["wrong_values"].values()) == c["late"] + c["twice"] for c in regs)
+        assert m["first_read"]["$DF02"] == "$A5"
+    df02 = next(p for p in margin.points if p.failed).measures["regread"][0]["registers"]["$DF02"]
+    assert df02["wrong_values"] == {"$A7": df02["late"] + df02["twice"]}, "the fake's $A5 reads $A7 when wrong"
+
+
+def test_regread_counts_the_right_reads_of_attempts_that_went_wrong_later(fake_station, tmp_path: Path):
+    """An attempt reads the registers in turn and ends at its first wrong
+    read, so with most attempts going wrong somewhere the clean passes hold
+    nearly no reads: the C64 #14 under TDrive's KERNAL and the REU counted
+    26997 of 26997 reads wrong where each register's own share was 40-87%
+    (backlog 97). Here each read is 60% wrong, and so is the count, each
+    register's included."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.windows["reu"] = (100, 120)                      # the default, 150, lies 30 ns past it: 60% read wrong
+    probe = _regread(board, tmp_path)
+    probe.setup()
+    try:
+        got = probe.sample("p150")
+    finally:
+        probe.teardown()
+    assert 0.55 < got.failures / got.samples < 0.65, got.note
+    regs = got.measure["registers"]
+    for r, c in regs.items():
+        assert c["reads"] and 0.5 < (c["late"] + c["twice"]) / c["reads"] < 0.7, (r, c)
+    assert regs["$DF02"]["reads"] > 100 * regs["$DF08"]["reads"], "only an attempt six reads right reaches $DF08"
+    assert got.measure["clean_passes"] < 256, "under one round: the rounds alone count none"
+    assert got.measure["first_read"]["$DF02"] == "$A5"
+
+
+def test_regread_starts_where_more_misses_are_wrong_twice_than_late(fake_station, tmp_path: Path):
+    """Setup refuses where most reads are wrong twice, open bus; counting
+    only the clean passes' reads, that came to more misses wrong twice than
+    right on a second read, and the C64 #14 under TDrive's KERNAL and the
+    REU was refused with 3266 of 9042 misses late (backlog 97)."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.windows["reu"] = (100, 120)
+    fake.faults["reg_late_share"] = 0.35
+    probe = _regread(board, tmp_path)
+    try:
+        probe.setup()
+    finally:
+        probe.teardown()
+    assert probe.rate, "it started"
 
 
 def test_regread_wants_an_reu_at_special_io(fake_station, tmp_path: Path):
@@ -333,8 +395,8 @@ def test_regread_wants_an_reu_at_special_io(fake_station, tmp_path: Path):
 
 def test_swiftread_reads_swiftlink_s_two_registers_under_a_multi_io_set(fake_station, tmp_path: Path):
     """SwiftLink's command and control registers, read back by the C64,
-    under TDrive KERNAL + SwiftLink: a round is 256 passes over the two, and
-    the notes name SwiftLink's registers. Without SwiftLink in the set its
+    under TDrive KERNAL + SwiftLink: a clean pass reads the two once each,
+    and the notes name SwiftLink's registers. Without SwiftLink in the set its
     registers read open bus, and the probe says what to set."""
     from treadmill.probes.regread import SwiftReadProbe
     fake, board, dbg = fake_station
@@ -346,7 +408,9 @@ def test_swiftread_reads_swiftlink_s_two_registers_under_a_multi_io_set(fake_sta
     assert "SwiftLink register reads wrong" in bad.notes[0] and "$DE02" in bad.notes[0]
     assert margin.probe_info["swiftread"]["first_read"] == {"$DE02": "$AA", "$DE03": "$55"}
     clean = next(p for p in margin.points if not p.failed)
-    assert clean.samples % (256 * 2) == 0, "rounds of 256 passes over two registers"
+    each = clean.measures["swiftread"][0]["registers"]
+    assert each["$DE02"]["reads"] == each["$DE03"]["reads"] and clean.samples == 2 * each["$DE02"]["reads"], \
+        "a clean pass reads the two registers once each"
     assert fake.reghammer is None and margin.restored
     fake.multi_io = FakeMultiIO(Special_IO="On", TDrive="KERNAL", REU="On")
     with pytest.raises(SweepError) as e:

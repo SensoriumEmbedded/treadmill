@@ -26,6 +26,18 @@ interrupts off so that only the CIA2 asserts NMI. Under a Multi IO set that
 shares IO1 with TDrive KERNAL's mailbox, its reads go through the set's
 table of who answers each register.
 
+Each attempt of the loop starts at the first register and ends at its
+first wrong read or at a clean pass, so a register is read on every clean
+pass and on every attempt that went wrong at it or at a register after it.
+Counting only the clean passes' reads, a sweep where most attempts went
+wrong somewhere reported every read wrong: on the C64 #14 under TDrive's
+KERNAL and the REU, 26997 of 26997, where each register's own share was
+40-87% (BACKLOG 97). Each sample keeps each register's reads, late and
+twice counts and wrong values (the program's histogram) in its point's
+``measures``, with the first read-backs of the launch it ran on, so nothing
+read after the sweep, whose check at the defaults launches the program
+again, stands for its points.
+
 The setup of ``regread`` and ``swiftread`` counts a second at the defaults
 and refuses where most reads are wrong twice: open bus, nothing serving the
 registers at Special IO. A read right on its second try is the handler
@@ -51,7 +63,10 @@ read costs the loop time of its own, so a sample with wrong reads is slow
 without having stopped: it counts as stopped only if the counters still
 stand still a moment after it (``ALIVE_S``).
 
-The register loops' rounds and misses, and the menu's passes, are 16-bit
+The register loops' clean passes are their rounds, 256 passes each, and
+the pass toward the next (zero page $FE, read apart from the rest: the
+rounds are read again after it, and the reading taken over if they moved).
+Their rounds, misses and wrong values, and the menu's passes, are 16-bit
 counters, read modulo 16 bits: a reading taken longer apart than the
 fastest takes to wrap undercounts. With every REU read wrong the misses
 wrap in a few seconds, and the menu's passes in about 25 s at the defaults.
@@ -73,6 +88,9 @@ from treadmill.sweeps import Sample, Setting, StartError, SweepError, at_default
 READY, READY_VALUE = 0xC104, 0x5A
 COUNTERS, COUNTER_BYTES = 0xC110, 0x37      # reureadback.a: rounds, bad pages, seed, then per register ...
 MISSES, TWICE = 0x10, 0x28                   # ... late misses and misses wrong twice (low bytes; high 8 on)
+PASS = 0xFE                                  # reureadback.a with HAMMER: clean passes toward the next round
+PASS_TRIES = 8
+HIST = 0xC200                                # ... per register a page of low bytes and one of high, by wrong value
 FIRST = 0xC148                               # what each register first read back once set
 REGISTERS = ("$DF02", "$DF03", "$DF04", "$DF05", "$DF06", "$DF07", "$DF08")
 SWIFT_REGISTERS = ("$DE02", "$DE03")          # with SWIFT: SwiftLink's command and control
@@ -117,7 +135,8 @@ class RegReadProbe:
         self.name = f"{self.base}-jobs" if jobs else self.base
         self.remote = f"/treadmill/{self.name}.prg"
         self.log = log
-        self.first: bytes | None = None
+        self.first: bytes | None = None   # the sweep's first launch's first read-backs
+        self.launched: bytes | None = None
         self.rate: float | None = None    # register reads a second at the defaults
         self.rng = random.Random(1)
         self._jobs = Jobs()
@@ -128,12 +147,21 @@ class RegReadProbe:
         # reads starts from a fresh launch, so it measures its own value.
         self._relaunch = False
 
-    def counters(self) -> tuple:
-        """(rounds, each register's late misses, each one's misses wrong twice, when they were read)."""
-        b = self.board.link.read_memory(COUNTERS, COUNTER_BYTES)
+    def counters(self, hist: bool = False) -> tuple:
+        """(clean passes, each register's late misses, each one's misses
+        wrong twice, when they were read); with ``hist``, the histogram
+        too, read in the same DMA read as the misses so that the two agree."""
+        link = self.board.link
+        size = HIST - COUNTERS + 512 * len(self.registers) if hist else COUNTER_BYTES
+        for _ in range(PASS_TRIES):
+            b = link.read_memory(COUNTERS, size)
+            passes = link.read_memory(PASS, 1)[0]
+            if link.read_memory(COUNTERS, 2) == b[:2]:
+                break
         word = lambda at: b[at] | b[at + 8] << 8                # noqa: E731
-        return (b[0] | b[1] << 8, tuple(word(MISSES + k) for k in range(len(self.registers))),
-                tuple(word(TWICE + k) for k in range(len(self.registers))), time.monotonic())
+        got = ((b[0] | b[1] << 8) * 256 + passes, tuple(word(MISSES + k) for k in range(len(self.registers))),
+               tuple(word(TWICE + k) for k in range(len(self.registers))), time.monotonic())
+        return got + (b[HIST - COUNTERS:],) if hist else got
 
     def setup(self) -> None:
         if not self.board.dma_allowed():
@@ -150,7 +178,9 @@ class RegReadProbe:
                 break
         else:
             raise StartError(f"{self.name}: the C64 program never reported ready")
-        self.first = link.read_memory(FIRST, len(self.registers))
+        self.launched = link.read_memory(FIRST, len(self.registers))
+        if self.first is None:
+            self.first = self.launched
         start_nmi(link)
         self.rate = None
         before = self.counters()
@@ -183,32 +213,39 @@ class RegReadProbe:
                 relaunch_reset(self.board, self.name, self.log)
                 self.setup()
         with at_defaults(setting):
-            before = self.counters()
+            *before, hist = self.counters(hist=True)
         self.workload()
         with at_defaults(setting):
-            after = self.counters()
+            *after, hist_after = self.counters(hist=True)
             jobs_landed = landed(self.board.link, self._jobs)
-        got = self.delta(before, after, reread(self, setting))
+        hist = wrong_values(hist, hist_after, self.registers)
+        got = self.delta(tuple(before), tuple(after), reread(self, setting))
+        if got.measure is not None:
+            for r, values in hist.items():
+                got.measure["registers"][r]["wrong_values"] = values
+            got.measure["first_read"] = {r: f"${v:02X}" for r, v in zip(self.registers, self.launched or b"")}
         self._relaunch = got.failures > 0
         if got.hung or jobs_landed:
             return got
         self._relaunch = True
         return Sample(got.failures + 1, got.samples + 1, "; ".join(
-            n for n in (got.note, "the last host job's bytes are not in the C64's memory") if n))
+            n for n in (got.note, "the last host job's bytes are not in the C64's memory") if n), measure=got.measure)
 
     def delta(self, before: tuple, after: tuple, again: Callable[[], tuple] | None = None) -> Sample:
         """The reads between two readings, each counter modulo 16 bits; a
-        pass that stops at a wrong read starts over, so the rounds can stand
-        still while the misses count. ``again``: the counters read once
-        more, for a slow sample with wrong reads (``still``)."""
-        rounds = (after[0] - before[0]) & 0xFFFF
+        pass that stops at a wrong read starts over, so the clean passes can
+        stand still while the misses count. ``again``: the counters read
+        once more, for a slow sample with wrong reads (``still``)."""
+        n = len(self.registers)
+        clean = (after[0] - before[0]) & 0xFFFFFF
         late = [(a - b) & 0xFFFF for a, b in zip(after[1], before[1])]
         twice = [(a - b) & 0xFFFF for a, b in zip(after[2], before[2])]
         wrong = sum(late) + sum(twice)
-        if rounds == 0 and wrong == 0:
+        if clean == 0 and wrong == 0:
             self._stalled = True
             return Sample(1, 1, f"{self.name} stopped: the C64 hung", hung=True)
-        reads = rounds * 256 * len(self.registers) + wrong
+        each = [clean + sum(late[j] + twice[j] for j in range(k, n)) for k in range(n)]
+        reads = sum(each)
         notes = []
         if wrong:
             worst = max(range(len(self.registers)), key=lambda k: late[k] + twice[k])
@@ -222,7 +259,11 @@ class RegReadProbe:
         why = still(again, after, stalled(self.name, reads, after[-1] - before[-1], self.rate, "reads"), failures)
         if why:
             self._stalled = True
-        got = Sample(failures, reads + self._jobs.refused, "; ".join(notes) if wrong or self._jobs.refused else None)
+        measure = {"clean_passes": clean,
+                   "registers": {r: {"reads": each[k], "late": late[k], "twice": twice[k]}
+                                 for k, r in enumerate(self.registers)}}
+        got = Sample(failures, reads + self._jobs.refused, "; ".join(notes) if wrong or self._jobs.refused else None,
+                     measure=measure)
         return with_stall(got, why)
 
     def teardown(self) -> None:
@@ -232,6 +273,18 @@ class RegReadProbe:
     def info(self) -> dict:
         return {"first_read": {r: f"${v:02X}" for r, v in zip(self.registers, self.first or b"")},
                 "jobs": self.jobs}
+
+
+def wrong_values(before: bytes, after: bytes, registers: tuple[str, ...]) -> dict[str, dict[str, int]]:
+    """Each register's wrong first reads between two readings of the
+    program's histogram, by value, most first."""
+    out = {}
+    for k, r in enumerate(registers):
+        lo, hi = 512 * k, 512 * k + 256
+        counts = {v: ((after[lo + v] | after[hi + v] << 8) - (before[lo + v] | before[hi + v] << 8)) & 0xFFFF
+                  for v in range(256)}
+        out[r] = {f"${v:02X}": c for v, c in sorted(counts.items(), key=lambda vc: -vc[1]) if c}
+    return out
 
 
 class SwiftReadProbe(RegReadProbe):

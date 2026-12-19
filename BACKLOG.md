@@ -1150,3 +1150,28 @@ cost or a wart with a known, small fix.
    fkey-vector test then passed on the C64C #24, each case launching under
    the handler it set. Item 90 may be the same race in `find()`; it stays
    open.
+
+96. **medium** regread counts every read wrong when a register's first
+   read-back was a bad read. With `HAMMER`, `reureadback.a` sets
+   $DF02-$DF08 once and keeps what each first reads back (`expect`, zero
+   page $F7-$FD) as the value every later read is compared with, and
+   `RegReadProbe.setup()` (`treadmill/probes/regread.py`) refuses when more
+   than half the reads at the defaults come back wrong, asking "is Special
+   IO set to an REU?". A first read-back that was itself wrong makes every
+   later read wrong, the right ones included, so a handler that answers
+   late now and then looks like no REU at all. Nor can a sweep walk down
+   from a failing default to find the edge: setup checks at the defaults
+   before the first point, and `--set` values apply only per point. On the
+   C64 #14 (NTSC, TR+) running a Multi IO prototype (ce4f078d on
+   wesbiggs/TeensyROM's proto/combined-special-io), with TDrive's KERNAL
+   and the REU on, regread's setup counted every read wrong in two runs on
+   2026-12-19 (9056 and 9051 reads). The program's wrong-value histogram at
+   $C200, read afterward, showed $DF02, written $A5, reading $A5 on about
+   73% of first reads and $A5 with more bits set ($A7, $AF) on the rest;
+   with the REU alone on the same build the registers read clean to
+   `nS_PLAprop` 223. The values the run took as right were lost: the reset
+   back to the menu cleared zero page. Fix: compare each register with the
+   value written, or with that value and the register's fixed bits for one
+   that reads back other bits by design, kept where a return to the menu
+   leaves them. In the same change setup's check could run at the sweep's
+   first value, so a walk down from a failing default can start.

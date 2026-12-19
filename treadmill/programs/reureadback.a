@@ -19,6 +19,11 @@
 ; wrong value itself is kept, and counted by value in the register's histogram. The split
 ; and the histogram follow TeensyROM PR #119's reuhammer.a.
 ;
+; With -DSWIFT=1 as well the loop reads SwiftLink's command and control registers, $DE02 and
+; $DE03, which IO1Hndlr_SwiftLink answers with the values last written: two IO1 reads every
+; 26 cycles, rounds counting 256 passes over the two. The command value keeps the receive
+; interrupt and the transmit interrupt off, so SwiftLink never asserts NMI beside the CIA2's.
+;
 ; Copied from TeensyROM's tools/bench/reuclient.a as PR #111 extends it, so the soak stays
 ; the same whatever firmware is under test. MIT License, Copyright (c) 2023 Travis Smith.
 * = $0801
@@ -47,6 +52,13 @@ ptr    = $f5            ; HAMMER: the histogram page being counted in
 
 reu_cmd  = $df01
 reu_regs = $df02        ; C64 address, REU address and bank, length: 7 registers
+!ifdef SWIFT {
+hregs    = $de02        ; HAMMER: SwiftLink's command and control
+nhregs   = 2
+} else {
+hregs    = reu_regs     ; HAMMER: the registers read back
+nhregs   = 7
+}
 stash    = $90          ; execute now, C64 to REU
 fetch    = $91          ; execute now, REU to C64
 
@@ -92,10 +104,10 @@ fetch    = $91          ; execute now, REU to C64
         sta $d015
 }
 !ifdef HAMMER {
-        ldx #6
+        ldx #nhregs-1
 -       lda hvals,x
-        sta reu_regs,x
-        lda reu_regs,x          ; what the register holds, unused bits included
+        sta hregs,x
+        lda hregs,x             ; what the register holds, unused bits included
         sta expect,x
         dex
         bpl -
@@ -116,12 +128,13 @@ fetch    = $91          ; execute now, REU to C64
         sta ready
 
 !ifdef HAMMER {
-hammer  lda reu_regs
+hammer  lda hregs
         cmp expect
         bne m0
-        lda reu_regs+1
+        lda hregs+1
         cmp expect+1
         bne m1
+!ifndef SWIFT {
         lda reu_regs+2
         cmp expect+2
         bne m2
@@ -137,6 +150,7 @@ hammer  lda reu_regs
         lda reu_regs+6
         cmp expect+6
         bne m6
+}
         inc pass
         bne hammer
         inc rounds
@@ -146,6 +160,7 @@ hammer  lda reu_regs
 m0      ldx #0                  ; A still holds the wrong read
         beq hmiss
 m1      ldx #1
+!ifndef SWIFT {
         bne hmiss
 m2      ldx #2
         bne hmiss
@@ -156,8 +171,9 @@ m4      ldx #4
 m5      ldx #5
         bne hmiss
 m6      ldx #6
+}
 hmiss   tay                     ; the wrong read
-        lda reu_regs,x
+        lda hregs,x
         cmp expect,x
         bne htwice
         inc misslo,x            ; right this time: the first read was answered late
@@ -168,7 +184,7 @@ htwice  inc twicelo,x
         bne +
         inc twicehi,x
 +       lda hvals,x
-        sta reu_regs,x
+        sta hregs,x
 hcount  tya
         sta lastrd,x
         txa
@@ -187,7 +203,11 @@ hcount  tya
         sta (ptr),y
 +       jmp hammer
 
+!ifdef SWIFT {
+hvals   !byte $aa, $55          ; RTS on, both interrupts off; 300 baud. Every data line swings between them
+} else {
 hvals   !byte $a5, $3c, $c3, $5a, $01, $96, $69
+}
 }
 
 loop    inc seed

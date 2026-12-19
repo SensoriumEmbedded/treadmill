@@ -32,6 +32,7 @@ PROGRAMS = {
     "reureadback_sprites": ("reureadback.a", {"SPRITES": 1}),
     "reureadback_hammer": ("reureadback.a", {"HAMMER": 1}),
     "reureadback_hammer_sprites": ("reureadback.a", {"HAMMER": 1, "SPRITES": 1}),
+    "reureadback_swift": ("reureadback.a", {"HAMMER": 1, "SWIFT": 1}),
     "cpuwatch": ("cpuwatch.a", {}),
     "fkeyvec": ("fkeyvec.a", {}),
     # The stock KERNAL's filler run; the probe gives the machine's own (treadmill.probes.krread).

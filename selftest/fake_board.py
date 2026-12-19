@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from selftest.fake_menu import TREE, UP_DIR, FakeMenu
+from selftest.fake_multiio import FakeMultiIO
 from selftest.fake_programs import ExpPort, ExtPorts, ReuChecker
 from treadmill.c64.screen import (
     C128_RESET, CHARSET_LOWER_UPPER, CHARSET_UPPER_GRAPHICS, KEYBUF, KEYBUF_128, KEYBUF_SIZE, KEYCOUNT, KEYCOUNT_128,
@@ -58,6 +59,8 @@ IDREAD_WRONG_PER_NS = 0.02
 MINIMAL_BANK = 64                 # a chip in this EasyFlash bank or above makes the main image hand off
 REU_ROUNDS_PER_S = 142.0          # the bench's rate: about 1,420 rounds in 10 s
 REU_NAMES = ("512KB REU", "REU+USB Mouse/Disk")
+# The Special IOs that serve each Multi IO service a probe reads, by the Multi IO row's name.
+SERVED_BY = {"REU": REU_NAMES, "SwiftLink": ("Swift-Turbo/Modem",)}
 # The built-in programs the manufacturing test launches, by the name ending their path.
 PROGRAMS = {"TeensyROM External Ports Test": ExtPorts, "TR+ C64 Expansion Port Test": ExpPort,
             "REU-Checker v1.0            +REU": ReuChecker}
@@ -274,6 +277,7 @@ class C128Basic:
 
 REG_ROUNDS_PER_S = 55.0           # reureadback.a with HAMMER: 256 passes of 7 reads, about 71 cycles a pass
 REG_HELD = bytes([0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69])
+SWIFT_HELD = bytes([0xAA, 0x55])  # with SWIFT too: SwiftLink's command and control registers
 MENU_PASSES_PER_S = 2600.0        # menuread.a: two register reads and the version string a pass
 MENU_ENTRY = (0xC050).to_bytes(2, "little")
 HANG_AFTER_S = 0.1                # faults["hangs_partway_above"]: how long a program runs there before it hangs
@@ -287,11 +291,13 @@ class RegHammer:
     each counted as late or, one in ten, wrong twice. ``late`` takes what the
     host's jobs add as well."""
     last: float
-    reu: bool
+    reu: bool                     # the handler it reads is served (the REU, or SwiftLink with SWIFT)
     rounds: float = 0.0
     late: float = 0.0
     twice: float = 0.0
     stops: float | None = None    # when it hung partway (FakeBoard.until)
+    registers: int = 7            # 2 with SWIFT: $DE02 and $DE03
+    path: str = "reu"             # its window in FakeBoard.windows
 
     def advance(self, now: float, outside_ns: int) -> None:
         """A read takes about 10 cycles, a miss about 50 more, so a loop that
@@ -300,7 +306,7 @@ class RegHammer:
         self.last = now
         share = 0.75 if not self.reu else min(1.0, outside_ns * IDREAD_WRONG_PER_NS)
         reads = dt * REG_ROUNDS_PER_S * 256 * 7 / (1.0 + 5.0 * share)
-        self.rounds += reads * (1.0 - share) / (256 * 7)
+        self.rounds += reads * (1.0 - share) / (256 * self.registers)
         self.late += reads * share * 0.9
         self.twice += reads * share * 0.1
 
@@ -376,7 +382,7 @@ class FakeBoard:
     # The REU's registers ("reu") and the menu's own IO1 reads ("io1") run more code before they drive the
     # byte than the EasyFlash IO2 page does, so their windows end lower.
     windows: dict = field(default_factory=lambda: {"io": (146, 210), "rom": (130, 230), "reu": (146, 200),
-                                                   "io1": (146, 195)})
+                                                   "io1": (146, 195), "swift": (146, 205)})
     # The other CPU-cycle knobs, each with a window of its own: outside any of them a path's reads go
     # wrong too. nS_DataSetup latches the C64's writes, so it counts against IO (idread's IO2 page) only.
     knob_windows: dict = field(default_factory=lambda: {"s": (160, 330), "h": (330, 460), "m": (930, 1100)})
@@ -412,6 +418,7 @@ class FakeBoard:
     reghammer: RegHammer | None = field(default=None, repr=False)
     menuread: MenuRead | None = field(default=None, repr=False)   # menuread.a in the menu's place
     special_io: str = "None"             # the Settings page's Special IO: what a launched PRG runs beside
+    multi_io: FakeMultiIO | None = None  # a build with the Multi IO page: its set, in place of special_io
     kernal_file: str | None = None       # the Kernal Replace file the menu's K chose ("SD:/path")
     extension_host: str = "None installed."   # the Installed Extension page's host line (MakeExtHostStr)
     # Its /VMS package rows from row 12 (VMPackageList.h's layout), last launch included.
@@ -443,6 +450,13 @@ class FakeBoard:
 
     def version_string(self) -> str:
         return parse_banner(self.banner).version or "TeensyROM"
+
+    def serves(self, service: str) -> bool:
+        """Whether a launched PRG runs beside ``service`` (a Multi IO row's
+        name): the Special IO for it, or on a Multi IO build its set."""
+        if self.multi_io is not None:
+            return self.multi_io.serves(service)
+        return self.special_io in SERVED_BY[service]
 
     def run(self, path: str) -> None:
         """What a launched program does to the screen: hello.a paints its text
@@ -540,9 +554,13 @@ class FakeBoard:
             self.memory[0xC104] = 0x5A
             self.c64loop_ff00 = "ff00" in name
         if name.startswith("regread"):
-            self.reghammer = RegHammer(time.monotonic(), self.special_io in REU_NAMES)
+            self.reghammer = RegHammer(time.monotonic(), self.serves("REU"))
             self.memory[0xC104] = 0x5A
             self.memory[0xF7:0xF7 + len(REG_HELD)] = REG_HELD
+        if name.startswith("swiftread"):
+            self.reghammer = RegHammer(time.monotonic(), self.serves("SwiftLink"), registers=2, path="swift")
+            self.memory[0xC104] = 0x5A
+            self.memory[0xF7:0xF7 + len(SWIFT_HELD)] = SWIFT_HELD
         if name == "fkeyvec.prg":
             self._fkeyvec()
             return
@@ -963,10 +981,10 @@ class FakeBoard:
             self.idread.advance(time.monotonic(), self.outside("rom"), self.outside("io"), 0.3 if slow else 1.0)
         if self.c64loop is not None:
             early = self.c64loop_ff00 and self.knobs["a"] < self.ff00_edge
-            self.c64loop.advance(time.monotonic(), self.special_io in REU_NAMES, self.dma_outside(),
+            self.c64loop.advance(time.monotonic(), self.serves("REU"), self.dma_outside(),
                                  DBL_SHARE if early else 0.0)
         if self.reghammer is not None:
-            self.reghammer.advance(self.until(self.reghammer), self.outside("reu"))
+            self.reghammer.advance(self.until(self.reghammer), self.outside(self.reghammer.path))
         if self.menuread is not None:
             self.menuread.advance(self.until(self.menuread), self.outside("io1"))
         if self.krloop is not None:

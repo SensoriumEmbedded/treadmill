@@ -813,6 +813,18 @@ the string's select, could land in a register kept in EEPROM if its
 address were read early, so it sweeps `nS_PLAprop` alone. All three take
 `--probe` in `treadmill sweep` and run in the soaks.
 
+`swiftread` runs the same loop on SwiftLink's command and control
+registers, $DE02 and $DE03, which its handler answers with the values last
+written, Special IO at Swift-Turbo/Modem (set and put back). A build with
+the Multi IO Special IO draws another TeensyROM page: Special IO is On or
+Off, and each service has a row of its own whose key steps it to the next
+setting that fits beside the rest. There `treadmill sweep --multi-io
+ROW=SETTING,...` (`TDrive=KERNAL,SwiftLink=On,REU=On`) puts exactly that
+set in place of the REU or SwiftLink Special IO for the sweep and every
+field back after (`Settings.multi_io`); the margin record keeps the set as
+`multi_io`, a shrink is judged against records of the same set only, and
+`margins suggest` takes no floor from it.
+
 A station's floors are in its `[margins]` table, per edge, as knob values:
 `nS_PLAprop = { up = 200, down = 140 }` means the up edge must be clean at
 least to 200 and the down edge at least to 140. `treadmill margins table`

@@ -478,10 +478,12 @@ cost or a wart with a known, small fix.
    mains latched off the TeensyROM is not on USB and the run should stop
    with "not found" before it builds, though `power --help` says a run
    turns the channel on first. A `--fw none` run is not affected. Found by
-   reading the code on 2026-12-13 and not yet run: the run that day
-   switched the mains on with `power on` first. Fix: turn a latched
-   channel on and wait for the board before the banner read, as
-   `Board.open()` does.
+   reading the code on 2026-12-13, and seen on the bench on 2026-12-18:
+   two `ref=Release_v0.9.1` runs, a plain TR in the NTSC C128 #29 and a
+   TR+ in the C64 002b, each latched off after the run before, stopped with
+   "firmware: no TeensyROM with chip id ..." before the build, and `power
+   on` first got both past it. Fix: turn a latched channel on and wait for
+   the board before the banner read, as `Board.open()` does.
 
 ## Tests and fixtures
 

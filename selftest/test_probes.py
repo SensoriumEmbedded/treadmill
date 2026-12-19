@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import selftest.fake_menu as fake_menu
 import treadmill.link.dbgcmds as dbgcmds
 from selftest.fake_board import KNOB_DEFAULTS, start_fake_board
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
@@ -17,7 +18,7 @@ from selftest.test_power_ladder import power_lab  # noqa: F401  (a rig with the 
 from selftest.test_station_keyboard import kb_lab  # noqa: F401
 from treadmill.board import Board
 from treadmill.c64.keys import KernalKeys
-from treadmill.c64.settings import REU, Settings, SettingsError
+from treadmill.c64.settings import FORMER_NAMES, REU, SPECIAL_IO, Settings, SettingsError
 from treadmill.link import DebugCommands, Link, LinkError
 from treadmill.observe.channels import ScreenChannel
 from treadmill.probes.cpuwatch import CpuWatchProbe
@@ -97,6 +98,22 @@ def test_the_settings_page_sets_special_io_and_puts_it_back(fake_station):
     assert fake.special_io == "None" and fake.menu.settings_page is None
     with pytest.raises(SettingsError):
         settings.set_special_io("Turbo Chameleon")
+
+
+def test_special_io_goes_by_either_name_of_a_renamed_handler(fake_station, monkeypatch):
+    fake, board, dbg = fake_station
+    settings = _settings(board)
+    assert settings.set_special_io("USB Mouse") == "None"
+    assert fake.special_io == "USB Mouse In"
+    settings.set_special_io("USB Keyboard Out")
+    assert fake.special_io == "USB Keyboard Out"
+    older_firmware = tuple(FORMER_NAMES.get(n, n) for n in SPECIAL_IO)
+    monkeypatch.setattr(fake_menu, "SPECIAL_IO", older_firmware)
+    fake.special_io = "None"
+    settings.set_special_io("USB Mouse In")
+    assert fake.special_io == "USB Mouse"
+    assert settings.set_special_io("USB Keyboard") == "USB Mouse"
+    assert fake.special_io == "USB Keyboard"
 
 
 def _reu_program(tmp_path: Path) -> Path:

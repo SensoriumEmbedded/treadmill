@@ -1095,3 +1095,37 @@ cost or a wart with a known, small fix.
    reads, or reads timed away from the sprite fetches); until then, fail a
    value only when most of its frames collide, or sample a one-frame
    failure again, and leave viccol records out of the charts.
+
+93. **medium** krread's KERNAL read can catch the menu's SID tune
+   instead. `sweep --probe krread` (`treadmill/cli.py`, the survey's
+   `a-krread` step), `test_kernal_margins.py` and `test_dma_margins.py`
+   read $E000-$FFFF by DMA with the board at its menu and hand the bytes
+   to `probe_kernal()` (`treadmill/probes/krread.py`) as the machine's
+   KERNAL. The TR menu keeps its background SID under the KERNAL, its
+   player at $E000, and plays it from there with the KERNAL banked out, so
+   a read that lands while it plays returns the tune. On the C128 Marco1
+   (NTSC, 64 mode), a TR+ on TeensyROM 0.9.1 with `Dbg_SerTimChg` and
+   `Dbg_SerDMA`, the `a-krread` step stopped on 2026-12-17 with "the
+   KERNAL has no run of one byte 16 long to mark (the longest is 10)": the
+   8 KB in its serial log are the tune (a jump table at $E000, the
+   composer's name in its data). The kernal step's read on the same
+   machine four hours later found the KERNAL and ran. A read of the tune
+   with a long enough run in it would be served as the probe KERNAL. Fix:
+   check that the read is a KERNAL (its vectors at $FFFA-$FFFF point into
+   $E000-$FFFF) and read again if not, in one helper the three readers
+   share.
+
+94. **medium** A one-edge sweep runs one pass whatever `--passes` says,
+   and its record says it ran them all. `Sweep.run()`
+   (`treadmill/sweeps.py`) repeats the walk once a pass for `--both`, a
+   grid and a scan, but a one-edge walk calls `search()` once, as pass 1.
+   The record still stores `passes` as asked and its summary line says
+   "N pass(es)"; `edge_of()` compares the passes its points carry, so with
+   one there is nothing to compare and no drift line is printed. The
+   `--passes` help says it repeats the search, and no self-test runs a
+   one-edge walk with more than one pass. On the C128 Marco1 on
+   2026-12-17, a one-edge `sweep w` up from `nS_DMADataHold`'s default
+   with three probes and `--passes 2` probed 9 values, all pass 1, and its
+   `margins.json` says `"passes": 2`: read as written, it is an edge that
+   held over two passes without drifting. Fix: run the one-edge search
+   once a pass, giving `walk_at()` the pass number, as the other modes do.

@@ -60,10 +60,15 @@ class ExtensionPage:
         return tuple(self.rows[r] for r in PACKAGE_ROWS)
 NEXT_IO = 0x41                    # PETSCII 'a' (unshifted): Special IO increment
 # The manually selectable IO handlers in enumIOHandlers order (Menu_Regs.h) on a TR+ build, as
-# the page names them: 'a' steps through these and wraps.
+# the page names them: 'a' steps through these and wraps. USB Keyboard Out is only in a build with
+# the USB keyboard (the Node build, not an Arduino IDE build).
 SPECIAL_IO = ("None", "Swift-Turbo/Modem", "MIDI:Datel/Siel", "MIDI:Sequential", "MIDI:Passport/Sent",
               "MIDI:Namesoft IRQ", "512KB REU", "Kernal Replace", "Debug", "REU+USB Mouse/Disk", "GeoRAM",
-              "USB Mouse")
+              "USB Mouse In", "USB Keyboard Out")
+# Older firmware names these two without their direction (0.9.1 has USB Mouse). set_special_io takes
+# either name and finds either on the page, so a script works on both.
+FORMER_NAMES = {"USB Mouse In": "USB Mouse", "USB Keyboard Out": "USB Keyboard"}
+CURRENT_NAMES = {former: name for name, former in FORMER_NAMES.items()}
 REU = "512KB REU"
 KERNAL_REPLACE = "Kernal Replace"
 
@@ -184,21 +189,24 @@ class Settings:
             self.close()
 
     def set_special_io(self, want: str) -> str:
-        """Special IO stepped round to ``want``; returns what it was."""
+        """Special IO stepped round to ``want`` (its name or its former name); returns what it was,
+        as the page showed it."""
+        want = CURRENT_NAMES.get(want, want)
         if want not in SPECIAL_IO:
             raise SettingsError(f"Special IO {want!r}: one of {', '.join(SPECIAL_IO)}")
+        shown_as = (want, FORMER_NAMES.get(want, want))
         was = self.open()
         try:
             now = was
             for _ in range(len(SPECIAL_IO)):
-                if now == want:
+                if now in shown_as:
                     break
                 self._press(bytes([NEXT_IO]))
                 before = now
                 read = self.screen.wait(lambda r: self._special_io(r.rows()) not in (None, before), self.timeout,
                                         exact=True, what=f"Special IO to move on from {before!r}")
                 now = self._special_io(read.rows())
-            if now != want:
+            if now not in shown_as:
                 raise SettingsError(f"Special IO never showed {want!r}; last {now!r}")
             self.log(f"[settings] Special IO {was!r} -> {now!r}")
         finally:

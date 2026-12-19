@@ -4,9 +4,7 @@ move checked on the screen against where the menu must be, and every 20
 moves the board checked: its main image, not Busy, no crash report
 (``treadmill.menuwalk``). It fails at once when the board finds no SD card.
 ``walk.txt`` keeps the seed, whether a USB drive was there, and every move;
-``--walk-seed`` replays one. The walk's link sends a command at once when
-nothing is waiting (``drain_when_pending``), which the rest of the suite
-takes on after a walk has run that way."""
+``--walk-seed`` replays one."""
 
 import time
 
@@ -33,6 +31,5 @@ def test_the_menu_holds_up_under_a_random_walk(at_menu, keys, menu, artifacts, r
         (artifacts / "failure.txt").write_text(f"seed {seed}\n{e}\n", encoding="utf-8")
         raise AssertionError(str(e)) from None
     finally:
-        at_menu.link.drain_when_pending = False
         (artifacts / "walk.txt").write_text(walk.record(), encoding="utf-8")
     print(f"[walk] {len(walk.steps) - 1} moves, {len(walk.model.seen)} pages seen, {walk.checks} board checks")

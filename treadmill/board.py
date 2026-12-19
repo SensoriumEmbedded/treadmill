@@ -183,7 +183,10 @@ class Board:
         is refused instead (PoweredDown). ``lock`` is the rig's lock when
         the caller holds it already, handed over: the board releases it.
         Nothing stays held when this fails: the lock and the ports are
-        released before the error leaves."""
+        released before the error leaves. Once probed, the link sends a
+        command at once when nothing is waiting (``drain_when_pending``). The
+        probe keeps the fixed drain: a board this open switched on may still
+        be printing its banner, and no bench run has sent to one at once."""
         try:
             power = (power_factory() if power_factory is not None
                      else make_power(station.rig.power, attended, rig=station.rig))
@@ -238,6 +241,7 @@ class Board:
         except BaseException:
             board.close()
             raise
+        board.link.drain_when_pending = True
         return board
 
     def drop_keyboard(self, why: str) -> None:

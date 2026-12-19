@@ -178,8 +178,7 @@ class MenuWalk:
         """From the Teensy Mem root, moves until ``until`` (time.monotonic())
         passes or ``moves`` are made; a WalkMismatch or a failed board check
         stops it. Its link sends a command at once when nothing is waiting
-        (``drain_when_pending``), the way the rest of the suite will once a
-        walk has run that way."""
+        (``drain_when_pending``), as every opened board's does."""
         t0 = time.monotonic()
         self.board.link.drain_when_pending = True
         self.check_drives()

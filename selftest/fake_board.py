@@ -223,6 +223,9 @@ class VicCol:
 EF_PASSES_PER_S = 4.0             # efbanks.a as the fake runs it: whole passes a second
 EF_NAME = "TREADMILL EFBANKS"     # efbanks.a's CRT name, as build.py writes it
 EF_SWAP_LINES = "L00: 00104010   H01: 00106020   1 mS swp\nL02: 00108030   2 mS swp\n"   # IOH_EasyFlash.c's format
+# MinimalBoot prints the swaps for as long as efbanks runs: 3,268 lines in 70 s on a TR+ in the C64
+# 002b (2026-12-18), so its serial never goes quiet until the board resets.
+EF_SWAP_EVERY_S = 0.005
 
 
 @dataclass
@@ -480,8 +483,9 @@ class FakeBoard:
 
             def swaps() -> None:
                 time.sleep(0.6)          # after the restart's new stream is up
-                if self.efbanks is not None:
+                while self.efbanks is not None:
                     self.say(EF_SWAP_LINES)
+                    time.sleep(EF_SWAP_EVERY_S)
             threading.Thread(target=swaps, name="fake-ef-swaps", daemon=True).start()
             return
         if name.endswith(".crt") and self._top_bank(path) >= MINIMAL_BANK:

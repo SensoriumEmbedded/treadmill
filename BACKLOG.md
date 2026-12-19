@@ -32,18 +32,21 @@ cost or a wart with a known, small fix.
    wedged where a pytest run recovers. `Board.open` now attaches both
    (`attach_recovery`), the reboot rung when the `FirmwareRun` it is given
    knows the hex and the checkout, and `open_station()` takes that run.
-4. **medium, the suite-wide switch left** Every command drains for
-   `DRAIN_S` (300 ms) before sending, in `treadmill/link/trlink.py`; a ping
-   cost about 600 ms on a quiet link and a 200-step menu walk spent two
-   minutes in fixed waits. The banner reply now ends on its `Boot:` line
-   (the minimal image's on its UID line) and the ping reply on `ready!`,
-   with the idle kept as the fallback. The manufacturing test and the menu
-   walk (`tests/menu/test_menu_walk.py`) send with `Link.drain_when_pending`
-   (a command waits only for stray bytes, and refuses a board whose bytes do
-   not stop); the walk ran that way for 60 min on a TR+ in the NTSC C128
-   Marco1 in 64 mode (11,453 moves, firmware 0.9.1) and passed. The rest of
-   the suite still drains 300 ms before each command; turning
-   `drain_when_pending` on for it is the step left.
+4. **closed 2026-12-18, with the suite-wide drain switch.** Every command
+   drained for `DRAIN_S` (300 ms) before sending, in
+   `treadmill/link/trlink.py`; a ping cost about 600 ms on a quiet link and
+   a 200-step menu walk spent two minutes in fixed waits. The banner reply
+   now ends on its `Boot:` line (the minimal image's on its UID line) and
+   the ping reply on `ready!`, with the idle kept as the fallback, and
+   `Board.open` turns on `Link.drain_when_pending` once its probe is done:
+   a command waits only for stray bytes, and refuses a board whose bytes do
+   not stop. MinimalBoot prints every swap while efbanks runs, so the
+   EasyFlash test's reset out of it goes through the noise. On firmware
+   0.9.1 the walk ran this way for 60 min on a TR+ in the NTSC C128 Marco1
+   and 30 min on the C64 002b, a plain TR in the NTSC C128 #29 passed tests
+   8 and 15, and a TR+ in the C64 002b passed every test folder but the
+   sweeps and the soak tests, apart from three F-key vector cases that could
+   not put back a Special IO setting a newer build had left.
 13. **closed 2026-11-19, with the link-less open and the keyboard board's
    keys.** No way to drive a board whose
    firmware has no USB, such as a TR+ running an extension host (SIDHost).

@@ -40,6 +40,26 @@ def test_reconnect_probes_again_and_keeps_the_caps(lab):  # noqa: F811
         board.close()
 
 
+def test_an_opened_board_sends_at_once_when_nothing_is_waiting(lab, monkeypatch):  # noqa: F811
+    # Backlog 4: every command waited out a 300 ms drain first. The probe still does.
+    switch: list[bool] = []
+    send = Link._send
+
+    def counted_send(self, data, *args, **kwargs):
+        switch.append(self.drain_when_pending)
+        return send(self, data, *args, **kwargs)
+    monkeypatch.setattr(Link, "_send", counted_send)
+    _, stream = start_fake_board()
+    board = Board.open(load_station("s1"), link_factory=lambda: Link(stream))
+    try:
+        assert switch and not any(switch)
+        assert board.link.drain_when_pending
+        board.link.ping()
+        assert switch[-1]
+    finally:
+        board.close()
+
+
 def test_a_handler_that_ignores_the_port_goes_straight_to_the_reboot(lab):  # noqa: F811
     """Under TR BASIC the firmware drops every host command, so a reset could
     only wait out the boot timeout: the ladder starts at the USB reboot."""

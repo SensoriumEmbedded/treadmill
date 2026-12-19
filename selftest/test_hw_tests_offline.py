@@ -87,6 +87,12 @@ def test_the_menu_walk_keeps_its_seed_and_every_move(pytester: pytest.Pytester, 
     assert record[0] == "seed 4" and len(record) > 50, record[:5]
 
 
+def test_the_easyflash_test_gets_back_from_a_board_that_prints_every_swap(pytester: pytest.Pytester, lab: Path):  # noqa: F811
+    result = _run(pytester, lab, "-k", "easyflash")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("passed", 0) == 2 and outcomes.get("failed", 0) == 0, result.stdout.str()
+
+
 def test_the_fkey_vector_test_reads_what_each_kernal_sets(pytester: pytest.Pytester, lab: Path):  # noqa: F811
     """Test 17 with stand-ins for the private KERNAL images, declared in the
     lab's manifest: only the bytes the loader looks at are set."""

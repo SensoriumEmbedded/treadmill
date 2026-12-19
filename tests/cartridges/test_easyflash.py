@@ -98,7 +98,9 @@ def _hand_off(board, path: str) -> None:
 
 def _back_to_main(board) -> None:
     """Out of MinimalBoot: a reset restarts the board in its main image. A
-    launch the main image refused leaves it there, where a reset drops no USB."""
+    launch the main image refused leaves it there, where a reset drops no USB.
+    MinimalBoot prints every swap for as long as efbanks runs, so its serial
+    never goes quiet and the reset goes through the noise."""
     if not board.link.stream.ended:
         try:
             image = board.link.fw_check()
@@ -108,7 +110,7 @@ def _back_to_main(board) -> None:
             board.ensure_menu()
             return
         try:
-            board.link.reset()
+            board.link.reset(through_noise=True)
         except (LinkError, TransportError):
             pass                         # the reply can be cut off by the port dropping
     board.reconnect_after_drop(DROP_S)

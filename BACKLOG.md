@@ -1131,38 +1131,22 @@ cost or a wart with a known, small fix.
    held over two passes without drifting. Fix: run the one-edge search
    once a pass, giving `walk_at()` the pass number, as the other modes do.
 
-95. **high** The Settings driver can read Special IO before the page has
-   drawn its value. `Settings.open()` (`treadmill/c64/settings.py`)
-   presses F8 and "2" and returns the first read that has the "Special
-   IO:" label on it; the menu draws the label before the value, and
-   `ScreenChannel.wait` takes one DMA read, so the value can read ''.
-   `set_special_io()` returns that '' as the setting it found, and two
-   things follow. Putting it back raises "Special IO '': one of ...", so
-   `special_io()` fails in its `finally`: `treadmill sweep` writes its
-   record only after that block, and every test that sets Special IO (the
-   cpu, dma, kernal, soak and fkey-vector tests) fails after its checks
-   have run. And a step can overshoot: from '', the first wait takes the
-   page as it stood before the press, whose value is not '', so the loop
-   presses again and stops one past the setting it logs. On the C64C #24
-   (PAL, TR+ on 0.9.1 with `Dbg_SerTimChg` and `Dbg_SerDMA`), every
-   Special IO change in the 2026-12-18 survey started from '', and no
-   jobs, REU, dma or kernal step left a record; the kernal step's
-   `Cyc_KernProp` test launched krread under the Debug handler (its
-   events: "Loading IO handler: Debug") while its log said "Special IO ''
-   -> 'Kernal Replace'". A script on the same board then read "512KB REU"
-   from the page by DMA and by video while `special_io_now()` returned
-   ''. The same evening the fkey-vector test on 002b read '' and failed
-   its put-back without an overshoot; no earlier survey read ''. The fake
-   menu (`selftest/fake_menu.py`) draws the page whole, so no self-test
-   sees a label without its value, and item 90's first reading may be the
-   same race in `find()`. `kernal_file_now()` has the same race, not yet
-   seen: it takes the row under the "Kernal replace file:" label once
-   `open()` returns, a read before the path is drawn gives None, and
-   `kernal_file()` then puts nothing back. The page prints both labels
-   first, then fetches and prints the Kernal file's name, the REU file's
-   name and only then the Special IO value (`Pg_TRSettings.asm`), so a
-   fixed `open()` returns after the Kernal file's row is drawn. Fix:
-   `open()` waits for a value that is not empty and that two reads in a
-   row agree on, each step waits for a settled value other than the last
-   one, and the fake draws each label a read before its value, so a
-   self-test checks the Kernal file read too.
+95. **closed 2026-12-19, with the settled Special IO read.** The
+   Settings driver took the TeensyROM page as drawn once its "Special IO:"
+   label showed, but the menu prints its labels first and Special IO's name
+   only after asking the firmware for the Kernal and REU file names, and
+   `a` prints each name over the last a character at a time
+   (`Pg_TRSettings.asm`). One read could catch '' or half of each name, so
+   putting back '' raised after a test's checks had run (the cpu, dma,
+   kernal, soak and fkey-vector tests, and `treadmill sweep` before its
+   record), and a step could stop one past the setting it logged. On the
+   C64C #24 (PAL, TR+ on 0.9.1) every Special IO change in the 2026-12-18
+   survey read '', and its kernal step ran krread under the Debug handler
+   while its log named Kernal Replace. `kernal_file_now()` had the same
+   race, unseen. `open()` and each step now take a name only once two
+   reads in a row agree on it and it is neither empty nor the name a step
+   left, and the fake menu draws the page in those stages; without the fix
+   all three Settings self-tests fail on it. On firmware 0.9.1 the
+   fkey-vector test then passed on the C64C #24, each case launching under
+   the handler it set. Item 90 may be the same race in `find()`; it stays
+   open.

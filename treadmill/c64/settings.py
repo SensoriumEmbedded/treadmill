@@ -101,14 +101,31 @@ class Settings:
                 return row.split(SPECIAL_IO_LABEL, 1)[1].strip()
         return None
 
+    def _settled_special_io(self, other_than: str | None, what: str) -> str:
+        """Special IO once two reads in a row show the same name, other than
+        ``other_than``. The page prints its labels first and Special IO's name
+        only after asking the firmware for the Kernal and REU file names, and
+        ``a`` prints the next name over the last a character at a time
+        (``Pg_TRSettings.asm``): one read can catch the label with nothing
+        after it, or half of each name (the C64C #24, 2026-12-18)."""
+        last: list[str | None] = [None]
+
+        def settled(read) -> bool:
+            now = self._special_io(read.rows())
+            agreed = bool(now) and now != other_than and now == last[0]
+            last[0] = now
+            return agreed
+
+        read = self.screen.wait(settled, self.timeout, exact=True, what=what)
+        return self._special_io(read.rows())
+
     def open(self) -> str:
-        """From the main menu to the TeensyROM page; Special IO as it shows."""
+        """From the main menu to the TeensyROM page, drawn as far as Special
+        IO's name, which comes after the Kernal file's; Special IO as it shows."""
         self._press(bytes([F8]))
         time.sleep(0.5)
         self._press(TR_PAGE)
-        read = self.screen.wait(lambda r: self._special_io(r.rows()) is not None, self.timeout, exact=True,
-                                what="the Settings page with Special IO")
-        return self._special_io(read.rows())
+        return self._settled_special_io(None, "the Settings page with Special IO")
 
     def close(self) -> None:
         self._press(bytes([SPACE]))
@@ -202,10 +219,7 @@ class Settings:
                 if now in shown_as:
                     break
                 self._press(bytes([NEXT_IO]))
-                before = now
-                read = self.screen.wait(lambda r: self._special_io(r.rows()) not in (None, before), self.timeout,
-                                        exact=True, what=f"Special IO to move on from {before!r}")
-                now = self._special_io(read.rows())
+                now = self._settled_special_io(now, f"Special IO to move on from {now!r}")
             if now not in shown_as:
                 raise SettingsError(f"Special IO never showed {want!r}; last {now!r}")
             self.log(f"[settings] Special IO {was!r} -> {now!r}")

@@ -184,7 +184,30 @@ class FakeMenu:
                        for i, e in enumerate(entries)]
         return render_listing(self.source, path_row(self.path), entries, (self.page, self.pages()), clock=CLOCK, banner=banner)
 
-    def render(self) -> None:
+    def _tr_page_frames(self, was_special_io: str | None) -> list[bytearray]:
+        """Pg_TRSettings.asm draws the page's labels first, then asks the
+        firmware for the Kernal file's name, then the REU file's, and prints
+        Special IO's name last; ``a`` prints the next name over the last a
+        character at a time. A screen read lands on each stage in turn."""
+        board = self.board
+        full = self.rows()
+        special_row = next(i for i, r in enumerate(full) if SPECIAL_IO_LABEL in r)
+        kernal_row = next(i for i, r in enumerate(full) if KERNAL_FILE_LABEL in r) + 1
+        value_col = full[special_row].index(SPECIAL_IO_LABEL) + len(SPECIAL_IO_LABEL)
+
+        def with_special(rows: list[str], value: str) -> list[str]:
+            out = list(rows)
+            out[special_row] = (rows[special_row][:value_col].ljust(19) + value).ljust(SCREEN_COLUMNS)
+            return out
+
+        if was_special_io is None:
+            labels = with_special(full, "")
+            labels[kernal_row] = " " * SCREEN_COLUMNS
+            return [self._codes(labels), self._codes(labels), self._codes(with_special(full, ""))]
+        half = len(board.special_io) // 2
+        return [self._codes(with_special(full, board.special_io[:half] + was_special_io[half:]))]
+
+    def render(self, was_special_io: str | None = None, page_opened: bool = False) -> None:
         codes = self._codes(self.rows())
         listing = not self.info_page and self.settings_page is None and self.message is None
         if listing:
@@ -192,7 +215,10 @@ class FakeMenu:
             for i in range(row * SCREEN_COLUMNS, (row + 1) * SCREEN_COLUMNS):
                 codes[i] |= REVERSE_VIDEO
         frames = [codes]
-        if self.draw_by_item and listing:
+        if self.settings_page == 2 and (page_opened or was_special_io is not None):
+            stages = self._tr_page_frames(was_special_io)
+            frames = stages[:1] + stages + frames        # a read moves the drawing on before it reads
+        elif self.draw_by_item and listing:
             entries = self.page_entries()
             frames = [self._codes(render_listing(self.source, path_row(self.path), entries[:k],
                                                  (self.page, self.pages()), clock="",
@@ -235,16 +261,19 @@ class FakeMenu:
             self.render()
             return
         if self.settings_page is not None:
+            was_special_io, page_opened = None, False
             if code == UNINSTALL_KEY and self.settings_page == 0:
                 self.confirming = True
             elif code == SPACE:
                 self.settings_page = None
             elif ord("0") <= code <= ord("4"):
                 self.settings_page = code - ord("0")
+                page_opened = True
             elif code == SPECIAL_IO_KEY and self.settings_page == 2:
-                i = SPECIAL_IO.index(self.board.special_io)
+                was_special_io = self.board.special_io
+                i = SPECIAL_IO.index(was_special_io)
                 self.board.special_io = SPECIAL_IO[(i + 1) % len(SPECIAL_IO)]
-            self.render()
+            self.render(was_special_io, page_opened)
             return
         if not self.info_page and code == F8:
             self.settings_page = 1

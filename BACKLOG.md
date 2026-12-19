@@ -1155,7 +1155,14 @@ cost or a wart with a known, small fix.
    its put-back without an overshoot; no earlier survey read ''. The fake
    menu (`selftest/fake_menu.py`) draws the page whole, so no self-test
    sees a label without its value, and item 90's first reading may be the
-   same race in `find()`. Fix: `open()` waits for a value that is not
-   empty and that two reads in a row agree on, each step waits for a
-   settled value other than the last one, and the fake draws the label a
-   read before its value.
+   same race in `find()`. `kernal_file_now()` has the same race, not yet
+   seen: it takes the row under the "Kernal replace file:" label once
+   `open()` returns, a read before the path is drawn gives None, and
+   `kernal_file()` then puts nothing back. The page prints both labels
+   first, then fetches and prints the Kernal file's name, the REU file's
+   name and only then the Special IO value (`Pg_TRSettings.asm`), so a
+   fixed `open()` returns after the Kernal file's row is drawn. Fix:
+   `open()` waits for a value that is not empty and that two reads in a
+   row agree on, each step waits for a settled value other than the last
+   one, and the fake draws each label a read before its value, so a
+   self-test checks the Kernal file read too.

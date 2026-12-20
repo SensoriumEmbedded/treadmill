@@ -150,7 +150,10 @@ def shrink_limit(record: Mapping) -> int:
 def floor_problems(record: Mapping, floor: Floor | None) -> list[str]:
     """The edges that stop short of the station's floor: each one fails the
     test. A cold record is held to none: floors are set from warm runs, and a
-    machine still warming up can sit short of them and be fine once warm."""
+    machine still warming up can sit short of them and be fine once warm. Nor
+    is a side clean all the way to a limit short of the floor: the walk ran
+    out of range before it, so it found no edge (nS_VICDHold's capped walk,
+    held to an up floor from the walk past the cap)."""
     if floor is None or cold(record):
         return []
     name = (record.get("knob") or {}).get("name")
@@ -158,6 +161,9 @@ def floor_problems(record: Mapping, floor: Floor | None) -> list[str]:
     for way in WAYS:
         want, e = floor.get(way), edge(record, way)
         if want is None or e is None or e.get("open"):      # not found: the stopped walk fails on its own
+            continue
+        limit = limit_of(e)
+        if limit is not None and (limit < want if way == "up" else limit > want):
             continue
         got = e.get("clean_to")
         if got is None or (got < want if way == "up" else got > want):

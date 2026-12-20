@@ -1088,14 +1088,19 @@ cost or a wart with a known, small fix.
    at the default itself, and the walk's closing check at the default
    fails and restarts the Teensy. `margins svg` draws a machine's row from
    the tightest end any of its probes found (`treadmill/report/margin_map.py`),
-   so those ends stand over vicrom's (#14: 173 and 287). On the Kawari
+   so those ends stand over vicrom's (#14: 173 and 287). `margins suggest`
+   takes viccol records in as well (`suggest()` in `treadmill/margins.py`):
+   on 0.9.1's records it offers #14 `nS_VICStart = { up = 220, down = 220 }`,
+   a floor at the default that holds nothing, and `nS_VICDHold` down floors
+   of 360 on #29 and 312 on #14, where vicrom was clean to 250. On the Kawari
    C64 002b a real edge counted a collision in every frame (`nS_VICStart`
    125). The cause is not known; the probe reads its counters by DMA at
    each end of a sample, which fits a once-a-sample fault. Fix: find what
    puts the frame there (samples with no DMA read between two counter
    reads, or reads timed away from the sprite fetches); until then, fail a
    value only when most of its frames collide, or sample a one-frame
-   failure again, and leave viccol records out of the charts.
+   failure again, and leave viccol records out of the charts and of
+   `suggest`.
 
 93. **medium** krread's KERNAL read can catch the menu's SID tune
    instead. `sweep --probe krread` (`treadmill/cli.py`, the survey's

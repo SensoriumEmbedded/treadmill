@@ -41,6 +41,18 @@ def test_floor_checks_each_way():
     assert margins.floor_problems(cold, Floor(up=210, down=135)) == [], "a cold pass is held to no floor"
 
 
+def test_a_side_clean_to_a_limit_short_of_the_floor_is_held_to_none():
+    """test_vic_margin walks nS_VICDHold to its cap, 370, which is its
+    default, while the up floor comes from the game walk past the cap: the
+    capped side found no edge, so it is short of nothing."""
+    r = _record(knob="nS_VICDHold", default=370, down=(250, None), up=(370, None))
+    r["edges"]["down"]["limit"], r["edges"]["up"]["limit"] = 250, 370
+    assert margins.floor_problems(r, Floor(up=452, down=260)) == []
+    assert margins.floor_problems(r, Floor(down=240)) == [], "nor a lower limit short of a down floor"
+    failed = _record(knob="nS_VICDHold", default=370, up=(380, 382))
+    assert "up: clean only to 380" in margins.floor_problems(failed, Floor(up=452))[0], "an edge short of it fails"
+
+
 def test_a_shrink_against_another_build_is_a_warning():
     old = _record(commit="old", when="2026-11-18T10:00:00+00:00", up=(230, 235), down=(140, 139))
     same_build = _record(commit="new", when="2026-11-18T11:00:00+00:00", up=(260, 265))

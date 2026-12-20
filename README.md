@@ -834,7 +834,10 @@ field back after (`Settings.multi_io`); the margin record keeps the set as
 
 A station's floors are in its `[margins]` table, per edge, as knob values:
 `nS_PLAprop = { up = 200, down = 140 }` means the up edge must be clean at
-least to 200 and the down edge at least to 140. `treadmill margins table`
+least to 200 and the down edge at least to 140. A side clean all the way to
+a walk limit short of its floor found no edge and is held to none, as
+`nS_VICDHold`'s walk to its cap against an up floor from the walk past it.
+`treadmill margins table`
 (or `csv`) lists the records under `--reports`, a line each, and `treadmill
 margins suggest --station <id>` prints the floors the station's last
 `--last` records of each knob support, one coarse step inside the worst edge

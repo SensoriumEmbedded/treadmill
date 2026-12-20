@@ -48,6 +48,10 @@ IDENTICAL = 1e-3                              # correlation above 1 - this: one 
 DEGENERATE = 1e-3                             # a template core with no variation: blank or solid
 SOLID_CV = 0.08                               # a cell whose interior varies less than this is a solid block
 INTERIOR = 2                                  # pixels of margin left out of the interior tests
+# A solid-looking cell whose outer INTERIOR pixels on one side average below this share of its interior
+# level has a glyph line there: blur from a dark neighbor alone keeps them high (0.84 at the least over
+# the 3,280 reverse spaces of the C64 002b's frames of 2026-11-08), its reversed "_" fell to 0.22 at most.
+EDGE_LINE_DARK = 0.5
 BLANK_CODE = 0x20
 SOLID_CODE = 0xA0
 HARVEST_BLANK = 0.1                           # a harvested core peaking below this (light grey is ~0.58) is blank
@@ -114,6 +118,7 @@ class GlyphBank:
     _canonical: np.ndarray | None = field(default=None, repr=False, compare=False)
     _degenerate: np.ndarray | None = field(default=None, repr=False, compare=False)
     _solid: np.ndarray | None = field(default=None, repr=False, compare=False)
+    _solid_inside: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if self.templates.shape != (len(CHARSETS), CODES, TCELL, TCELL):
@@ -123,7 +128,20 @@ class GlyphBank:
         self._invalidate()
 
     def _invalidate(self) -> None:
-        self._flat = self._same = self._canonical = self._degenerate = self._solid = None
+        self._flat = self._same = self._canonical = self._degenerate = self._solid = self._solid_inside = None
+
+    @property
+    def solid_inside(self) -> np.ndarray:
+        """(512,) bool: the templates that the solid test cannot tell from a
+        reverse space, their only dark pixels in the margin it leaves out:
+        the reverse space itself and the reversed edge lines."""
+        if self._solid_inside is None:
+            cores = self.cores.reshape(-1, CELL, CELL)
+            inner = cores[:, INTERIOR:CELL - INTERIOR, INTERIOR:CELL - INTERIOR].reshape(cores.shape[0], -1)
+            mean = inner.mean(axis=1)
+            self._solid_inside = ((inner.std(axis=1) < SOLID_CV * np.maximum(mean, 1e-6))
+                                  & (mean > 0.5 * cores.reshape(cores.shape[0], -1).max(axis=1)))
+        return self._solid_inside
 
     @property
     def cores(self) -> np.ndarray:
@@ -277,8 +295,21 @@ def match(bank: GlyphBank, cells: np.ndarray, charset: str | None = None, noise_
     offset = s * CODES
     cs = per_set[:, s]
     best = cs.argmax(axis=1)
+    # A solid-looking cell with a dark line along one side is a reversed edge line, or a reverse space
+    # beside something dark: the templates solid inside settle which, by the whole core.
+    kin = bank.solid_inside[offset:offset + CODES]
+    margins = np.stack([cells[:, :INTERIOR, INTERIOR:CELL - INTERIOR].mean(axis=(1, 2)),
+                        cells[:, CELL - INTERIOR:, INTERIOR:CELL - INTERIOR].mean(axis=(1, 2)),
+                        cells[:, INTERIOR:CELL - INTERIOR, :INTERIOR].mean(axis=(1, 2)),
+                        cells[:, INTERIOR:CELL - INTERIOR, CELL - INTERIOR:].mean(axis=(1, 2))], axis=1)
+    edged = solid & (margins.min(axis=1) < EDGE_LINE_DARK * inner_mean)
+    kin_best = np.where(kin, cs, -1.0).argmax(axis=1)
+    line = edged & (canonical[kin_best + offset] - offset != SOLID_CODE) & (cs[np.arange(n), kin_best] > -1.0)
+    solid &= ~line
+    best = np.where(line, kin_best, best)
     best_c = cs[np.arange(n), best]
     blocked = same[best + offset][:, offset:offset + CODES]
+    blocked |= line[:, None] & ~kin[None, :]
     second_c = np.where(blocked, -1.0, cs).max(axis=1)
     conf = np.clip((best_c - second_c) / np.maximum(1.0 - second_c, 1e-6), 0.0, 1.0)
     codes = (canonical[best + offset] - offset).astype(np.uint8)

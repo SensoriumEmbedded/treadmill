@@ -27,9 +27,9 @@ not be there; the record says whether it was.
 Every read is ``exact``: by DMA where the board allows it, so a TR+ walk
 compares screen RAM and never a misread row; by video on a plain TR. By
 video the walk never enters a page's top entry. Every listing is read with
-the selection there, drawn reversed, and a reversed "_" reads as a space
-(backlog 9), so a name learned from that row need not match the path row
-the move lands on.
+the selection there, drawn reversed, and a reversed "_" read as a space
+until backlog 9 was fixed; no walk by video has entered one since, to show
+that a name learned from that row matches the path row the move lands on.
 """
 
 from __future__ import annotations

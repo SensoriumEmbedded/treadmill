@@ -20,7 +20,7 @@ from treadmill.observe import (
     Liveness, ReplaySource, ScreenChannel, ScreenError, SyntheticSource, bootstrap_bank, classify, compare,
     diff_text, find_text_area, from_dump, read_video, refine, save_golden, synthetic_font, track, xcheck,
 )
-from treadmill.observe.glyphs import CELL, PAD, Font, composite, match
+from treadmill.observe.glyphs import CELL, CODES as CODES_PER_SET, PAD, Font, composite, match
 from treadmill.observe.liveness import cell_change_rate
 import treadmill.observe.channels as channels
 from treadmill.observe.render import BLACK, DARK_GREY, LIGHT_GREY, PALETTE_BGR, WHITE, Geometry
@@ -165,6 +165,30 @@ def test_spill_under_a_bar_reads_blank_while_a_bar_glyph_stays(calib, bank, monk
     monkeypatch.setattr(channels, "FAINT_AMPLITUDE", 0.0)              # a strip this dim is a faint cell too
     without = read_video(Frame(frame, 0.0, 1), calib, bank, follow=False)
     assert int((without.codes[4 * SCREEN_COLUMNS:5 * SCREEN_COLUMNS] != 0x20).sum()) > 10
+
+
+# Cells of the C64 002b's SD root (2026-11-08, PAL), each row's and column's mean as a share of the cell's
+# interior level: the reversed "_" over "/_Firmware", a reverse space in the bar beside it, one in the banner.
+UNDERSCORE_ROWS = [0.87, 1.06, 1.03, 1.01, 1.01, 1.01, 1.01, 1.01, 1.01, 1.01, 1.00, 1.00, 1.00, 0.89, 0.32, 0.11]
+UNDERSCORE_COLS = [0.86, 1.00, 0.99, 0.99, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.01, 1.02, 0.66]
+BAR_ROWS = [0.87, 1.06, 1.03, 1.00, 0.99, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.99, 0.91]
+BAR_COLS = [0.86, 0.99, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.99, 1.00, 0.79]
+BANNER_ROWS = [0.80, 0.99, 0.98, 0.99, 1.01, 1.00, 1.00, 1.01, 1.02, 1.01, 0.99, 0.99, 0.99, 1.01, 0.99, 0.89]
+BANNER_COLS = [0.88, 0.99, 0.99, 1.00, 1.02, 1.00, 1.00, 1.02, 1.00, 0.99, 1.00, 1.01, 0.99, 0.99, 1.01, 0.81]
+
+
+def test_a_reversed_edge_line_as_sharp_as_the_002b_s_is_not_taken_for_a_reverse_space():
+    # $64 as the ROM draws it, one line along the bottom, bootstrapped as sharp as the 002b's picture: its
+    # reversed copy is solid inside, its one dark row in the margin the solid test leaves out.
+    bits = FONT.bits.copy()
+    bits[:, 0x64] = False
+    bits[:, 0x64, -1] = True
+    bits[:, 0xE4] = ~bits[:, 0x64]
+    bank = bootstrap_bank(Font(bits, "edge-line"), "synthetic", blur=0.5)
+    assert bank.solid_inside[CODES_PER_SET + 0xE4]
+    cells = np.stack([0.87 * np.outer(rows, cols) for rows, cols in (
+        (UNDERSCORE_ROWS, UNDERSCORE_COLS), (BAR_ROWS, BAR_COLS), (BANNER_ROWS, BANNER_COLS))]).astype(np.float32)
+    assert match(bank, cells, CHARSET_LOWER_UPPER).codes.tolist() == [0xE4, 0xA0, 0xA0]
 
 
 def test_faint_stray_lines_read_blank_while_dark_text_stays(calib, bank, monkeypatch):

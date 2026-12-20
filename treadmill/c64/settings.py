@@ -15,6 +15,12 @@ in the slot and whose rows 12-20 list the packages in the SD card's /VMS
 then ``y``, removes the host (``uninstall_host``). Keys are typed through whatever the station has: the
 KERNAL key buffer by DMA on a TR+, else the keyboard board; the page is
 read by DMA where the board has it, the names being exact text.
+
+A build with the Multi IO Special IO (Wes Biggs's combined Special IO
+prototype) draws another TeensyROM page: Special IO is On or Off (``a``), and
+each service has a row of its own, two to a screen row, which its key steps
+to the next setting that fits beside the rest of the set (``MULTI_IO_ROWS``,
+``multi_io``). ``set_special_io`` refuses that page.
 """
 
 from __future__ import annotations
@@ -23,12 +29,12 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Callable, Iterator, Mapping
 
 from treadmill.c64.keys import F8, SPACE, Keys
 from treadmill.c64.menu import LEGEND_ROW1, MenuDriver, shown_name
 from treadmill.errors import TreadmillError
-from treadmill.observe.channels import DEFAULT_TIMEOUT, ScreenChannel
+from treadmill.observe.channels import DEFAULT_TIMEOUT, ScreenChannel, ScreenTimeout
 
 SPECIAL_IO_LABEL = "Special IO:"
 KERNAL_FILE_LABEL = "Kernal replace file:"   # the file's path is drawn on the row after it
@@ -70,11 +76,92 @@ SPECIAL_IO = ("None", "Swift-Turbo/Modem", "MIDI:Datel/Siel", "MIDI:Sequential",
 FORMER_NAMES = {"USB Mouse In": "USB Mouse", "USB Keyboard Out": "USB Keyboard"}
 CURRENT_NAMES = {former: name for name, former in FORMER_NAMES.items()}
 REU = "512KB REU"
+SWIFTLINK = "Swift-Turbo/Modem"
 KERNAL_REPLACE = "Kernal Replace"
+
+
+@dataclass(frozen=True)
+class MultiIORow:
+    key: int                      # PETSCII, as the page compares it under !convtab pet
+    row: int
+    col: int
+    width: int                    # the field's width: its longest setting, the rest padded with spaces
+    settings: tuple[str, ...]     # in the order its key steps through them
+
+    def shown(self, rows: list[str]) -> str:
+        return rows[self.row][self.col:self.col + self.width].strip()
+
+
+# The Multi IO page: Pg_TRSettings.asm prints its labels first, then the ten fields of the
+# firmware's rsstMultiIO in this order, each at its key's place; IOServices.h gives the settings
+# and the widths. A row key writes wRegMultiIOToggle, and the firmware steps the row to its next
+# setting that leaves a set it allows: one it fits beside the rest and someone has tested (or any
+# that fits, with untested sets allowed). While Special IO is Off the rows keep their settings,
+# greyed, and their keys change nothing.
+OFF_ON = ("Off", "On")
+NONE_FITS = "--"                  # a row that is Off, none of its other settings fitting beside the rest
+SPECIAL_IO_ROW, UNTESTED_ROW, TDRIVE_ROW = "Special IO", "Untested IO combos", "TDrive"
+MULTI_IO_ROWS = {
+    SPECIAL_IO_ROW: MultiIORow(0x41, 5, 14, 3, OFF_ON),
+    "MIDI": MultiIORow(0x48, 6, 14, 13, ("Off", "Datel/Siel", "Sequential", "Passport/Sent", "Namesoft IRQ")),
+    "SwiftLink": MultiIORow(0x49, 7, 14, 3, ("Off", "On", "Web")),
+    "REU": MultiIORow(0x4A, 8, 14, 3, OFF_ON),
+    "GeoRAM": MultiIORow(0x4B, 9, 14, 3, OFF_ON),
+    "Kernal Replace": MultiIORow(0x4C, 7, 34, 3, OFF_ON),
+    TDRIVE_ROW: MultiIORow(0x4D, 8, 34, 6, ("Off", "KERNAL", "Agent")),
+    "Debug": MultiIORow(0x4E, 9, 34, 3, OFF_ON),
+    "USB Mouse": MultiIORow(0x4F, 5, 34, 3, OFF_ON),
+    UNTESTED_ROW: MultiIORow(0x50, 21, 29, 5, ("Hide", "Allow")),
+}
+SERVICES = tuple(n for n in MULTI_IO_ROWS if n not in (SPECIAL_IO_ROW, UNTESTED_ROW))
+MULTI_IO_MARK = "USB Mouse:"      # on Special IO's row only on the Multi IO page
+WAITING = "Waiting"               # WaitForTRWaitMsg over the clock on row 1, until the page is drawn again
 
 
 class SettingsError(TreadmillError):
     pass
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"\s+", "", text).lower()
+
+
+def multi_io_set(text: str) -> dict[str, str]:
+    """``TDrive=KERNAL,SwiftLink=On,REU=On`` as the Multi IO rows and their
+    settings, in the order given; names and settings are matched without
+    case or spaces, and the untested-sets row is ``Untested`` too."""
+    rows = {_bare(n): n for n in MULTI_IO_ROWS if n != SPECIAL_IO_ROW}
+    rows["untested"] = UNTESTED_ROW
+    want: dict[str, str] = {}
+    for part in (p.strip() for p in text.split(",")):
+        name, eq, setting = part.partition("=")
+        row = rows.get(_bare(name))
+        if not eq or row is None:
+            raise SettingsError(f"Multi IO {part!r}: give ROW=SETTING, ROW one of "
+                                f"{', '.join(n for n in MULTI_IO_ROWS if n != SPECIAL_IO_ROW)}")
+        found = next((s for s in MULTI_IO_ROWS[row].settings if _bare(s) == _bare(setting)), None)
+        if found is None:
+            raise SettingsError(f"Multi IO {row}={setting.strip()}: one of {', '.join(MULTI_IO_ROWS[row].settings)}")
+        if row in want:
+            raise SettingsError(f"Multi IO gives {row} twice")
+        want[row] = found
+    return want
+
+
+def _multi_io_want(want: Mapping[str, str] | str) -> dict[str, str]:
+    """``want`` with its rows and settings as the page names them, checked."""
+    return multi_io_set(want if isinstance(want, str) else ",".join(f"{n}={s}" for n, s in want.items()))
+
+
+def _at(shown: str, setting: str) -> bool:
+    return shown == setting or (setting == "Off" and shown == NONE_FITS)
+
+
+def describe_multi_io(fields: Mapping[str, str]) -> str:
+    """``Special IO On: TDrive=KERNAL, REU=On; untested sets Hide``."""
+    running = [f"{n}={fields[n]}" for n in SERVICES if not _at(fields[n], "Off")]
+    return (f"Special IO {fields[SPECIAL_IO_ROW]}: {', '.join(running) or 'no services'}; "
+            f"untested sets {fields[UNTESTED_ROW]}")
 
 
 def _same_file(path: str) -> str:
@@ -88,6 +175,7 @@ class Settings:
         self.keys = keys
         self.timeout = timeout
         self.log = log
+        self.fields: dict[str, str] = {}
 
     def _press(self, codes: bytes) -> None:
         if self.keys is None:
@@ -101,31 +189,57 @@ class Settings:
                 return row.split(SPECIAL_IO_LABEL, 1)[1].strip()
         return None
 
-    def _settled_special_io(self, other_than: str | None, what: str) -> str:
-        """Special IO once two reads in a row show the same name, other than
-        ``other_than``. The page prints its labels first and Special IO's name
-        only after asking the firmware for the Kernal and REU file names, and
-        ``a`` prints the next name over the last a character at a time
-        (``Pg_TRSettings.asm``): one read can catch the label with nothing
-        after it, or half of each name (the C64C #24, 2026-12-18)."""
-        last: list[str | None] = [None]
+    @staticmethod
+    def _shown(rows: list[str]) -> dict[str, str] | None:
+        """What the TeensyROM page shows once it is drawn: ``{"Special IO":
+        name}`` on the stock page, every field on the Multi IO page; None
+        before then. The Multi IO page is drawn once all ten fields show and
+        no key's "Waiting:" stands on row 1."""
+        special = MULTI_IO_ROWS[SPECIAL_IO_ROW].row
+        if SPECIAL_IO_LABEL in rows[special] and MULTI_IO_MARK in rows[special]:
+            fields = {name: f.shown(rows) for name, f in MULTI_IO_ROWS.items()}
+            return fields if all(fields.values()) and WAITING not in rows[1] else None
+        name = Settings._special_io(rows)
+        return {SPECIAL_IO_ROW: name} if name else None
+
+    def _settled(self, what: str, moved: Callable[[dict[str, str]], bool] = lambda shown: True) -> dict[str, str]:
+        """The page once two reads in a row show the same thing, and it has
+        ``moved`` from what the last key left. The page prints its labels
+        first and the settings only after asking the firmware for the Kernal
+        and REU file names, and ``a`` prints the next name over the last a
+        character at a time (``Pg_TRSettings.asm``): one read can catch the
+        labels with nothing after them, or half of each name (the C64C #24,
+        2026-12-18)."""
+        last: list[dict[str, str] | None] = [None]
 
         def settled(read) -> bool:
-            now = self._special_io(read.rows())
-            agreed = bool(now) and now != other_than and now == last[0]
+            now = self._shown(read.rows())
+            agreed = now is not None and moved(now) and now == last[0]
             last[0] = now
             return agreed
 
         read = self.screen.wait(settled, self.timeout, exact=True, what=what)
-        return self._special_io(read.rows())
+        return self._shown(read.rows())
+
+    def _settled_special_io(self, other_than: str | None, what: str) -> str:
+        """Special IO once two reads in a row show the same name, other than ``other_than``."""
+        return self._settled(what, lambda shown: shown[SPECIAL_IO_ROW] != other_than)[SPECIAL_IO_ROW]
 
     def open(self) -> str:
         """From the main menu to the TeensyROM page, drawn as far as Special
-        IO's name, which comes after the Kernal file's; Special IO as it shows."""
+        IO's name, which comes after the Kernal file's; Special IO as it
+        shows. ``fields`` keeps what the page showed: every field, on the
+        Multi IO page."""
         self._press(bytes([F8]))
         time.sleep(0.5)
         self._press(TR_PAGE)
-        return self._settled_special_io(None, "the Settings page with Special IO")
+        self.fields = self._settled("the Settings page with Special IO")
+        return self.fields[SPECIAL_IO_ROW]
+
+    @property
+    def multi_io_page(self) -> bool:
+        """The page ``open`` found was the Multi IO page."""
+        return len(self.fields) == len(MULTI_IO_ROWS)
 
     def close(self) -> None:
         self._press(bytes([SPACE]))
@@ -214,6 +328,10 @@ class Settings:
         shown_as = (want, FORMER_NAMES.get(want, want))
         was = self.open()
         try:
+            if self.multi_io_page:
+                raise SettingsError(f"Special IO {want!r}: this build's TeensyROM page is the Multi IO page, whose "
+                                    "Special IO is On or Off with a row for each service; set its rows instead "
+                                    "(multi_io, sweep --multi-io)")
             now = was
             for _ in range(len(SPECIAL_IO)):
                 if now in shown_as:
@@ -290,3 +408,127 @@ class Settings:
         finally:
             if was != want:
                 self.set_special_io(was)
+
+    # -- the Multi IO page -----------------------------------------------------------
+
+    def _step(self, now: dict[str, str], name: str, setting: str) -> None:
+        """Row ``name``'s key until it shows ``setting``, each press read
+        back once the page is drawn again with that row moved; ``now`` takes
+        every field as each read shows it, since a step can change another
+        row's ``--``. A press that moves nothing raises."""
+        row = MULTI_IO_ROWS[name]
+        for _ in range(len(row.settings)):
+            if _at(now[name], setting):
+                return
+            before = now[name]
+            self._press(bytes([row.key]))
+            try:
+                now.update(self._settled(f"Multi IO {name} to move on from {before!r}",
+                                         lambda shown: shown.get(name, before) != before))
+            except ScreenTimeout as e:
+                raise SettingsError(f"Multi IO {name} stayed {before!r} after its key: no other setting of it fits "
+                                    f"beside the rest ({describe_multi_io(now)})") from e
+        if not _at(now[name], setting):
+            raise SettingsError(f"Multi IO {name} never showed {setting!r}; last {now[name]!r}")
+
+    def _drive(self, now: dict[str, str], target: Mapping[str, str]) -> dict[str, str]:
+        """Keys until the page shows ``target``. Special IO goes On first,
+        since the row keys change nothing while it is Off, and Off last; the
+        untested-sets row goes to Allow before the services and to Hide after
+        them, since hiding untested sets while the set is one clears it. The
+        services that go Off go first, in the page's order: the firmware
+        skips a step that leaves a set it does not allow, and the tested sets
+        are built on TDrive, which that order takes off after SwiftLink and
+        the REU (taken off SwiftLink + REU, it would not move). Then the rest
+        in ``target``'s order, a row that shows ``--`` after the others, which
+        may make room for it."""
+        now = dict(now)
+        if now[SPECIAL_IO_ROW] != "On":
+            self._step(now, SPECIAL_IO_ROW, "On")
+        if target[UNTESTED_ROW] == "Allow":
+            self._step(now, UNTESTED_ROW, "Allow")
+        for name in SERVICES:
+            if target[name] == "Off" and not _at(now[name], "Off"):
+                self._step(now, name, "Off")
+        pending = [n for n in target if n in SERVICES and not _at(now[n], target[n])]
+        while pending:
+            name = next((n for n in pending if now[n] != NONE_FITS), None)
+            if name is None:
+                raise SettingsError(f"Multi IO {', '.join(pending)}: {NONE_FITS!r}, no setting fits beside the rest "
+                                    f"({describe_multi_io(now)})")
+            self._step(now, name, target[name])
+            pending.remove(name)
+        self._step(now, UNTESTED_ROW, target[UNTESTED_ROW])
+        self._step(now, SPECIAL_IO_ROW, target[SPECIAL_IO_ROW])
+        wrong = [n for n in target if not _at(now[n], target[n])]
+        if wrong:
+            raise SettingsError(f"Multi IO {', '.join(f'{n}={target[n]}' for n in wrong)} did not hold: the page "
+                                f"shows {describe_multi_io(now)}")
+        return now
+
+    def _open_multi_io(self) -> dict[str, str]:
+        """``open``, on the Multi IO page only; every field as it shows."""
+        self.open()
+        if not self.multi_io_page:
+            raise SettingsError(f"the TeensyROM page shows Special IO {self.fields[SPECIAL_IO_ROW]!r}: this build "
+                                "has no Multi IO page")
+        return dict(self.fields)
+
+    def _multi_io_to(self, target_for: Callable[[dict[str, str]], dict[str, str]],
+                     found: dict[str, str] | None = None) -> dict[str, str]:
+        """The Multi IO page driven to ``target_for`` what it shows when
+        opened, which goes into ``found`` before any key; returns that."""
+        try:
+            was = self._open_multi_io()
+            if found is not None:
+                found.update(was)
+            now = self._drive(was, target_for(was))
+            self.log(f"[settings] Multi IO {describe_multi_io(was)} -> {describe_multi_io(now)}")
+        finally:
+            self.close()
+        return was
+
+    @staticmethod
+    def _wanted(want: Mapping[str, str], was: Mapping[str, str]) -> dict[str, str]:
+        """Special IO On, ``want``'s rows in its order, every other service
+        Off, and the untested-sets row as it was unless ``want`` names it."""
+        target = {SPECIAL_IO_ROW: "On", **{n: s for n, s in want.items() if n != UNTESTED_ROW}}
+        target.update({n: "Off" for n in SERVICES if n not in target})
+        target[UNTESTED_ROW] = want.get(UNTESTED_ROW, was[UNTESTED_ROW])
+        return target
+
+    @staticmethod
+    def _as_was(was: Mapping[str, str]) -> dict[str, str]:
+        return {n: "Off" if s == NONE_FITS else s for n, s in was.items()}
+
+    def multi_io_now(self) -> dict[str, str]:
+        """Every field of the Multi IO page as it shows, the menu left as it was."""
+        try:
+            return self._open_multi_io()
+        finally:
+            self.close()
+
+    def set_multi_io(self, want: Mapping[str, str] | str, found: dict[str, str] | None = None) -> dict[str, str]:
+        """Special IO On and exactly ``want``'s services, its rows and
+        settings named as ``multi_io_set`` takes them, read back from the
+        page; returns every field as it was, which goes into ``found`` too
+        before any key, for a caller to put back should this stop partway."""
+        want = _multi_io_want(want)
+        return self._multi_io_to(lambda was: self._wanted(want, was), found)
+
+    def put_back_multi_io(self, was: Mapping[str, str]) -> None:
+        """Every field as ``was`` showed it, Special IO included."""
+        self._multi_io_to(lambda now: self._as_was(was))
+
+    @contextmanager
+    def multi_io(self, want: Mapping[str, str] | str) -> Iterator[dict[str, str]]:
+        """Special IO On with exactly ``want``'s services for the block, and
+        every field put back after, whatever happened, a set that stopped
+        partway included; yields the fields as they were."""
+        want = _multi_io_want(want)
+        found: dict[str, str] = {}
+        try:
+            yield self.set_multi_io(want, found)
+        finally:
+            if found and any(not _at(found[n], s) for n, s in self._wanted(want, found).items()):
+                self.put_back_multi_io(found)

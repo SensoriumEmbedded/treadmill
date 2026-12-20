@@ -139,6 +139,7 @@ def _same(a: Mapping, b: Mapping, way: str) -> bool:
             and sorted(a.get("probes") or []) == sorted(b.get("probes") or [])
             and (a.get("firmware") or {}).get("image") == (b.get("firmware") or {}).get("image")
             and (a.get("set") or {}) == (b.get("set") or {})
+            and (a.get("multi_io") or {}) == (b.get("multi_io") or {})
             and edge(a, way) is not None and edge(b, way) is not None)
 
 
@@ -198,10 +199,11 @@ def suggest(records: Iterable[Mapping], station: str, *, last: int = 5) -> dict[
     coarse step inside the worst edge each way, never past the default. A
     station's floors are for its knobs without load, with the others at
     their defaults and warm, so sweeps made under USB load, with another knob
-    set or in a cold pass are left out."""
+    set, under a Multi IO set or in a cold pass are left out."""
     by_knob: dict[str, list[Mapping]] = {}
     for r in records:
-        if r.get("station") == station and not under_load(r) and not r.get("set") and not cold(r):
+        if (r.get("station") == station and not under_load(r) and not r.get("set") and not r.get("multi_io")
+                and not cold(r)):
             by_knob.setdefault((r.get("knob") or {}).get("name"), []).append(r)
     floors: dict[str, Floor] = {}
     for name, rs in sorted(by_knob.items()):

@@ -81,6 +81,21 @@ def test_payloads_assemble_raw_at_their_origin(tmp_path: Path):
 
 
 @pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
+def test_the_register_loops_count_against_the_values_written(tmp_path: Path):
+    from treadmill.probes import regread
+    for name, page, written in (("reureadback_hammer", 0xDF, [0xA5, 0x3C, 0xC3, 0x5A, 0x01, 0x96, 0x69]),
+                                ("reureadback_swift", 0xDE, [0xAA, 0x55])):
+        code = assemble(name, tmp_path, acme=_acme()).read_bytes()
+        assert bytes(written) in code, name
+        assert bytes([0x9D, 0x02, page, 0x95, 0xF7]) in code, f"{name}: sta reg,x / sta expect,x: right is as written"
+        assert bytes([0xBD, 0x02, page, 0x95, 0xF7]) not in code, f"{name}: lda reg,x / sta expect,x: a read-back"
+        first = regread.FIRST.to_bytes(2, "little")
+        assert bytes([0xBD, 0x02, page, 0x9D]) + first in code, f"{name}: the first read-back kept for the record"
+        for k in range(len(written)):
+            assert bytes([0xAD, 0x02 + k, page, 0xC5, 0xF7 + k, 0xD0]) in code, f"{name}: lda abs / cmp zp / bne"
+
+
+@pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
 def test_menuread_enters_where_the_probe_points_the_interrupt(tmp_path: Path):
     from treadmill.probes import regread
     assert PAYLOADS["menuread"][2] == regread.MENU_ORIGIN

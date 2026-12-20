@@ -1150,3 +1150,54 @@ cost or a wart with a known, small fix.
    fkey-vector test then passed on the C64C #24, each case launching under
    the handler it set. Item 90 may be the same race in `find()`; it stays
    open.
+
+96. **closed 2026-12-19, with the reads counted against the values
+   written.** regread counted every read wrong when a register's first
+   read-back was a bad read: with `HAMMER`, `reureadback.a` kept what each
+   register first read back (zero page $F7-$FD) as the value every later
+   read was compared with, and `RegReadProbe.setup()`
+   (`treadmill/probes/regread.py`) refused when more than half the reads at
+   the defaults came back wrong, asking "is Special IO set to an REU?". On
+   the C64 #14 (NTSC, TR+) running a Multi IO prototype (ce4f078d on
+   wesbiggs/TeensyROM's proto/combined-special-io), with TDrive's KERNAL
+   and the REU on, regread's setup counted every read wrong in two runs on
+   2026-12-19 (9056 and 9051 reads), while the program's histogram showed
+   $DF02 reading its written $A5 on about 73% of first reads. The loop now
+   compares each register with the value written, which TeensyROM's REU
+   returns for all seven (`IOH_REU.c`, on main and on that build) and
+   SwiftLink for its two, kept in zero page for the 9-cycle read, and keeps
+   the first read-back at $C148 for the record (`first_read`), where a
+   return to the menu leaves it. The setup of regread and swiftread refuses
+   only where most reads are wrong twice, open bus with nothing serving the
+   registers: a read right on its second try is the handler answering late,
+   so a default where many are starts. A walk still stops at the first
+   value that fails, so the edge below a failing default is found by
+   walking up to it, `--from N --to d`; the default fails its check after
+   the walk as well, and the Teensy is restarted once. Against the old
+   program and setup the new self-tests fail on the first read-back and on
+   the refusal.
+
+97. **closed 2026-12-19, with every read of an attempt counted and each
+   point keeping its counts.** regread and swiftread counted a register
+   read as right only inside a clean pass: `RegReadProbe.delta()` took the
+   reads as rounds × 256 × the registers, plus the wrong ones. An attempt
+   reads the registers in turn and ends at its first wrong read, so the
+   right reads before it went uncounted, and a clean pass counted only once
+   its round of 256 was complete. On the C64 #14 (NTSC, TR+) under the
+   Multi IO build of item 96, with TDrive's KERNAL and the REU on, a sweep
+   counted 26997 of 26997 reads wrong, where each register's own share,
+   from its counters read during the run, was 40-87%. Setup's open-bus
+   rule, wrong twice on more than half the reads, then came to more misses
+   wrong twice than late, and refused a run with 3266 of 9042 misses late
+   as open bus. And the check at the default after a walk launches the
+   program again, so its histogram and first read-backs, read after the
+   sweep, were the check's. Each register's reads are now the clean passes,
+   rounds × 256 plus the pass toward the next (zero page $FE), and every
+   miss at it or at a register after it; setup compares the wrong-twice
+   reads with all of them; and each sample keeps each register's reads,
+   late and twice counts and wrong values (the histogram, read in the same
+   DMA read as the misses) in its point's `measures`, with its launch's
+   first read-backs. Pass and fail, any wrong read, and the edges are
+   unchanged. Against the old counting the new self-tests fail: 4453 of
+   4453 reads wrong where each read was 60% wrong, a refusal at a default
+   where most misses were wrong twice, and no counts in the points.

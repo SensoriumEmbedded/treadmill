@@ -24,7 +24,8 @@ from treadmill.c64.menu import (
 )
 from treadmill.c64.screen import REVERSE_VIDEO, SCREEN_BYTES, SCREEN_RAM_DEFAULT, codes_for_text
 from treadmill.c64.settings import (
-    CONFIRM_UNINSTALL, KERNAL_FILE_LABEL, KERNAL_FILE_SET, SPECIAL_IO, SPECIAL_IO_LABEL, UNINSTALL_KEY, YES_KEY,
+    CONFIRM_UNINSTALL, KERNAL_FILE_LABEL, KERNAL_FILE_SET, MULTI_IO_ROWS, SPECIAL_IO, SPECIAL_IO_LABEL, UNINSTALL_KEY,
+    WAITING, YES_KEY,
 )
 from treadmill.observe.golden import save_golden
 
@@ -92,6 +93,20 @@ KERNAL_KEY = 0xCB
 SPECIAL_IO_KEY = 0x41
 CLOCK = "12:00:00am"
 HOT_KEY_FIRST, HOT_KEY_LAST = 0x31, 0x35          # '1'-'5' (NumHotKeys in Menu_Regs.h)
+# The Multi IO page's labels (Pg_TRSettings.asm's MsgTRSettings on the combined Special IO prototype),
+# each key between two fill characters, drawn here as spaces; its fields go at MULTI_IO_ROWS' places.
+MULTI_IO_LABELS = {
+    2: " Config: TeensyROM General ", 4: " Emulation Selections:",
+    5: " a Special IO:      o   USB Mouse:", 6: " h       MIDI:",
+    7: " i  SwiftLink:      l Kernal Repl:", 8: " j        REU:      m      TDrive:",
+    9: " k     GeoRAM:      n       Debug:", 10: f"  {KERNAL_FILE_LABEL} ('K' to sel)",
+    12: "  REU Pre-load/save file: ('R' to sel)", 14: " User Interface/other:",
+    15: "     b  USB Host Serial Dev: None", 16: "     c   TR+ Alt Btn Action: AutoLaunch",
+    17: "   d/D      Joystick2 Speed: 3", 18: "     e Show File Extensions: On",
+    19: "     f TR+ Ext Reset Detect: On", 20: "     g RR/FC3-101/SS TR+REU: On",
+    21: "     p   Untested IO combos:",
+}
+MULTI_IO_KEYS = {f.key: name for name, f in MULTI_IO_ROWS.items()}
 
 
 def _parent(path: str) -> str:
@@ -156,6 +171,8 @@ class FakeMenu:
                     "", "", "", f" {CONFIRM_UNINSTALL} y = yes, any other key = no",
                     " TeensyROM reboots when complete."]
             return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows + [""] * (25 - len(rows))]
+        if self.settings_page == 2 and self.board.multi_io is not None:
+            return self._multi_io_rows(self.board.multi_io.fields())
         if self.settings_page is not None:
             # Pg_TRSettings.asm's page 2 in miniature: Special IO's name at row 5 from column 19.
             rows = [banner.center(SCREEN_COLUMNS), "", f" Settings page {self.settings_page}", "", ""]
@@ -184,6 +201,45 @@ class FakeMenu:
                        for i, e in enumerate(entries)]
         return render_listing(self.source, path_row(self.path), entries, (self.page, self.pages()), clock=CLOCK, banner=banner)
 
+    def _multi_io_rows(self, fields: dict[str, str] | None, kernal: bool = True, waiting: bool = False) -> list[str]:
+        """The Multi IO page: its labels, the Kernal file's path, and the ten
+        fields at their places, each padded to its width (None: not drawn
+        yet); the clock on row 1 from column 29, or a key's "Waiting:"."""
+        rows = [""] * 25
+        rows[0] = self.board.version_string().center(SCREEN_COLUMNS)
+        rows[1] = " " * 29 + (f"{WAITING}:" if waiting else CLOCK)
+        for r, text in MULTI_IO_LABELS.items():
+            rows[r] = text
+        if kernal:
+            rows[11] = "  " + (self.board.kernal_file or "")
+        rows = [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows]
+        for name, value in (fields or {}).items():
+            f = MULTI_IO_ROWS[name]
+            rows[f.row] = rows[f.row][:f.col] + value.ljust(f.width) + rows[f.row][f.col + f.width:]
+        return rows
+
+    def _multi_io_frames(self, before: dict[str, str] | None) -> list[bytearray]:
+        """Pg_TRSettings.asm on the Multi IO page: on opening, the labels,
+        then the Kernal file's path, then the fields, under "Waiting:" until
+        the key loop shows the clock again. A key shows "Waiting:", then
+        prints the fields over the last ones in turn: a read can land with
+        the key's row half printed and the rows after it as they were."""
+        after = self.board.multi_io.fields()
+        if before is None:
+            return [self._codes(self._multi_io_rows(None, kernal=False, waiting=True)),
+                    self._codes(self._multi_io_rows(None, waiting=True)),
+                    self._codes(self._multi_io_rows(after, waiting=True))]
+        moved = next((n for n in after if after[n] != before[n]), None)
+        half = dict(before)
+        if moved is not None:
+            names = list(after)
+            half.update({n: after[n] for n in names[:names.index(moved)]})
+            width = MULTI_IO_ROWS[moved].width
+            new, old = after[moved].ljust(width), before[moved].ljust(width)
+            half[moved] = new[:max(1, len(after[moved]) // 2)] + old[max(1, len(after[moved]) // 2):]
+        stage = self._codes(self._multi_io_rows(half, waiting=True))
+        return [self._codes(self._multi_io_rows(before, waiting=True)), stage, stage]
+
     def _tr_page_frames(self, was_special_io: str | None) -> list[bytearray]:
         """Pg_TRSettings.asm draws the page's labels first, then asks the
         firmware for the Kernal file's name, then the REU file's, and prints
@@ -207,7 +263,8 @@ class FakeMenu:
         half = len(board.special_io) // 2
         return [self._codes(with_special(full, board.special_io[:half] + was_special_io[half:]))]
 
-    def render(self, was_special_io: str | None = None, page_opened: bool = False) -> None:
+    def render(self, was_special_io: str | None = None, page_opened: bool = False,
+               multi_io_before: dict[str, str] | None = None) -> None:
         codes = self._codes(self.rows())
         listing = not self.info_page and self.settings_page is None and self.message is None
         if listing:
@@ -215,7 +272,10 @@ class FakeMenu:
             for i in range(row * SCREEN_COLUMNS, (row + 1) * SCREEN_COLUMNS):
                 codes[i] |= REVERSE_VIDEO
         frames = [codes]
-        if self.settings_page == 2 and (page_opened or was_special_io is not None):
+        if self.settings_page == 2 and self.board.multi_io is not None and (page_opened or multi_io_before):
+            stages = self._multi_io_frames(multi_io_before)
+            frames = stages[:1] + stages + frames
+        elif self.settings_page == 2 and (page_opened or was_special_io is not None):
             stages = self._tr_page_frames(was_special_io)
             frames = stages[:1] + stages + frames        # a read moves the drawing on before it reads
         elif self.draw_by_item and listing:
@@ -261,7 +321,7 @@ class FakeMenu:
             self.render()
             return
         if self.settings_page is not None:
-            was_special_io, page_opened = None, False
+            was_special_io, page_opened, multi_io_before = None, False, None
             if code == UNINSTALL_KEY and self.settings_page == 0:
                 self.confirming = True
             elif code == SPACE:
@@ -269,11 +329,14 @@ class FakeMenu:
             elif ord("0") <= code <= ord("4"):
                 self.settings_page = code - ord("0")
                 page_opened = True
+            elif code in MULTI_IO_KEYS and self.settings_page == 2 and self.board.multi_io is not None:
+                multi_io_before = self.board.multi_io.fields()
+                self.board.multi_io.key(MULTI_IO_KEYS[code])
             elif code == SPECIAL_IO_KEY and self.settings_page == 2:
                 was_special_io = self.board.special_io
                 i = SPECIAL_IO.index(was_special_io)
                 self.board.special_io = SPECIAL_IO[(i + 1) % len(SPECIAL_IO)]
-            self.render(was_special_io, page_opened)
+            self.render(was_special_io, page_opened, multi_io_before)
             return
         if not self.info_page and code == F8:
             self.settings_page = 1

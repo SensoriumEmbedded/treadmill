@@ -1201,3 +1201,18 @@ cost or a wart with a known, small fix.
    unchanged. Against the old counting the new self-tests fail: 4453 of
    4453 reads wrong where each read was 60% wrong, a refusal at a default
    where most misses were wrong twice, and no counts in the points.
+
+98. **low** By video the menu walk never enters a page's top entry.
+   `MenuWalk._enterable()` (`treadmill/menuwalk.py`) leaves out the first
+   entry when `_by_video()`, a work-around for item 9: every listing is
+   read with the selection on its top entry, drawn reversed, and a reversed
+   "_" read as a space, so on 2026-12-17 a walk on a TR+ in the C64 002b
+   with DMA masked (firmware 0.9.1) learned " Firmware" from the SD root's
+   highlight bar and stopped when the path row it landed on read
+   "_Firmware". Item 9 is closed, but no walk by video has entered a top
+   entry since, so nothing shows that a name read from the reversed row
+   matches the path row, and a walk by video never enters a directory
+   listed first on its page. Fix: drop the skip, make
+   `test_by_video_a_walk_never_enters_the_selected_top_entry` a test that
+   a walk by video enters it, and run test 12's walk by video on the 002b
+   with DMA masked, whose SD root starts with "_Firmware".

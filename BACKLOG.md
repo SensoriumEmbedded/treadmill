@@ -13,13 +13,22 @@ cost or a wart with a known, small fix.
 
 ## Board and link
 
-1. **medium** Liveness is blind to the capture's no-signal drops.
-   `classify()` in `treadmill/observe/liveness.py` decides NO_SIGNAL from
-   blank frames and a learned pattern, while `CvCapture` already drops the
-   device's no-signal frames and counts them (`no_signal_frames`,
-   `last_no_signal` in `treadmill/observe/capture.py`); with a lost signal
-   the ring keeps the last real frames and the verdict is STATIC. Fix:
-   hand the capture's drop count and time to `classify()`.
+1. **closed 2026-12-20, not reached: a lost signal times out first.**
+   `classify()`'s one caller, the heartbeat test in
+   `tests/launch/test_hello.py`, takes each frame from `next_frame()`,
+   which raises `CaptureTimeout` when no new frame comes in time, and
+   `CvCapture` pushes none while it drops the no-signal picture; the
+   timeout's message then says the capture chain shows a no-signal picture
+   (`_stall_note()`). A lost signal fails that test with that message,
+   never with a STATIC verdict from the frames before it. A caller that
+   hands `ring()` to `classify()` would reopen it. The item as it was:
+   Liveness is blind to the capture's no-signal drops. `classify()` in
+   `treadmill/observe/liveness.py` decides NO_SIGNAL from blank frames and
+   a learned pattern, while `CvCapture` already drops the device's
+   no-signal frames and counts them (`no_signal_frames`, `last_no_signal`
+   in `treadmill/observe/capture.py`); with a lost signal the ring keeps
+   the last real frames and the verdict is STATIC. Fix: hand the capture's
+   drop count and time to `classify()`.
 2. **closed 2026-11-09, with the Phase 1 clean-up.** A reconnect that found
    no board escaped the recovery ladder: `find_port()` raises `NotFound`
    inside `Board._reconnect()`, and `ensure_menu()` in `treadmill/board.py`

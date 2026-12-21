@@ -1,13 +1,13 @@
-"""2026-12-19: does Swift-Turbo Lite, the SwiftLink Special IO with no browser and one 8 KB receive
+"""2026-12-19: does Swift-Turbo No Web, the SwiftLink Special IO with no browser and one 8 KB receive
 block, refuse the browser and take a long burst whole?
 
     treadmill exec --station <id> scripts/2026-12-19-swiftlink-lite.py --json -- --stage io-list
     treadmill exec --station <id> scripts/2026-12-19-swiftlink-lite.py --json -- --stage set --io "MIDI:Sequential"
-    treadmill exec --station <id> scripts/2026-12-19-swiftlink-lite.py --json -- --stage at --io "Swift-Turbo Lite" --prg ccgms-2400.prg
-    treadmill exec --station <id> scripts/2026-12-19-swiftlink-lite.py --json -- --stage burst --io "Swift-Turbo Lite" --prg ccgms-2400.prg --kb 64 --listen on
+    treadmill exec --station <id> scripts/2026-12-19-swiftlink-lite.py --json -- --stage at --io "Swift-Turbo No Web" --prg ccgms-2400.prg
+    treadmill exec --station <id> scripts/2026-12-19-swiftlink-lite.py --json -- --stage burst --io "Swift-Turbo No Web" --prg ccgms-2400.prg --kb 64 --listen on
     treadmill exec --station <id> --fw ref=<ref> --define Dbg_SerMem scripts/2026-12-19-swiftlink-lite.py --json -- --stage ram2 --prg ccgms-2400.prg
 
-Firmware: a build whose Special IO list has Swift-Turbo Lite (``io-list`` and ``set`` run on any).
+Firmware: a build whose Special IO list has Swift-Turbo No Web (``io-list`` and ``set`` run on any).
 Station: a TR+ on Ethernet, on the same network as this host, with real keys on the matrix (the
 keyboard board, or a C64 Ultimate's REST keys) and video. ``--prg`` is a CCGMS built for a SwiftLink
 at $DE00 (the firmware's own, in TRMenuFiles/ROMs, as a .prg): the menu's CCGMS always starts
@@ -43,7 +43,7 @@ thread (``remote.csv``): the firmware answers none while it waits for the C64 to
 left in its queue after the sender has hung up.
 
 ``ram2``: on a build with ``Dbg_SerMem``, the heap the firmware has left in RAM2 (its ``f``
-command) with CCGMS running under Swift-Turbo Lite and under Swift-Turbo/Modem. The figure is the
+command) with CCGMS running under Swift-Turbo No Web and under Swift-Turbo/Modem. The figure is the
 room above the heap's high-water mark, which a free does not always give back, so the Teensy is
 restarted before each handler (on a host with no ``teensy_loader_cli`` that writes the same image
 again): ``at_menu`` is the reading at the menu after the restart, ``running`` with CCGMS up,
@@ -66,7 +66,6 @@ from pathlib import Path
 
 import cv2
 
-import treadmill.c64.settings as tr_settings
 from treadmill.c64.keys import F8, RETURN
 from treadmill.c64.settings import NEXT_IO, Settings
 from treadmill.link.transport import open_tcp
@@ -82,7 +81,7 @@ parser.add_argument("--lead", type=float, default=3.0, help="burst: seconds betw
 parser.add_argument("--remote-every", type=float, default=5.0, help="burst: seconds between remote commands")
 opts = parser.parse_args()
 
-LITE = "Swift-Turbo Lite"
+LITE = "Swift-Turbo No Web"
 MODEM = "Swift-Turbo/Modem"
 REMOTE_DIR = "/treadmill"
 STARTUP_PAGE = b"3"
@@ -98,11 +97,6 @@ SEND_BUFFER = 2048          # this host's send buffer: small, so a blocked send 
 SCREEN_MEMORY, SCREEN_CELLS, VIC_MEMORY_SETUP = 0x0400, 1000, 0xD018
 KEEP_ODD = 12               # screens kept for the rows that did not read as sent
 UNSURE_CELLS = 4            # cells of a row the picture read may leave unnamed ('?')
-
-# treadmill's own list of names gains Swift-Turbo Lite when the firmware that has it is released.
-if LITE not in tr_settings.SPECIAL_IO:
-    at = tr_settings.SPECIAL_IO.index(MODEM) + 1
-    tr_settings.SPECIAL_IO = tr_settings.SPECIAL_IO[:at] + (LITE,) + tr_settings.SPECIAL_IO[at:]
 
 settings = Settings(screen, keys, log=log)
 u64 = getattr(board, "u64", None)

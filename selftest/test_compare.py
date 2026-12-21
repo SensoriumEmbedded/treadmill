@@ -4,6 +4,7 @@ steps themselves are ``treadmill run``, ``sweep``, ``margins`` and ``power``,
 tested on their own; here a runner stands in for them."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -100,6 +101,19 @@ def test_the_dry_run_prints_the_steps_and_runs_nothing(capsys):
                      "--dry-run", "--json"]) == EXIT_OK
         base, tip = json.loads(capsys.readouterr().out)["steps"][:2]
         assert base[-3:] == tip[-3:] == ["--", "--margin-fine", "4"], (flag, base, tip)
+
+
+def test_a_port_setup_given_for_the_compare_is_in_its_preflight_and_goes_to_its_steps(capsys):
+    from treadmill.station.config import PORT_SETUP_ENV
+    argv = ["compare", "--station", "s1", "--base", "b", "--tip", "t", "--no-probes", "--port-setup",
+            "X-Pander 3, slot 1", "--dry-run"]
+    assert main(argv + ["--json"]) == EXIT_OK
+    pre = json.loads(capsys.readouterr().out)["preflight"]
+    assert (pre["port_setup"], pre["port_setup_from"]) == ("X-Pander 3, slot 1", "run")
+    assert os.environ[PORT_SETUP_ENV] == "X-Pander 3, slot 1", "each step the compare starts inherits it"
+    assert main(argv) == EXIT_OK
+    assert "  port setup  X-Pander 3, slot 1 (given for the run)" in capsys.readouterr().out.splitlines()
+    assert main(argv[:-2] + ["  ", "--dry-run"]) == EXIT_USAGE
 
 
 CHILD = """import subprocess, sys, time

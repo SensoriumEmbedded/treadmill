@@ -29,6 +29,7 @@ from typing import Callable
 from treadmill import margins
 from treadmill.compare import Runner, Step, read_output, run_steps, run_subprocess
 from treadmill.errors import EXIT_FAILED, EXIT_NO_STATION, EXIT_OK, EXIT_USAGE
+from treadmill.station.config import port_setup_said
 
 DEFINES = ("Dbg_SerTimChg", "Dbg_SerDMA")
 FINE, REPEAT = 2, 3                   # the release's sweeps: bisected to 2 ns, three samples a point
@@ -494,7 +495,8 @@ def preflight(station, survey: Survey, *, warmup_said: str, resolved: str | None
     """What the survey is about to do, before it drives anything."""
     m = station.machine
     return {"station": station.id, "system": m.id, "model": m.model,
-            "port_setup": station.port_setup or "not recorded in the station file",
+            "port_setup": station.port_setup,
+            "port_setup_from": station.port_setup_from,
             "build": survey.fw + (f" ({resolved})" if resolved and resolved not in survey.fw else ""),
             "resolved": bool(resolved) or not survey.fw.startswith("ref="),
             "set": survey.set_name, "standards": [s for s in survey.standards if s] or "as the C64 runs now",
@@ -509,7 +511,7 @@ def preflight_lines(p: dict, steps: list[Step]) -> list[str]:
     std = ", ".join(p["standards"]) if isinstance(p["standards"], list) else p["standards"]
     lines = ["[survey] preflight",
              f"  station     {p['station']}: {'#' if str(p['system']).isdigit() else ''}{p['system']}, {p['model']}",
-             f"  port setup  {p['port_setup']}",
+             f"  port setup  {port_setup_said(p['port_setup'], p['port_setup_from'])}",
              f"  build       {p['build']}{'' if p['resolved'] else ' (NOT FOUND in the firmware checkout)'}",
              f"  set         {p['set']}",
              f"  standards   {std}",

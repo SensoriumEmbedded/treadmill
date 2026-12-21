@@ -169,14 +169,15 @@ def test_the_compare_states_its_plan_before_it_starts(monkeypatch, capsys):
 
 def test_the_preflight_names_the_machine_its_port_setup_and_both_builds():
     station = SimpleNamespace(id="rigA-sys24-trplus", machine=SimpleNamespace(id="24", model="C64"),
-                              port_setup="direct")
+                              port_setup="direct", port_setup_from="station file")
     steps = compare.plan(station.id, "53eadf61", "fix/x", regions=[None], defines=["Dbg_SerTimChg"], fine=2,
                          probes=False)
     pre = compare.preflight(station, "53eadf61", "fix/x", regions=[None], defines=["Dbg_SerTimChg"],
                             power_off=False, steps=steps, warmup=None, warmup_said="warm-up: assumed warm",
                             resolve={"53eadf61": "53eadf61", "fix/x": "785bad01"}.get)
     lines = compare.preflight_lines(pre)
-    assert "  station     rigA-sys24-trplus: #24, C64" in lines and "  port setup  direct" in lines
+    assert "  station     rigA-sys24-trplus: #24, C64" in lines
+    assert "  port setup  direct (the station file)" in lines
     assert "  base        53eadf61" in lines and "  tip         fix/x (785bad01)" in lines
     assert "  at the end  mains left on" in lines and lines[-1] == "  takes about 5 h 20 min"
 
@@ -185,7 +186,8 @@ def test_the_records_carry_what_the_warm_up_rested_on(monkeypatch):
     from treadmill.margins import context_for
     from treadmill.report import describe_station
     st = SimpleNamespace(id="s1", machine=SimpleNamespace(id="24", model="C64", region="PAL"),
-                         tr=SimpleNamespace(kind="tr-plus", uid="1"), port_setup="direct", rig=SimpleNamespace(
+                         tr=SimpleNamespace(kind="tr-plus", uid="1"), port_setup="direct", port_setup_from="station file",
+                         rig=SimpleNamespace(
                              id="rigA", power=None, u64_url=None), standard="PAL", caps=frozenset(), keyboard=None)
     board = SimpleNamespace(station=st, banner=None, kbd=None, kbd_problem=None)
     assert context_for(board)["warm_up"] is None and describe_station(board)["warm_up"] is None

@@ -161,7 +161,8 @@ def test_estimate_runs_nothing(pytester: pytest.Pytester, lab: Path):
         def test_b(at_menu): pass
     """))
     result = pytester.runpytest("--station", "s1", "--estimate", "-p", "no:anyio", "-p", "no:cacheprovider")
-    result.stdout.fnmatch_lines(["*estimate: 2 test(s), about 8 minute(s)*"])
+    result.stdout.fnmatch_lines(["*estimate: 2 test(s), about 8 minute(s)*",
+                                 "port setup: not given with --port-setup or in the station file"])
     result.assert_outcomes()
 
 

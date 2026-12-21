@@ -845,10 +845,17 @@ each way and never past the default, to copy into its file. `--commit <sha>`
 keeps only the records of the firmware built from that commit (any
 `margins` view takes it): give `suggest` the commit that ships, so a
 station's floors never mix a base build's records with a release's.
-Each record also carries the station file's `port_setup` ("direct", or the
-extender and its slot), since an extender moved one machine's edges by tens
-of nanoseconds: `--port-setup` keeps one setup's records, and `suggest` says
-so when a station's records mix setups. A test compares
+Each record also carries its run's port setup ("direct", or the extender
+and its slot), since an extender moved one machine's edges by tens of
+nanoseconds. `--port-setup TEXT` on `run`, `sweep`, `exec`, `shell`,
+`compare` or `survey` gives it for that run and the runs it starts, in
+run.json, each margin record, `compare.json` and `survey.json`; without it
+the station file's `port_setup` stands. `port_setup_from` says which (`run`
+or `station file`, null when neither gives one; older records lack it), the
+preflights and `--estimate` show it, and the station file is never changed.
+In `margins`,
+`--port-setup` keeps one setup's records (case aside, the words must match),
+and `suggest` says so when a station's records mix setups. A test compares
 each edge with the newest earlier record of the same station, knob, edge and
 probes on another build: a shrink of more than twice `--fine` (10 ns at
 least) is a warning, not a failure, since machines drift. A walk that stops
@@ -960,7 +967,8 @@ of the warm-up; one reached after the warm-up is over, or that refuses because
 it is, is missed, and fails nothing.
 
 Before its first step, a compare prints a preflight, and `compare.json` keeps
-it: the station and its system number, the port setup, both builds (each
+it: the station and its system number, the port setup and where it came
+from (`--port-setup` or the station file), both builds (each
 ref and the commit it names), the defines, the standards, the warm-up, what
 happens to the mains at the end, and about how long the whole thing takes.
 

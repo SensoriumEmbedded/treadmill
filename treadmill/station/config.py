@@ -4,6 +4,8 @@ The data directory is ``TREADMILL_DATA`` when set, else ``<repo>/data``. A
 station file names its rig and its machine (a registry id, or an inline
 ``[machine]`` table for a machine the registry does not list) and the board.
 Nothing here opens a port: ``kind`` stays unknown until the link probes it.
+A command's ``--port-setup`` rides in ``TREADMILL_PORT_SETUP`` to the runs
+it starts, and stands in for the station file's ``port_setup`` there.
 """
 
 from __future__ import annotations
@@ -43,6 +45,28 @@ def repo_root() -> Path:
 def data_dir() -> Path:
     env = os.environ.get("TREADMILL_DATA")
     return Path(env) if env else repo_root() / "data"
+
+
+PORT_SETUP_ENV = "TREADMILL_PORT_SETUP"
+FROM_RUN, FROM_FILE = "run", "station file"
+
+
+def give_port_setup(text: str) -> None:
+    """``--port-setup``: this process and the runs it starts take ``text``
+    as the station's port setup; the station file is not changed."""
+    os.environ[PORT_SETUP_ENV] = text.strip()
+
+
+def given_port_setup() -> str | None:
+    """The port setup ``--port-setup`` gave this process or the command that started it."""
+    return (os.environ.get(PORT_SETUP_ENV) or "").strip() or None
+
+
+def port_setup_said(port_setup: str | None, source: str | None) -> str:
+    """The port setup and where it came from, for a preflight."""
+    if not port_setup:
+        return "not given with --port-setup or in the station file"
+    return f"{port_setup} ({'given for the run' if source == FROM_RUN else 'the station file'})"
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -254,6 +278,8 @@ def load_station(station_id: str, base: Path | None = None) -> Station:
     port_setup = t.get("port_setup")
     if port_setup is not None and not (isinstance(port_setup, str) and port_setup.strip()):
         raise ConfigError(f"{path}: port_setup is text, as \"direct\" or \"X-Pander 3, slot 1\"")
+    port_setup = port_setup.strip() if port_setup else None
+    given = given_port_setup()
     st = Station(
         id=station_id,
         rig=rig,
@@ -263,7 +289,8 @@ def load_station(station_id: str, base: Path | None = None) -> Station:
         settings_baseline=dict(t.get("settings_baseline") or {}),
         margins=_margins(t.get("margins"), path),
         keyboard=_keyboard(t.get("keyboard"), path),
-        port_setup=port_setup.strip() if port_setup else None,
+        port_setup=given or port_setup,
+        port_setup_from=FROM_RUN if given else FROM_FILE if port_setup else None,
         public_name=_public_name(t, path),
     )
     return replace(st, caps=capabilities(st))

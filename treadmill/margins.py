@@ -73,6 +73,7 @@ def context_for(board, firmware: Mapping | None = None, *, image: str = "main") 
                     "c128": bool(banner and banner.machine == "C128")},
         "board": st.tr.kind,
         "port_setup": st.port_setup,
+        "port_setup_from": st.port_setup_from,
         "warm_up": warmup.current(),
         "firmware": {"version": banner.version if banner else None, "tag": banner.tag if banner else None,
                      "dirty": bool(fw.get("dirty")) or bool(banner and banner.dirty),

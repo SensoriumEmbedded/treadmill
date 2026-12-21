@@ -96,3 +96,19 @@ def test_score_a_saved_frame_against_its_dma_read(tmp_path: Path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["dma_refined"]["disagreement"] == 0 and out["stored"]["disagreement"] == 0
     assert out["stored"]["charset"] == "lower_upper"
+
+
+@pytest.mark.parametrize("argv", [
+    ["run", "--station", "s1"], ["exec", "--station", "s1", "x.py"], ["shell", "--station", "s1"],
+    ["sweep", "--station", "s1", "nS_PLAprop", "--probe", "menu"],
+    ["compare", "--station", "s1", "--base", "b", "--tip", "t"], ["survey", "--station", "s1", "--fw", "ref=main"],
+])
+def test_each_command_that_drives_a_station_takes_a_port_setup_for_the_run(argv):
+    from treadmill.cli import build_parser
+    assert build_parser().parse_args(argv + ["--port-setup", "direct"]).run_port_setup == "direct"
+
+
+def test_the_margins_port_setup_stays_a_filter():
+    from treadmill.cli import build_parser
+    args = build_parser().parse_args(["margins", "table", "--port-setup", "direct"])
+    assert args.port_setup == "direct" and not hasattr(args, "run_port_setup")

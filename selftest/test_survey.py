@@ -34,7 +34,7 @@ def station(kind: str, file_caps: set[str] | None = None, region: str = "NTSC"):
     machine = SimpleNamespace(id="1", model="C128" if kind == "c128" else "C64U" if how.get("c64u") else "C64",
                               has_kawari="kawari" in how, region=region)
     return SimpleNamespace(id=f"st-{kind}", caps=frozenset(file_caps), keyboard=keyboard, machine=machine,
-                           port_setup="direct")
+                           port_setup="direct", port_setup_from="station file")
 
 
 @pytest.mark.parametrize("kind", sorted(KINDS))
@@ -351,7 +351,7 @@ def test_the_dry_run_and_the_command_against_the_fake_board(lab: Path, capsys): 
     assert main(["survey", "--station", "s1", "--fw", "hex=x.hex", "--assume-warm", "--json"]) == 2
     assert "ref=<git ref>" in json.loads(capsys.readouterr().err)["error"]
     code = main(["survey", "--station", "s1", "--fw", "ref=main", "--assume-warm", "--only", "s-menu-dma",
-                 "--no-cold", "--leave-on", "--json", "--reports", reports])
+                 "--no-cold", "--leave-on", "--json", "--reports", reports, "--port-setup", "X-Pander 3, slot 1"])
     payload = json.loads(capsys.readouterr().out)
     steps = {s["name"]: s for s in payload["steps"]}
     assert code == EXIT_OK, (payload, [(n, shlex.join(s["argv"])) for n, s in steps.items()])
@@ -360,6 +360,9 @@ def test_the_dry_run_and_the_command_against_the_fake_board(lab: Path, capsys): 
     default = record["default"]
     assert [p["value"] for p in record["points"]] == [default, default - 120, 0], "d counted from the board's td"
     assert record["probes"] == ["menu-dma"] and record["spec"]["repeat"] == 4
+    given = ("X-Pander 3, slot 1", "run")           # in survey.json and in the record its own sweep step left
+    assert (payload["preflight"]["port_setup"], payload["preflight"]["port_setup_from"]) == given
+    assert (record["port_setup"], record["port_setup_from"]) == given
 
 
 def test_the_survey_leaves_mains_that_are_off_to_its_station_check(lab: Path, monkeypatch, capsys):  # noqa: F811

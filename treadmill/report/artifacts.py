@@ -125,7 +125,8 @@ def describe_station(board: "Board | LinklessSession") -> dict[str, Any]:
     st = board.station
     return {"id": st.id, "rig": st.rig.id, "machine": st.machine.id, "model": st.machine.model,
             "region": st.machine.region, "standard": st.standard, "caps": sorted(st.caps), "tr_uid": st.tr.uid,
-            "tr_kind": st.tr.kind, "port_setup": st.port_setup, "warm_up": warmup.current(),
+            "tr_kind": st.tr.kind, "port_setup": st.port_setup,
+            "port_setup_from": st.port_setup_from, "warm_up": warmup.current(),
             "keyboard": describe_keyboard(board),
             "power": describe_power(board),
             "u64": describe_u64(board)}

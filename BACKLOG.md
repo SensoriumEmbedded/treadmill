@@ -1230,3 +1230,21 @@ cost or a wart with a known, small fix.
    `test_by_video_a_walk_never_enters_the_selected_top_entry` a test that
    a walk by video enters it, and run test 12's walk by video on the 002b
    with DMA masked, whose SD root starts with "_Firmware".
+
+99. **medium** `margins svg` draws one probe's clean stop in place of
+   another probe's failure edge. `_side()` in
+   `treadmill/report/margin_map.py` takes the tightest end any probe set
+   reached on a side, and a walk that ran clean to its own stop competes
+   there with a found edge; where the stop is tighter, the row shows the
+   stop and the edge is not drawn. The shared row in `_machine_rows()`
+   picks the same way. On the v0.9.1 survey records,
+   `treadmill margins svg --knob nS_PLAprop --commit 27c53ace --release
+   nS_PLAprop=178` drew the C64 002b's NTSC row's upper end as
+   regread-jobs' clean stop at 230, while regread-menu had found an upper
+   edge there, clean to 233 and failing at 235. The end drawn is never
+   looser than the edge it hides, but the chart shows no edge where one
+   was found. The other upper edges in those records are the C64 #14's
+   (regread-menu 213/215, regread-jobs 214/218, idread 241/243) and the
+   002b's on PAL (246/248); the other machines stopped clean between 230
+   and 250. Fix: where a side has both a found edge and a clean stop, draw
+   the edge, or both, with the stop marked as where the walk ended.

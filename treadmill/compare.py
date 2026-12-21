@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Callable
 
 from treadmill.errors import EXIT_FAILED, EXIT_NO_STATION, EXIT_OK, EXIT_USAGE
+from treadmill.station.config import port_setup_said
 from treadmill.warmup import PAST, Warmup, wait_out
 
 DEFINES = ("Dbg_SerTimChg", "Dbg_SerDMA")      # the margin set's knobs, the DMA ones included
@@ -116,7 +117,7 @@ def preflight(station, base: str, tip: str, *, regions: list[str | None], define
         sha = resolve(ref)
         return ref if not sha or sha.startswith(ref) else f"{ref} ({sha})"
     return {"station": station.id, "system": station.machine.id, "model": station.machine.model,
-            "port_setup": station.port_setup or "not recorded in the station file",
+            "port_setup": station.port_setup, "port_setup_from": station.port_setup_from,
             "base": build(base), "tip": build(tip), "defines": list(defines),
             "standards": [r for r in regions if r] or "as the C64 runs now",
             "warm_up": warmup_said, "at_the_end": "mains latched off" if power_off else "mains left on",
@@ -128,7 +129,7 @@ def preflight_lines(p: dict) -> list[str]:
     std = ", ".join(p["standards"]) if isinstance(p["standards"], list) else p["standards"]
     return ["[compare] preflight",
             f"  station     {p['station']}: {'#' if str(p['system']).isdigit() else ''}{p['system']}, {p['model']}",
-            f"  port setup  {p['port_setup']}",
+            f"  port setup  {port_setup_said(p['port_setup'], p['port_setup_from'])}",
             f"  base        {p['base']}",
             f"  tip         {p['tip']}",
             f"  defines     {', '.join(p['defines']) or 'none'}",

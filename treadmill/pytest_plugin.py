@@ -44,6 +44,7 @@ from treadmill.station.u64settings import SettingsDrift, set_kernal
 from treadmill.station.power import PowerUnavailable
 from treadmill.station.u64 import U64Error
 from treadmill.station import ConfigError, data_dir, load_station
+from treadmill.station.config import port_setup_said
 from treadmill.station.region import RegionError, set_standard
 from treadmill.station.kbd import KbdError, KeyboardBoard
 from treadmill.station.lock import RigBusy, RigLock
@@ -160,6 +161,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if config.getoption("--estimate"):
         total = sum(_declared_minutes(i) for i in items if not i.get_closest_marker("skip"))
         print(f"\nestimate: {len(items)} test(s), about {total:.0f} minute(s) from declared durations")
+        if config.getoption("--station"):
+            st = load_station(config.getoption("--station"))
+            print(f"port setup: {port_setup_said(st.port_setup, st.port_setup_from)}")
         items.clear()
 
 

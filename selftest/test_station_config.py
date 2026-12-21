@@ -1,5 +1,6 @@
 """Rig and station files load, the registry maps, capabilities derive."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -201,10 +202,38 @@ def test_the_port_setup_reaches_the_run_and_every_margin_record(lab: Path):
         'id = "ps"\nrig = "rigA"\nmachine_id = "1"\nport_setup = " X-Pander 3, slot 1 "\n[tr]\nuid = "1"\n',
         encoding="utf-8")
     st = load_station("ps", lab)
-    assert st.port_setup == "X-Pander 3, slot 1"
+    assert (st.port_setup, st.port_setup_from) == ("X-Pander 3, slot 1", "station file")
     board = SimpleNamespace(station=st, banner=None, kbd=None, kbd_problem=None)
-    assert describe_station(board)["port_setup"] == "X-Pander 3, slot 1"
-    assert context_for(board)["port_setup"] == "X-Pander 3, slot 1"
+    for record in (describe_station(board), context_for(board)):
+        assert (record["port_setup"], record["port_setup_from"]) == ("X-Pander 3, slot 1", "station file")
+
+
+def test_a_port_setup_given_for_the_run_stands_in_for_the_station_file_s(lab: Path):
+    """--port-setup rides in the environment to the runs a command starts:
+    the station, run.json and each margin record take it and say it was
+    given for the run, and the station file keeps its own."""
+    from types import SimpleNamespace
+    from treadmill.margins import context_for
+    from treadmill.report import describe_station
+    from treadmill.station.config import PORT_SETUP_ENV, give_port_setup, port_setup_said
+    path = lab / "stations" / "ps.toml"
+    path.write_text('id = "ps"\nrig = "rigA"\nmachine_id = "1"\nport_setup = "direct"\n[tr]\nuid = "1"\n',
+                    encoding="utf-8")
+    assert port_setup_said("direct", "station file") == "direct (the station file)"
+    give_port_setup(" X-Pander 3, slot 1 ")
+    st = load_station("ps", lab)
+    assert (st.port_setup, st.port_setup_from) == ("X-Pander 3, slot 1", "run")
+    board = SimpleNamespace(station=st, banner=None, kbd=None, kbd_problem=None)
+    for record in (describe_station(board), context_for(board)):
+        assert (record["port_setup"], record["port_setup_from"]) == ("X-Pander 3, slot 1", "run")
+    assert port_setup_said(st.port_setup, st.port_setup_from) == "X-Pander 3, slot 1 (given for the run)"
+    st = load_station("rigA-sys1-trplus", lab)                  # a station file without one takes it too
+    assert (st.port_setup, st.port_setup_from) == ("X-Pander 3, slot 1", "run")
+    assert 'port_setup = "direct"' in path.read_text(encoding="utf-8")
+    del os.environ[PORT_SETUP_ENV]
+    st = load_station("rigA-sys1-trplus", lab)
+    assert (st.port_setup, st.port_setup_from) == (None, None)
+    assert port_setup_said(None, None) == "not given with --port-setup or in the station file"
 
 
 @pytest.mark.parametrize("value", ["1", '""', "true"])

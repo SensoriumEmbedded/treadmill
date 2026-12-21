@@ -29,6 +29,7 @@ from pathlib import Path
 from treadmill import __version__, awake
 from treadmill.errors import EXIT_FAILED, EXIT_NO_STATION, EXIT_OK, EXIT_USAGE, TreadmillError  # noqa: F401
 from treadmill.station import ConfigError, list_stations, load_station, public_names
+from treadmill.station.config import FROM_RUN, give_port_setup, given_port_setup
 from treadmill.station.lock import RigBusy
 from treadmill.station.model import tier
 
@@ -532,7 +533,9 @@ def _station_for_preflight(station_id: str):
         return load_station(station_id)
     except ConfigError as e:
         unknown = SimpleNamespace(id="?", model=f"station file not read: {e}")
-        return SimpleNamespace(id=station_id, machine=unknown, port_setup=None, rig=None)
+        given = given_port_setup()
+        return SimpleNamespace(id=station_id, machine=unknown, port_setup=given,
+                               port_setup_from=FROM_RUN if given else None, rig=None)
 
 
 def _resolve_ref(station_id: str, ref: str) -> str | None:
@@ -1175,6 +1178,22 @@ def _station_args(s: argparse.ArgumentParser, required: bool = True, json_flag: 
         s.add_argument("--json", action="store_true")
 
 
+def _port_setup_arg(s: argparse.ArgumentParser) -> None:
+    s.add_argument("--port-setup", dest="run_port_setup", metavar="TEXT",
+                   help="how the TR meets the expansion port on this run, as \"direct\" or \"X-Pander 3, slot 1\": "
+                        "every record of the run, and of the runs it starts, carries it in place of the station "
+                        "file's port_setup, which it leaves as it is")
+
+
+def _give_port_setup(args: argparse.Namespace) -> None:
+    text = getattr(args, "run_port_setup", None)
+    if text is None:
+        return
+    if not text.strip():
+        raise CommandError('--port-setup is text, as "direct" or "X-Pander 3, slot 1"', EXIT_USAGE)
+    give_port_setup(text)
+
+
 def _firmware_args(s: argparse.ArgumentParser) -> None:
     g = s.add_argument_group("firmware under test")
     g.add_argument("--fw", default="none",
@@ -1193,6 +1212,7 @@ def _firmware_args(s: argparse.ArgumentParser) -> None:
 
 def _harness_args(s: argparse.ArgumentParser) -> None:
     s.add_argument("--reports", default="reports", help="where run folders go (default: reports/)")
+    _port_setup_arg(s)
     s.add_argument("--caps-mask", default="", metavar="A,B",
                    help="capabilities to take away, to prove a lower tier on a richer rig")
     s.add_argument("--no-video", action="store_true", help="leave the capture device closed")
@@ -1224,6 +1244,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "after -- goes to pytest as it is (-k EXPR, -x, -v ...). The run's folder "
                                    "holds run.json, report.html and one folder per test.")
     _station_args(s)
+    _port_setup_arg(s)
     s.add_argument("--tests", action="append", metavar="PATH[::NODE]",
                    help="a test file, folder or node id (repeatable); default: the whole tests/ tree")
     s.add_argument("--reports", default="reports", help="where run folders go (default: reports/)")
@@ -1402,6 +1423,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "--dry-run prints the warm-up and the steps and runs nothing. "
                                    "After --: pytest arguments for both margin runs.")
     s.add_argument("--station", required=True, help="the station id (data/stations/<id>.toml)")
+    _port_setup_arg(s)
     s.add_argument("--base", required=True, metavar="REF", help="the build to compare against (a git ref)")
     s.add_argument("--tip", required=True, metavar="REF", help="the build under test (a git ref)")
     s.add_argument("--region", type=str.upper, choices=("PAL", "NTSC", "BOTH"),
@@ -1440,6 +1462,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "needs the go-ahead for the station. --dry-run prints the preflight and the "
                                    "steps and drives nothing.")
     s.add_argument("--station", required=True, help="the station id (data/stations/<id>.toml)")
+    _port_setup_arg(s)
     s.add_argument("--fw", required=True, metavar="ref=REF|path=DIR", help="the build to survey")
     s.add_argument("--set", choices=["all", "six"], default="all",
                    help="all: every knob (default); six: the six knobs and the soak")
@@ -1485,8 +1508,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="only records of firmware whose banner tag is this, as cand (repeatable), for a build "
                         "that recorded no commit; with --commit, a record of either")
     s.add_argument("--port-setup", metavar="TEXT",
-                   help="only records taken with this port setup (the station file's port_setup, as \"direct\"); "
-                        "suggest says so when a station's records mix setups")
+                   help="only records taken with this port setup (as \"direct\": the run's --port-setup, else "
+                        "the station file's port_setup); suggest says so when a station's records mix setups")
     s.add_argument("--last", type=int, default=5, help="suggest: the records per knob it weighs (default 5)")
     s.add_argument("--mark", action="append", metavar="KNOB=VALUE",
                    help="map, svg: a value under review, drawn across the knob's chart (repeatable)")
@@ -1612,6 +1635,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     as_json = getattr(args, "json", False)
     try:
+        _give_port_setup(args)
         # run, sweep and exec leave a board unattended for an hour or more: see treadmill/awake.py
         hold = awake.screen_on(_log_for(args)) if getattr(args, "screen_on", False) else contextlib.nullcontext()
         with hold:

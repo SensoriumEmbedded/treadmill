@@ -221,6 +221,31 @@ def test_a_read_refines_a_grid_a_pixel_and_a_part_in_a_thousand_off(calib, bank)
     assert abs(read.calibration.cell_w / calib.cell_w - 1.0) < 0.001
 
 
+def test_a_channel_reuses_its_fitted_grid_until_its_reads_grow_unsure(calib, bank, monkeypatch):
+    """A screen read by video refines the grid on each read, about 160 ms a
+    round on the 002b's picture, so a wait polled a few times a second. The
+    channel reads with the last fitted grid and fits again only when the
+    read is less sure than the one that fitted it."""
+    fits = []
+    real = channels.refine
+    monkeypatch.setattr(channels, "refine", lambda *a, **k: fits.append(1) or real(*a, **k))
+    screen = ScreenChannel(None, ReplaySource([np.zeros(calib.frame_h * calib.frame_w * 3, np.uint8).reshape(
+        calib.frame_h, calib.frame_w, 3)]), calib, bank)
+    first, colors = menu_like_screen(21)
+    assert int((screen.read_video(Frame(frame_of(first, colors, seed=21), 0.0, 1)).codes != first).sum()) == 0
+    assert fits, "the first read fits the grid"
+    fits.clear()
+    second, colors = menu_like_screen(22)
+    assert int((screen.read_video(Frame(frame_of(second, colors, seed=22), 1.0, 2)).codes != second).sum()) == 0
+    assert not fits, "another screen on the same picture reads with the grid already fitted"
+    moved = Geometry(GEOMETRY.size, GEOMETRY.x0 + 1.5, GEOMETRY.y0, GEOMETRY.width, GEOMETRY.height)
+    read = screen.read_video(Frame(frame_of(second, colors, geometry=moved, seed=23), 2.0, 3))
+    assert not fits and int((read.codes != second).sum()) == 0, "a picture that moved is tracked, as before"
+    wider = Geometry(GEOMETRY.size, GEOMETRY.x0, GEOMETRY.y0, GEOMETRY.width * 1.003, GEOMETRY.height)
+    read = screen.read_video(Frame(frame_of(second, colors, geometry=wider, seed=24), 3.0, 4))
+    assert fits and int((read.codes != second).sum()) == 0, "a grid tracking cannot follow is fitted again"
+
+
 def test_tracking_follows_a_shifted_picture(calib, bank):
     codes, colors = menu_like_screen(7)
     moved = Geometry(GEOMETRY.size, GEOMETRY.x0 + 3.0, GEOMETRY.y0 - 2.0, GEOMETRY.width, GEOMETRY.height)

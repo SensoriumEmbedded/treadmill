@@ -39,6 +39,10 @@ PASSES = 3                       # decode, predict the neighbors' spill, decode 
 REFINE_CONFIDENCE = 0.5          # cells at least this sure anchor the grid refinement of a read
 REFINE_ROUNDS = 3                # a grid a pixel or two off reads its far cells unsurely, so one round on the
 REFINE_SETTLED = (0.25, 0.001)   # sure ones lands short; each further round goes only when the last moved (px, scale)
+# A channel reads with the grid its last fitted read found, and fits again when a read's mean confidence falls
+# this far below that read's. On the 002b's PAL frames a grid 0.5 px off read 0.07-0.13 lower and the first
+# cells went wrong at 1 px, while another screen or another launch on the same picture moved it 0.035 at most.
+REFIT_DROP = 0.05
 RESIDUAL_ABS = 2.4               # x noise floor: what a blank cell's margin may keep after spill is subtracted
 RESIDUAL_REL = 0.6               # x predicted spill: a cell's own ink is never a small fraction of the prediction
 # x the brightest neighbor's mean level (the border counts at the edges): a run of solid cells spills more
@@ -241,6 +245,7 @@ class ScreenChannel:
         self.charset_hint = charset_hint
         self.on_xcheck = on_xcheck
         self.last_xcheck: XCheck | None = None
+        self._fitted: tuple[Calibration, float] | None = None     # the last fitted read's grid and confidence
 
     @property
     def link(self) -> Link | None:
@@ -259,10 +264,21 @@ class ScreenChannel:
         return from_dump(link.read_screen())
 
     def read_video(self, frame: Frame | None = None) -> ScreenRead:
+        """A read with the grid the last fitted read found, tracked but not
+        refined (about half a fitted read's time); a fitted read when there
+        is none yet or that read is ``REFIT_DROP`` less sure."""
         if not self.has_video:
             raise ScreenError("no video channel: capture, calibration or glyph bank missing")
         frame = frame or self.source.next_frame()
-        return read_video(frame, self.calib, self.bank, self.charset_hint())
+        hint = self.charset_hint()
+        if self._fitted is not None:
+            grid, sure = self._fitted
+            read = read_video(frame, grid, self.bank, hint, refine_grid=False)
+            if read.mean_confidence() >= sure - REFIT_DROP:
+                return read
+        read = read_video(frame, self.calib, self.bank, hint)
+        self._fitted = (read.calibration, read.mean_confidence())
+        return read
 
     def read(self, exact: bool = False, xcheck_now: bool = False) -> ScreenRead:
         """Video unless ``exact`` and DMA is allowed; DMA when there is no

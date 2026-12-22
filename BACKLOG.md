@@ -341,12 +341,21 @@ cost or a wart with a known, small fix.
 
 ## Video
 
-5. **low** Every video read refines the grid. `read_video()` in
-   `treadmill/observe/channels.py` decodes, refines (about 160 ms a round,
-   up to three rounds while the grid keeps moving) and decodes again on
-   each read, so `wait_text()` polls at a few reads a second. Reuse the
-   last refined calibration while the frame has not moved, and refine when
-   the decode confidence drops.
+5. **closed 2026-12-21, with the grid kept between reads.** Every video
+   read refined the grid. `read_video()` in `treadmill/observe/channels.py`
+   decoded, refined (about 160 ms a round, up to three rounds while the
+   grid kept moving) and decoded again on each read, so `wait_text()`
+   polled at a few reads a second. `ScreenChannel.read_video()` now reads
+   with the grid its last fitted read found, tracked as before but not
+   refined, and fits again when a read's mean confidence falls
+   `REFIT_DROP` (0.05) below that read's. Read in order, the C64 002b's 72
+   PAL frames of 2026-11-08 with DMA truth fitted the grid once and took
+   157 ms a read against 342-350 ms for the old read, timed side by side,
+   with the same 26 cells wrong (the clock, which moves between the DMA
+   and video reads). A grid 0.5 px off read 0.07-0.13 less sure and the
+   first cells went wrong at 1 px, while another screen or another launch
+   moved the confidence 0.035 at most. A call straight to `read_video()`
+   still fits every time.
 9. **closed 2026-12-19, with the edge-line test.** A reversed edge-line
    glyph read as a solid block or a space. `match()` in
    `treadmill/observe/glyphs.py` called a cell solid when its interior,

@@ -1,9 +1,9 @@
 """2026-12-19: does a file download at 38400 baud arrive whole under each SwiftLink Special IO?
 
-    treadmill exec --station <id> scripts/2026-12-19-swiftlink-download.py --json -- --io "Swift-Turbo Lite" --prg ccgms-38400.prg --protocol xmodem-crc
+    treadmill exec --station <id> scripts/2026-12-19-swiftlink-download.py --json -- --io "Swift-Turbo No Web" --prg ccgms-38400.prg --protocol xmodem-crc
     treadmill exec --station <id> scripts/2026-12-19-swiftlink-download.py --json -- --io "Swift-Turbo/Modem" --prg ccgms-38400.prg --protocol punter --kb 64
 
-Firmware: any build whose Special IO list has the name given (Swift-Turbo Lite needs one that has it).
+Firmware: any build whose Special IO list has the name given (Swift-Turbo No Web needs one that has it).
 Station: a TR or TR+ on Ethernet, on the same network as this host, real keys on the matrix (the
 keyboard board, or a C64 Ultimate's REST keys), video, and a C64 Ultimate with nothing in its drive
 A: the download is saved there, as device 8, on a blank disk this script makes. ``--prg`` is a CCGMS
@@ -53,7 +53,6 @@ from urllib.parse import urlencode
 
 import cv2
 
-import treadmill.c64.settings as tr_settings
 from treadmill.c64.keys import F3, F6, F7, RETURN
 from treadmill.c64.settings import Settings
 from treadmill.link.trlink import LinkError
@@ -67,7 +66,7 @@ parser.add_argument("--name", help="the file's name on the disk (default: tm-<pr
 parser.add_argument("--limit", type=float, default=900.0, help="seconds the transfer may take")
 opts = parser.parse_args()
 
-LITE = "Swift-Turbo Lite"
+LITE = "Swift-Turbo No Web"
 MODEM = "Swift-Turbo/Modem"
 REMOTE_DIR = "/treadmill"
 MOVED_CELLS = 4             # more than a cursor's blink and an unsure video cell or two
@@ -325,11 +324,6 @@ if hw_keys is None:
 u64 = getattr(board, "u64", None)
 if u64 is None:
     raise SystemExit("this station has no C64 Ultimate: the download is saved to the Ultimate's drive A")
-
-# treadmill's own list of names gains Swift-Turbo Lite when the firmware that has it is released.
-if LITE not in tr_settings.SPECIAL_IO:
-    at = tr_settings.SPECIAL_IO.index(MODEM) + 1
-    tr_settings.SPECIAL_IO = tr_settings.SPECIAL_IO[:at] + (LITE,) + tr_settings.SPECIAL_IO[at:]
 
 settings = Settings(screen, keys, log=log)
 name = (opts.name or f"tm-{opts.protocol}").lower()

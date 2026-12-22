@@ -68,9 +68,9 @@ NEXT_IO = 0x41                    # PETSCII 'a' (unshifted): Special IO incremen
 # The manually selectable IO handlers in enumIOHandlers order (Menu_Regs.h) on a TR+ build, as
 # the page names them: 'a' steps through these and wraps. USB Keyboard Out is only in a build with
 # the USB keyboard (the Node build, not an Arduino IDE build).
-SPECIAL_IO = ("None", "Swift-Turbo/Modem", "MIDI:Datel/Siel", "MIDI:Sequential", "MIDI:Passport/Sent",
-              "MIDI:Namesoft IRQ", "512KB REU", "Kernal Replace", "Debug", "REU+USB Mouse/Disk", "GeoRAM",
-              "USB Mouse In", "USB Keyboard Out")
+SPECIAL_IO = ("None", "Swift-Turbo/Modem", "Swift-Turbo No Web", "MIDI:Datel/Siel", "MIDI:Sequential",
+              "MIDI:Passport/Sent", "MIDI:Namesoft IRQ", "512KB REU", "Kernal Replace", "Debug",
+              "REU+USB Mouse/Disk", "GeoRAM", "USB Mouse In", "USB Keyboard Out")
 # Older firmware names these two without their direction (0.9.1 has USB Mouse). set_special_io takes
 # either name and finds either on the page, so a script works on both.
 FORMER_NAMES = {"USB Mouse In": "USB Mouse", "USB Keyboard Out": "USB Keyboard"}

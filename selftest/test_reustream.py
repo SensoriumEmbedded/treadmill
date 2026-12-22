@@ -13,7 +13,10 @@ import treadmill.link.dbgcmds as dbgcmds
 from selftest.fake_board import start_fake_board
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from treadmill.board import Board
+from treadmill.c64.keys import KernalKeys
+from treadmill.c64.settings import REU_SIZES, Settings, SettingsError
 from treadmill.link import DebugCommands, Link, Refused
+from treadmill.observe.channels import ScreenChannel
 from treadmill.probes import isrwait, reustream
 from treadmill.probes.isrwait import IsrWaitProbe, Symbols, elf_functions
 from treadmill.probes.reustream import NotHere, ReuStreamProbe
@@ -47,6 +50,15 @@ def bench(lab, monkeypatch, tmp_path: Path):  # noqa: F811
         board.close()
 
 
+def page(board) -> Settings:
+    screen = ScreenChannel(lambda: board.link, None, None, None, dma_allowed=lambda: True)
+    return Settings(screen, KernalKeys(board), timeout=10.0, **QUIET)
+
+
+def on_card(board, prg) -> ReuStreamProbe:
+    return ReuStreamProbe(board, prg, sd=True, settings=page(board), **QUIET)
+
+
 def test_the_results_are_read_where_the_program_keeps_them():
     source = (SOURCES / "reustream.a").read_text(encoding="utf-8")
     at = {name: int(value, 16) for name, value in re.findall(r"^(\w+) *= *par\+\$(\w+)", source, re.M)}
@@ -64,7 +76,7 @@ def test_an_reu_in_ram_is_filled_in_runs_nothing_interrupts(bench):
     assert fake.reu_interrupted == 0 and len(fake.reu_runs) == len(result.intervals)
     first, pages, writes, reads, level, seed, good = struct.unpack("<HHBBBBB", fake.reu_runs[0])
     assert (first, pages, writes, reads, level, good) == (0, 64, reustream.RAM_WRITES, 1, 1, 0x50)
-    assert "/reu.cfg" not in fake.files and not fake.busy
+    assert fake.reu_size == "Auto (RAM)" and not fake.busy
 
 
 def test_a_bad_status_fails_the_soak_and_is_named(bench):
@@ -92,32 +104,33 @@ def test_each_run_has_a_seed_of_its_own(bench):
     assert len({run[7] for run in fake.reu_runs}) == len(fake.reu_runs) >= 2
 
 
-def test_16m_on_the_card_makes_its_files_and_takes_them_away(bench):
-    fake, board, prg = bench()
-    before = dict(fake.files)
-    probe = ReuStreamProbe(board, prg, sd=True, **QUIET)
+@pytest.mark.parametrize("size", ["Auto (RAM)", "256K (RAM)"])
+def test_16m_on_the_card_is_set_and_put_back(bench, size):
+    fake, board, prg = bench(reu_size=size)
+    probe = on_card(board, prg)
     seen = []
     real = probe.sample
-    probe.sample = lambda label: (seen.append(set(fake.files)), real(label))[1]
+    probe.sample = lambda label: (seen.append((fake.reu_size, "/reu.reu" in fake.files)), real(label))[1]
     result = soak(probe, 0.5, 1.0, **QUIET)
     assert result.clean and result.samples == len(result.intervals) * 2048 * 33, result.describe()
     assert fake.reu_interrupted == 0
-    assert {"/reu.cfg", "/reu.reu"} <= seen[0]
-    assert {f for f in fake.files if f.startswith("/reu.")} == {f for f in before if f.startswith("/reu.")} == set()
+    assert set(seen) == {("16MB (SD)", True)}
+    assert fake.reu_size == size and "/reu.reu" not in fake.files
 
 
 @pytest.mark.parametrize("sd, fake, files, why", [
-    (True, {}, {"/reu.cfg": b"size=4M\n"}, "already has /reu.cfg"),
     (True, {}, {"/reu.reu": b"mine"}, "already has /reu.reu"),
     (True, {"reu_image": "SD:/geos/work.reu"}, {"/geos/work.reu": b"mine"}, "work.reu"),
     (True, {"reu_on_sd": False}, {}, "keeps no REU on the SD card"),
-    (False, {}, {"/reu.cfg": b"size=16M\n", "/reu.reu": b"mine"}, "would overwrite it"),
+    (False, {"reu_size": "16MB (SD)"}, {"/reu.reu": b"mine"}, "would overwrite it"),
 ])
 def test_a_card_or_a_firmware_it_cannot_use_is_left_alone(bench, sd, fake, files, why):
     board_, board, prg = bench(**fake)
     board_.files.update(files)
+    probe = on_card(board, prg) if sd else ReuStreamProbe(board, prg, **QUIET)
     with pytest.raises(NotHere, match=why):
-        soak(ReuStreamProbe(board, prg, sd=sd, **QUIET), 0.5, 1.0, **QUIET)
+        soak(probe, 0.5, 1.0, **QUIET)
+    assert board_.reu_size == fake.get("reu_size", "Auto (RAM)")
     assert not board_.reu_runs, "no run was started"
     assert {p: board_.files.get(p) for p in files} == files
     assert {p for p in board_.files if p.startswith("/reu.")} == {p for p in files if p.startswith("/reu.")}
@@ -128,8 +141,8 @@ def test_a_file_past_the_first_page_of_the_listing_is_seen(bench):
     fake.files.update({f"/a{n:04d}.prg": b"x" for n in range(1100)})
     fake.files["/reu.reu"] = b"mine"
     with pytest.raises(NotHere, match="already has /reu.reu"):
-        soak(ReuStreamProbe(board, prg, sd=True, **QUIET), 0.5, 1.0, **QUIET)
-    assert fake.files["/reu.reu"] == b"mine" and not fake.reu_runs
+        soak(on_card(board, prg), 0.5, 1.0, **QUIET)
+    assert fake.files["/reu.reu"] == b"mine" and not fake.reu_runs and fake.reu_size == "Auto (RAM)"
 
 
 @pytest.mark.parametrize("refusals", [1, 9])
@@ -138,19 +151,53 @@ def test_a_refused_delete_is_tried_again_and_never_passed_over(bench, refusals):
     real, left = board.link.delete_file, [refusals]
 
     def flaky(path, drive="sd"):
-        if path == "/reu.cfg" and path in fake.files and left[0]:
+        if path == "/reu.reu" and left[0]:
             left[0] -= 1
-            raise Refused("delete /reu.cfg", "Timeout!")
+            raise Refused("delete /reu.reu", "Timeout!")
         return real(path, drive)
 
     board.link.delete_file = flaky
-    probe = ReuStreamProbe(board, prg, sd=True, **QUIET)
+    probe = on_card(board, prg)
     if refusals == 1:
         assert soak(probe, 0.5, 1.0, **QUIET).clean
         assert not [f for f in fake.files if f.startswith("/reu.")]
     else:
-        with pytest.raises(SweepError, match="/reu.cfg would not delete and is still on the SD card"):
+        with pytest.raises(SweepError, match="/reu.reu would not delete and is still on the SD card"):
             soak(probe, 0.5, 1.0, **QUIET)
+    assert fake.reu_size == "Auto (RAM)"
+
+
+def test_a_size_that_will_not_go_back_is_said_and_the_file_still_goes(bench):
+    fake, board, prg = bench()
+    probe = on_card(board, prg)
+    real = probe.settings.set_reu_size
+
+    def stuck(want):
+        if want == "Auto (RAM)":
+            raise SettingsError("the key did nothing")
+        return real(want)
+
+    probe.settings.set_reu_size = stuck
+    with pytest.raises(SweepError, match=r"TR\+ REU Size could not be put back to 'Auto \(RAM\)'"):
+        soak(probe, 0.5, 1.0, **QUIET)
+    assert "/reu.reu" not in fake.files
+
+
+def test_every_reu_size_is_reached_past_a_half_printed_one(bench):
+    fake, board, _ = bench()
+    settings = page(board)
+    for want in (*REU_SIZES[::-1], "Auto (RAM)"):
+        settings.set_reu_size(want)
+        assert fake.reu_size == want and settings.reu_size_now() == (want, "SD:/reu.reu")
+    with pytest.raises(SettingsError, match="one of Auto"):
+        settings.set_reu_size("16M")
+
+
+def test_firmware_without_the_reu_size_says_so(bench):
+    _, board, _ = bench(reu_on_sd=False)
+    assert page(board).reu_size_now() == (None, None)
+    with pytest.raises(SettingsError, match="has no TR. REU Size"):
+        page(board).set_reu_size("16MB (SD)")
 
 
 def test_firmware_that_cannot_make_its_file_fails(bench):
@@ -159,9 +206,9 @@ def test_firmware_that_cannot_make_its_file_fails(bench):
     fake, board, prg = bench()
     fake.faults["reu_file_fails"] = True
     with pytest.raises(SweepError, match="can't make /reu.reu 16384K") as caught:
-        soak(ReuStreamProbe(board, prg, sd=True, **QUIET), 0.5, 1.0, **QUIET)
+        soak(on_card(board, prg), 0.5, 1.0, **QUIET)
     assert not isinstance(caught.value, NotHere)
-    assert not [f for f in fake.files if f.startswith("/reu.")]
+    assert "/reu.reu" not in fake.files and fake.reu_size == "Auto (RAM)"
 
 
 @pytest.mark.parametrize("dead, hangs", [(1, 0), (2, 1)])

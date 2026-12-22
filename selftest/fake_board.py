@@ -488,7 +488,8 @@ class FakeBoard:
     reustream: ReuStream | None = field(default=None, repr=False)
     reu_runs: list[bytes] = field(default_factory=list)  # each reustream run's parameters
     reu_interrupted: int = 0                             # commands that arrived during one
-    reu_on_sd: bool = True               # firmware that keeps an REU larger than RAM on the card, by /reu.cfg
+    reu_on_sd: bool = True               # firmware with TR+ REU Size, which can keep the REU on the card
+    reu_size: str = "Auto (RAM)"         # that setting
     reu_image: str = "SD:/reu.reu"       # the REU image setting
     isr_since: float | None = None       # Dbg_SerIsrWait: when W1 started the timing
     menuread: MenuRead | None = field(default=None, repr=False)   # menuread.a in the menu's place
@@ -1523,16 +1524,16 @@ class FakeBoard:
         self.run(path)
 
     def _reu_start(self) -> str:
-        """What InitHndlr_REU prints: an REU in RAM, or the size /reu.cfg asks
-        for, kept in a file it makes or extends."""
-        cfg = self.files.get("/reu.cfg", b"").decode("latin-1")
-        if self.reu_on_sd and "size=16M" in cfg:
+        """What InitHndlr_REU prints: an REU in RAM, or one of TR+ REU Size's
+        larger sizes, kept in a file it makes or extends."""
+        if self.reu_on_sd and "(SD)" in self.reu_size:
+            kb = int(self.reu_size.split("MB")[0]) * 1024
             if self.faults.get("reu_file_fails"):            # no room, or the file could not be extended
-                return ("REU: can't make /reu.reu 16384K on the SD card\nREU: 512K of the 16384K asked for\n"
+                return (f"REU: can't make /reu.reu {kb}K on the SD card\nREU: no {kb}K REU on the SD card, using RAM\n"
                         f"REU Size: 512K bytes\nLoading: {self.reu_image}\nNot found!\n")
             path = self.reu_image[3:] if self.reu_image.upper().startswith("SD:") else "/reu.reu"
             self.files.setdefault(path, b"\0")
-            return f"REU Size: 16384K bytes, kept in {path} on the SD card, 504K of it in RAM\n"
+            return f"REU Size: {kb}K bytes, kept in {path} on the SD card, 504K of it in RAM\n"
         return f"REU Size: 512K bytes\nLoading: {self.reu_image}\nNot found!\n"
 
     def _delete(self, end: PipeEnd) -> None:

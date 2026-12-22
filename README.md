@@ -554,10 +554,11 @@ No knob moves, so the build needs no debug define.
 the REU in 256-byte transfers, reads it back 8K at a time and checks the
 status register after each one, so it also finds a `$DF00` read the TR+ did
 not answer in time, which the REU loop does not. Nothing is sent to the
-board during a run. `reustream-sd` does it to 16M kept on the SD card, by a
-`/reu.cfg` and `/reu.reu` it makes and removes. It skips on firmware that has
-no such REU, on a card that has either file already, and when the REU image
-setting names another file on the card, which the firmware would use.
+board during a run. `reustream-sd` does it to 16M kept on the SD card, by the
+TR+ REU Size setting, which it puts back, and a `/reu.reu` it removes. It
+skips on firmware without that setting, on a card that has the file already,
+and when the REU image setting names another file on the card, which the
+firmware would use.
 
 On a build with `Dbg_SerIsrWait` every soak of the main image also has
 `isrwait` beside it, which times how long the end of each PHI2 interrupt

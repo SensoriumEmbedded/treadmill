@@ -8,7 +8,10 @@ menu. Special IO is a saved setting: it applies from the next launch and
 survives a power cycle, so a test that changes it restores it in a finally
 (``special_io``). The Kernal Replace file is chosen on the main menu, with
 ``K`` on a file of the SD card or the USB drive, and the TeensyROM page
-shows it on the row after its label (``kernal_file``). ``0`` opens the
+shows it on the row after its label (``kernal_file``); the REU's image file
+has a row like it. Firmware with the TR+ REU Size setting draws it under that
+one, from column 29, and ``i`` steps it (``reu_size_now``, ``set_reu_size``);
+it applies the next time the REU starts. ``0`` opens the
 Installed Extension page, whose row 5 from column 3 names the extension host
 in the slot and whose rows 12-20 list the packages in the SD card's /VMS
 (``Pg_InstalledExt.asm``, the firmware's ``VMPackageList.h``); its ``u``,
@@ -38,6 +41,13 @@ from treadmill.observe.channels import DEFAULT_TIMEOUT, ScreenChannel, ScreenTim
 
 SPECIAL_IO_LABEL = "Special IO:"
 KERNAL_FILE_LABEL = "Kernal replace file:"   # the file's path is drawn on the row after it
+REU_FILE_LABEL = "REU Pre-load/save file:"   # and the REU's image on the row after this one
+REU_SIZE_LABEL = "TR+ REU Size:"
+REU_SIZE_COL = 29                 # SetValColumn
+NEXT_REU_SIZE = 0x49              # PETSCII 'i' (unshifted): TR+ REU Size increment, wrapping
+# TblMsgREUSize's names in the order the key steps through them. An (SD) one is kept in a file on the card.
+REU_SIZES = ("Auto (RAM)", "128K (RAM)", "256K (RAM)", "512K (RAM)", "1MB (SD)", "2MB (SD)", "4MB (SD)", "8MB (SD)",
+             "16MB (SD)")
 SET_KERNAL_FILE = 0xCB            # Shift+K on the main menu: the highlighted file becomes the Kernal file
 KERNAL_FILE_SET = "KERNAL Binary selection updated"
 CUT_PATH = "<.>"                  # MakeFilenameStr: a path too long for the row is its drive, this, and its tail
@@ -352,6 +362,69 @@ class Settings:
                 shown = rows[i + 1].strip()
                 return shown or None
         return None
+
+    @staticmethod
+    def _reu_size(rows: list[str]) -> str | None:
+        """TR+ REU Size once the page is drawn, else None. A size half printed
+        over the last can read as another one ("16MB" over "8MB" as "1MB"),
+        so not while the key's "Waiting:" stands on row 1."""
+        for row in rows:
+            if REU_SIZE_LABEL in row:
+                shown = row[REU_SIZE_COL:].strip()
+                return shown if shown in REU_SIZES and WAITING not in rows[1] else None
+        return None
+
+    def _settled_reu_size(self, other_than: str | None, what: str) -> str:
+        last: list[str | None] = [None]
+
+        def settled(read) -> bool:
+            now = self._reu_size(read.rows())
+            agreed = now is not None and now != other_than and now == last[0]
+            last[0] = now
+            return agreed
+
+        return self._reu_size(self.screen.wait(settled, self.timeout, exact=True, what=what).rows())
+
+    def _open_reu_size(self) -> tuple[str | None, str | None]:
+        self.open()
+        rows = self.screen.read(exact=True).rows()               # the labels are drawn before what ``open`` waits for
+        if not any(REU_SIZE_LABEL in row for row in rows):
+            return None, None
+        size = self._settled_reu_size(None, "TR+ REU Size on the Settings page")
+        rows = self.screen.read(exact=True).rows()
+        return size, next((rows[i + 1].strip() or None for i, r in enumerate(rows[:-1]) if REU_FILE_LABEL in r), None)
+
+    def reu_size_now(self) -> tuple[str | None, str | None]:
+        """TR+ REU Size and the REU's image file as the TeensyROM page shows
+        them, the menu left as it was; ``(None, None)`` on firmware without
+        the setting."""
+        try:
+            return self._open_reu_size()
+        finally:
+            self.close()
+
+    def set_reu_size(self, want: str) -> str:
+        """TR+ REU Size stepped round to ``want``; returns what it was. A
+        saved setting, like Special IO. With an (SD) size the next REU start
+        makes or extends the image file on the card, and the C64 writes over
+        what is in it: ``reu_size_now`` says which file that is."""
+        if want not in REU_SIZES:
+            raise SettingsError(f"TR+ REU Size {want!r}: one of {', '.join(REU_SIZES)}")
+        try:
+            was = now = self._open_reu_size()[0]
+            if was is None:
+                raise SettingsError("this firmware's TeensyROM page has no TR+ REU Size")
+            for _ in range(len(REU_SIZES)):
+                if now == want:
+                    break
+                self._press(bytes([NEXT_REU_SIZE]))
+                now = self._settled_reu_size(now, f"TR+ REU Size to move on from {now!r}")
+            if now != want:
+                raise SettingsError(f"TR+ REU Size never showed {want!r}; last {now!r}")
+            self.log(f"[settings] TR+ REU Size {was!r} -> {now!r}")
+        finally:
+            self.close()
+        return was
 
     def kernal_file_now(self) -> str | None:
         """The Kernal Replace file as the TeensyROM page shows it

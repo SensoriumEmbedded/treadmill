@@ -16,10 +16,10 @@ run has a seed of its own: an REU kept in a file still holds the last run's
 pattern, which would hide a write that was lost.
 
 The run overwrites the REU. ``reustream`` wants it in RAM. ``reustream-sd``
-puts 16M of it on the SD card, by a ``/reu.cfg`` and the ``/reu.reu`` the
-firmware makes for it, and removes both after. It refuses a card that has
-either already, and an REU image setting that names another file on the
-card, which the firmware would use, and extend, in place of its own.
+puts 16M of it on the SD card, by the TR+ REU Size setting, which it puts
+back after, and removes the ``/reu.reu`` the firmware made for it. It refuses
+a card that has one already, and an REU image setting that names another file
+on the card, which the firmware would use, and extend, in place of its own.
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ import time
 from pathlib import Path
 
 from treadmill.board import Board
+from treadmill.c64.settings import Settings
+from treadmill.errors import TreadmillError
 from treadmill.link import Refused
 from treadmill.sweeps import Sample, Setting, StartError, SweepError, relaunch_reset
 
@@ -40,9 +42,9 @@ READY_VALUE, DONE_VALUE = 0x5A, 0xA5
 LOGGED, LOG_BYTES = 16, 6
 SAMPLE_LEVEL = 1                  # four bytes checked in each 256
 PAGE_KB, BLOCKS = 8, 32
-SD_SIZE = "16M"
+SD_SIZE = "16MB (SD)"             # TR+ REU Size's name for it
 SD_KB = 16 * 1024
-CFG, SD_FILE = "/reu.cfg", "/reu.reu"
+SD_FILE = "/reu.reu"
 DEFAULT_IMAGE = "SD:/reu.reu"     # the REU image setting's default; an REU on the card lives there
 
 WRITE_S, READ_S = 0.0148, 0.0165  # a page's, measured with the REU on the SD card
@@ -55,10 +57,9 @@ LATE_S = 60.0                     # a run not done this long after that has hung
 ASK_AGAIN_S = 5.0
 
 SIZE = re.compile(r"REU Size: (\d+)K bytes(?:, kept in ([^\r\n]+?) on the SD card[^\r\n]*)?\r?\n")
-IMAGE = re.compile(r"Loading: ([^\r\n]+?)[ \t]*\r?\n")
 HANDLER = re.compile(r"Loading IO handler: ([^\r\n]+?)[ \t]*\r?\n")
 # What firmware that keeps an REU on the card prints when it could not: it then falls back to one in RAM.
-REFUSED = re.compile(r"(REU: (?:can't make|not enough RAM|\d+K of the)[^\r\n]*|/reu\.cfg: [^\r\n]*ignored)")
+REFUSED = re.compile(r"(REU: (?:can't make|no \d+K REU)[^\r\n]*)")
 LIST_PAGE = 1000                  # entries a listing is asked for at a time
 
 
@@ -91,8 +92,11 @@ class ReuStreamProbe:
 
     unit = "transfers"
 
-    def __init__(self, board: Board, program: Path, *, sd: bool = False, log=print):
+    def __init__(self, board: Board, program: Path, *, sd: bool = False, settings: Settings | None = None, log=print):
+        if sd and settings is None:
+            raise ValueError("an REU on the SD card is chosen on the Settings page: give settings")
         self.board = board
+        self.settings = settings
         self.program = Path(program)
         self.sd = sd
         self.name = "reustream-sd" if sd else "reustream"
@@ -103,46 +107,61 @@ class ReuStreamProbe:
         self.waits: dict | None = None    # what ``beside`` found in the last sample
         self.size_kb = 0
         self.rng = random.Random()
-        self._ours: list[str] = []        # files on the card this probe made
+        self._size_was: str | None = None  # TR+ REU Size, once this probe may have changed it
         self._ready = False
 
     # -- the card --------------------------------------------------------------------
 
-    def _on_card(self) -> list[str]:
-        """Which of the two files the card has, its whole root listed: a file
+    def _on_card(self) -> bool:
+        """Whether the card has the REU's file, its whole root listed: one
         past the first page is someone's all the same."""
-        there: set[str] = set()
         skip = 0
         while True:
             page = self.board.link.list_directory("/", "sd", skip=skip, take=LIST_PAGE)
-            there |= {f"/{e['name']}".lower() for e in page}
+            if any(f"/{e['name']}".lower() == SD_FILE for e in page):
+                return True
             skip += len(page)
             if len(page) < LIST_PAGE:
-                return [p for p in (CFG, SD_FILE) if p in there]
+                return False
 
-    def _require_absent(self) -> None:
-        found = self._on_card()
-        if found:
-            raise NotHere(f"{self.name}: the SD card already has {' and '.join(found)}: this probe makes and removes "
-                          "both, so it leaves such a card alone")
+    def _use_card(self) -> None:
+        """TR+ REU Size to 16M, once nothing of anyone's is in its way."""
+        if self._on_card():
+            raise NotHere(f"{self.name}: the SD card already has {SD_FILE}: this probe makes and removes it, so it "
+                          "leaves such a card alone")
+        size, image = self.settings.reu_size_now()
+        if size is None:
+            raise NotHere(f"{self.name}: this firmware keeps no REU on the SD card")
+        if image is None or (image.upper().startswith("SD:") and image.lower() != DEFAULT_IMAGE.lower()):
+            raise NotHere(f"{self.name}: the REU image setting is {image or 'not shown'}: an REU on the card would "
+                          f"use, and extend, that file. Set it to {DEFAULT_IMAGE}")
+        self._size_was = size
+        self.settings.set_reu_size(SD_SIZE)
 
     def _clean_up(self) -> None:
-        """This probe's files off the card, and seen to be gone: a refused
-        delete can be a bad reply, and a reu.cfg left behind puts every later
-        REU in a file. reu.cfg goes first, so that nothing makes the file again."""
-        left = self._ours
+        """The setting put back, then the file off the card and seen to be
+        gone: a refused delete can be a bad reply. The setting goes first, so
+        that nothing makes the file again, and the file goes whether or not
+        it did."""
+        left = []
+        try:
+            self.settings.set_reu_size(self._size_was)
+            self._size_was = None
+        except TreadmillError as e:
+            left.append(f"TR+ REU Size could not be put back to {self._size_was!r} ({e}): set it before anything uses "
+                        "an REU there")
         for _ in range(2):
-            for path in left:
-                try:
-                    self.board.link.delete_file(path, "sd")
-                except Refused as e:
-                    self.log(f"[probe] {self.name}: deleting {path} was refused: {e.text or e}")
-            left = [p for p in self._ours if p in self._on_card()]
-            if not left:
-                self._ours = []
-                return
-        raise SweepError(f"{self.name}: {' and '.join(left)} would not delete and is still on the SD card: remove it "
-                         "before anything uses an REU there")
+            if not self._on_card():
+                break
+            try:
+                self.board.link.delete_file(SD_FILE, "sd")
+            except Refused as e:
+                self.log(f"[probe] {self.name}: deleting {SD_FILE} was refused: {e.text or e}")
+        if self._on_card():
+            left.append(f"{SD_FILE} would not delete and is still on the SD card: remove it before anything uses an "
+                        "REU there")
+        if left:
+            raise SweepError(f"{self.name}: {'; '.join(left)}")
 
     # -- launching -------------------------------------------------------------------
 
@@ -178,12 +197,12 @@ class ReuStreamProbe:
         size, kept_in = SIZE.search(said).groups()
         self.size_kb = int(size)
         if not self.sd and kept_in:
-            raise NotHere(f"{self.name}: the REU is {kept_in} on the SD card ({CFG} asks for one larger than RAM), "
-                          "and this probe would overwrite it")
+            raise NotHere(f"{self.name}: the REU is {kept_in} on the SD card (TR+ REU Size), and this probe would "
+                          "overwrite it")
         if self.sd and not kept_in and (why := REFUSED.search(said)):
             raise SweepError(f"{self.name}: the board did not keep the REU on the SD card: {why.group(1)}")
         if self.sd and not kept_in:
-            raise NotHere(f"{self.name}: this firmware keeps no REU on the SD card")
+            raise SweepError(f"{self.name}: TR+ REU Size is {SD_SIZE}, and the board started a {size}K REU in RAM")
         if self.sd and (kept_in != SD_FILE or self.size_kb != SD_KB):
             raise SweepError(f"{self.name}: the REU is {size}K in {kept_in}, not {SD_KB}K in {SD_FILE}")
         self._ready = True
@@ -195,15 +214,7 @@ class ReuStreamProbe:
         self._ready = False
         self.board.link.push_file(self.program.read_bytes(), self.remote, "sd")
         if self.sd:
-            self._require_absent()
-            image = IMAGE.search(self._launch())             # with no reu.cfg: an REU in RAM, and the image it loads
-            if not image or (image.group(1).upper().startswith("SD:") and image.group(1).lower() != DEFAULT_IMAGE.lower()):
-                raise NotHere(f"{self.name}: the REU image setting is {image.group(1) if image else 'not shown'}: "
-                              f"an REU on the card would use, and extend, that file. Set it to {DEFAULT_IMAGE}")
-            self.board.reset()
-            self.board.wait_for_menu()
-            self._ours = [CFG, SD_FILE]
-            self.board.link.push_file(f"size={SD_SIZE}\n".encode("ascii"), CFG, "sd")
+            self._use_card()
         self._start()
         self.log(f"[probe] {self.name}: a {self.size_kb}K REU" + (f" in {SD_FILE}" if self.sd else " in RAM"))
 
@@ -274,8 +285,8 @@ class ReuStreamProbe:
     def teardown(self) -> None:
         self._ready = False
         relaunch_reset(self.board, self.name, self.log)
-        self.board.ensure_menu()                             # whatever it takes: the files come off the card
-        if self._ours:
+        self.board.ensure_menu()                             # whatever it takes: the file comes off the card
+        if self._size_was:
             self._clean_up()
 
     def info(self) -> dict:

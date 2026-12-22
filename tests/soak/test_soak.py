@@ -57,7 +57,9 @@ def test_soak(name, at_menu, screen, video, calibration, programs, firmware, art
         probe = ReuLoopProbe(board, programs("reuclient_sprites" if sprites else "reuclient"), sprites=sprites,
                              log=print)
     elif name.startswith("reustream"):
-        probe = ReuStreamProbe(board, programs("reustream"), sd=name == "reustream-sd", log=print)
+        sd = name == "reustream-sd"
+        probe = ReuStreamProbe(board, programs("reustream"), sd=sd, log=print, settings=(
+            Settings(screen, request.getfixturevalue("keys"), log=print) if sd else None))
     elif name in ("regread", "regread-jobs"):
         probe = RegReadProbe(board, programs("reureadback_hammer"), jobs=name == "regread-jobs", log=print)
     elif name == "regread-menu":
@@ -68,7 +70,7 @@ def test_soak(name, at_menu, screen, video, calibration, programs, firmware, art
         probe = VicRomProbe(board, video, calibration, programs(name), name=name, cpu=name != "vicrom", log=print)
     else:
         probe = MinimalIdReadProbe(board, screen, programs("idread", SHOW=1), log=print)
-    # Only setting Special IO presses keys: a station with no way to press them still soaks the video probes.
+    # Only the Settings page takes keys: a station with no way to press them still soaks the video probes.
     reu = (Settings(screen, request.getfixturevalue("keys"), log=print).special_io(REU)
            if name.startswith(("reuloop", "reustream")) or name in ("regread", "regread-jobs") else None)
     beside = None

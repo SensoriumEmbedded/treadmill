@@ -24,7 +24,8 @@ from treadmill.c64.menu import (
 )
 from treadmill.c64.screen import REVERSE_VIDEO, SCREEN_BYTES, SCREEN_RAM_DEFAULT, codes_for_text
 from treadmill.c64.settings import (
-    CONFIRM_UNINSTALL, KERNAL_FILE_LABEL, KERNAL_FILE_SET, MULTI_IO_ROWS, SPECIAL_IO, SPECIAL_IO_LABEL, UNINSTALL_KEY,
+    CONFIRM_UNINSTALL, KERNAL_FILE_LABEL, KERNAL_FILE_SET, MULTI_IO_ROWS, REU_FILE_LABEL, REU_SIZE_LABEL, REU_SIZES,
+    SPECIAL_IO, SPECIAL_IO_LABEL, UNINSTALL_KEY,
     WAITING, YES_KEY,
 )
 from treadmill.observe.golden import save_golden
@@ -91,6 +92,7 @@ _SOURCE_BY_KEY = {F1: "teensy", F3: "sd", F5: "usb"}
 # both assemble under ``!convtab pet``, so MainMenu.asm's 'K' is Shift+K and Pg_TRSettings.asm's 'a' is A.
 KERNAL_KEY = 0xCB
 SPECIAL_IO_KEY = 0x41
+REU_SIZE_KEY = 0x49
 CLOCK = "12:00:00am"
 HOT_KEY_FIRST, HOT_KEY_LAST = 0x31, 0x35          # '1'-'5' (NumHotKeys in Menu_Regs.h)
 # The Multi IO page's labels (Pg_TRSettings.asm's MsgTRSettings on the combined Special IO prototype),
@@ -187,6 +189,11 @@ class FakeMenu:
                 # Special IO's name at row 5 from column 19; the Kernal file's path on row 8.
                 rows += [f" a/A {SPECIAL_IO_LABEL}".ljust(19) + self.board.special_io, "",
                          f"  {KERNAL_FILE_LABEL} ('K' to sel)", "  " + (self.board.kernal_file or "")]
+                if self.board.reu_on_sd:
+                    # The REU's image on row 11, TR+ REU Size on row 12 from column 29; the clock is on row 1.
+                    rows += ["", f"  {REU_FILE_LABEL} ('R' to sel)", "  " + self.board.reu_image,
+                             f"  i/I         {REU_SIZE_LABEL}".ljust(29) + self.board.reu_size]
+                    rows[1] = " " * 30 + CLOCK
             rows += [""] * (24 - len(rows)) + [" Space: back to the main menu"]
             return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows[:25]]
         if self.info_page:
@@ -259,12 +266,27 @@ class FakeMenu:
         if was_special_io is None:
             labels = with_special(full, "")
             labels[kernal_row] = " " * SCREEN_COLUMNS
-            return [self._codes(labels), self._codes(labels), self._codes(with_special(full, ""))]
+            stages = [labels, labels, with_special(full, "")]
+            size = next((i for i, r in enumerate(full) if REU_SIZE_LABEL in r), None)
+            if size is not None:                              # printed after Special IO's name
+                blank = full[size][:29].ljust(SCREEN_COLUMNS)
+                stages = [r[:size] + [blank] + r[size + 1:] for r in (*stages, full)]
+            return [self._codes(r) for r in stages]
         half = len(board.special_io) // 2
         return [self._codes(with_special(full, board.special_io[:half] + was_special_io[half:]))]
 
+    def _reu_size_frames(self, was: str) -> list[bytearray]:
+        """``i``: "Waiting:" over the clock, then the new size a character at
+        a time over the last, half of it read twice."""
+        size = self.board.reu_size
+        half = self.rows()
+        half[1] = (" " * 29 + f"{WAITING}:").ljust(SCREEN_COLUMNS)
+        row = next(i for i, r in enumerate(half) if REU_SIZE_LABEL in r)
+        half[row] = (half[row][:29] + size[:1] + was.ljust(10)[1:]).ljust(SCREEN_COLUMNS)
+        return [self._codes(half), self._codes(half)]
+
     def render(self, was_special_io: str | None = None, page_opened: bool = False,
-               multi_io_before: dict[str, str] | None = None) -> None:
+               multi_io_before: dict[str, str] | None = None, was_reu_size: str | None = None) -> None:
         codes = self._codes(self.rows())
         listing = not self.info_page and self.settings_page is None and self.message is None
         if listing:
@@ -274,6 +296,9 @@ class FakeMenu:
         frames = [codes]
         if self.settings_page == 2 and self.board.multi_io is not None and (page_opened or multi_io_before):
             stages = self._multi_io_frames(multi_io_before)
+            frames = stages[:1] + stages + frames
+        elif was_reu_size is not None:
+            stages = self._reu_size_frames(was_reu_size)
             frames = stages[:1] + stages + frames
         elif self.settings_page == 2 and (page_opened or was_special_io is not None):
             stages = self._tr_page_frames(was_special_io)
@@ -321,7 +346,7 @@ class FakeMenu:
             self.render()
             return
         if self.settings_page is not None:
-            was_special_io, page_opened, multi_io_before = None, False, None
+            was_special_io, page_opened, multi_io_before, was_reu_size = None, False, None, None
             if code == UNINSTALL_KEY and self.settings_page == 0:
                 self.confirming = True
             elif code == SPACE:
@@ -336,7 +361,10 @@ class FakeMenu:
                 was_special_io = self.board.special_io
                 i = SPECIAL_IO.index(was_special_io)
                 self.board.special_io = SPECIAL_IO[(i + 1) % len(SPECIAL_IO)]
-            self.render(was_special_io, page_opened, multi_io_before)
+            elif code == REU_SIZE_KEY and self.settings_page == 2 and self.board.reu_on_sd:
+                was_reu_size = self.board.reu_size
+                self.board.reu_size = REU_SIZES[(REU_SIZES.index(was_reu_size) + 1) % len(REU_SIZES)]
+            self.render(was_special_io, page_opened, multi_io_before, was_reu_size)
             return
         if not self.info_page and code == F8:
             self.settings_page = 1

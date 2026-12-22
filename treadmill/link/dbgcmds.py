@@ -24,6 +24,7 @@ LETTERS: dict[str, str | None] = {
     "l": "Dbg_SerLog", "c": "Dbg_SerLog",
     "q": "Dbg_SerASID", "a": "Dbg_SerASID", "i": "Dbg_SerASID",
     "m": "Dbg_SerSwift", "p": "Dbg_SerSwift", "r": "Dbg_SerSwift", "k": "Dbg_SerSwift", "s": "Dbg_SerSwift",
+    "W": "Dbg_SerIsrWait",  # W1 times the end of each PHI2 interrupt, W0 stops and prints (treadmill.probes.isrwait)
     "b": None,              # bus analysis dump
     "e": None,              # settings to defaults: destructive
 }

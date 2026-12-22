@@ -21,7 +21,7 @@ def test_programs_assemble(tmp_path: Path):
     for name in PROGRAMS:
         prg = assemble(name, tmp_path, acme=_acme())
         data = prg.read_bytes()
-        assert data[:2] == b"\x01\x08" and 60 < len(data) < 700, name
+        assert data[:2] == b"\x01\x08" and 60 < len(data) < 2048, name    # reustream carries its result page
     ug, lu = (tmp_path / "allcodes_ug0.prg").read_bytes(), (tmp_path / "allcodes_lu0.prg").read_bytes()
     assert ug != lu and len(ug) == len(lu)                     # only the $D018 value differs
     assert len((tmp_path / "allcodes_lu1.prg").read_bytes()) < len(lu)   # page 1 has a shorter table

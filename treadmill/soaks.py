@@ -15,6 +15,10 @@ reading the start of the next interval, so no round goes uncounted. Any
 other probe is sampled one interval at a time. A hang is counted, the probe
 is relaunched, and the soak goes on to its end. A launch whose program never
 comes up gets one more (``sweeps.start``), at the start and at a relaunch.
+
+A companion ``beside`` the probe (isrwait) is begun and ended around each
+interval's work; a probe with a ``beside`` of its own (reustream) is given it
+instead, to do that around its run.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from treadmill.probes import isrwait
 from treadmill.sweeps import Probe, Sample, SweepError, start
 
 
@@ -33,10 +38,12 @@ class Interval:
     samples: int
     hung: bool = False
     note: str | None = None
+    waits: dict | None = None     # isrwait's, when it ran beside the probe
 
     def to_dict(self) -> dict:
-        return {"at": round(self.at, 1), "failures": self.failures, "samples": self.samples, "hung": self.hung,
-                "note": self.note}
+        got = {"at": round(self.at, 1), "failures": self.failures, "samples": self.samples, "hung": self.hung,
+               "note": self.note}
+        return got if self.waits is None else {**got, "isr_wait": self.waits}
 
 
 @dataclass
@@ -60,8 +67,13 @@ class Soak:
         return sum(i.hung for i in self.intervals)
 
     @property
+    def late(self) -> list[tuple[Interval, str]]:
+        """The intervals isrwait fails, and why."""
+        return [(i, why) for i in self.intervals if (why := isrwait.failed(i.waits))]
+
+    @property
     def clean(self) -> bool:
-        return not self.failures and not self.hangs and bool(self.samples)
+        return not self.failures and not self.hangs and not self.late and bool(self.samples)
 
     def to_dict(self) -> dict:
         return {"probe": self.probe, "seconds": self.seconds, "interval": self.interval,
@@ -78,6 +90,13 @@ class Soak:
             if i.failures or i.hung:
                 lines.append(f"  at {i.at:7.1f} s: {'HUNG' if i.hung else f'{i.failures} / {i.samples}'}"
                              + (f"  ({i.note})" if i.note else ""))
+        lines += [f"  at {i.at:7.1f} s: {why}" for i, why in self.late]
+        timed = [i.waits for i in self.intervals if i.waits and "timed" in i.waits]
+        if timed:
+            worst = max(timed, key=lambda w: w["worst_ns"])
+            lines.append(f"  isrwait: {sum(w['long'] for w in timed)} of {sum(w['timed'] for w in timed):,} PHI2 "
+                         f"interrupts waited more than {worst['long_ns']} nS to end, the worst {worst['worst_ns']:,} nS "
+                         f"at {worst['worst_in']}")
         return "\n".join(lines)
 
 
@@ -94,13 +113,15 @@ def _counters(probe) -> tuple | str:
         return f"the counters do not read: {e}"
 
 
-def soak(probe: Probe, seconds: float, interval: float = 10.0, *, log=print,
+def soak(probe: Probe, seconds: float, interval: float = 10.0, *, beside=None, log=print,
          on_interval: Callable[[Interval], None] | None = None) -> Soak:
     """``probe`` for ``seconds``, an interval at a time, at the board's own
     values; set up first and torn down after, whatever happens."""
     if interval <= 0 or seconds <= 0:
         raise ValueError("a soak needs a positive length and interval")
     probe.dwell = interval
+    if beside is not None and hasattr(probe, "beside"):
+        probe.beside, beside = beside, None
     result = Soak(probe.name, seconds, interval)
     try:                                       # a setup that launched and then failed is torn down too
         start(probe, log)
@@ -108,9 +129,14 @@ def soak(probe: Probe, seconds: float, interval: float = 10.0, *, log=print,
         gapless = _gapless(probe)
         before = _counters(probe) if gapless else None
         while time.monotonic() - t0 < seconds:
+            label, waits = f"soak {len(result.intervals) + 1}", None
+            if beside is not None:
+                beside.begin(label)
             if gapless:
                 if not isinstance(before, str):
                     probe.workload()
+                if beside is not None:
+                    waits = beside.end()
                 now = before if isinstance(before, str) else _counters(probe)
                 if isinstance(now, str):
                     got = Sample(1, 1, now, hung=True)
@@ -118,11 +144,13 @@ def soak(probe: Probe, seconds: float, interval: float = 10.0, *, log=print,
                     got = Sample(*probe.delta(before, now))
                     before = now
             else:
-                got = Sample(*probe.sample(f"soak {len(result.intervals) + 1}"))
-            step = Interval(time.monotonic() - t0, got.failures, got.samples, got.hung, got.note)
+                got = Sample(*probe.sample(label))
+                waits = beside.end() if beside is not None else getattr(probe, "waits", None)
+            step = Interval(time.monotonic() - t0, got.failures, got.samples, got.hung, got.note, waits)
             result.intervals.append(step)
             log(f"[soak] {probe.name} {step.at:7.1f} s: "
-                + ("HUNG" if step.hung else f"{step.failures} / {step.samples}") + (f" ({step.note})" if step.note else ""))
+                + ("HUNG" if step.hung else f"{step.failures} / {step.samples}") + (f" ({step.note})" if step.note else "")
+                + (f"; {why}" if (why := isrwait.failed(waits)) else ""))
             if on_interval:
                 on_interval(step)
             if step.hung and gapless:

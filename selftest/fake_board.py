@@ -166,6 +166,50 @@ class KrLoop:
                         for v in (self.passes, self.rom, self.ram, self.rom_first, self.ram_first))
 
 
+class ReuStream:
+    """reustream.a: its parameter page at $0E00, a run started by its go byte
+    and done ``seconds`` later. A command that arrives during the run is
+    counted, as it can cost the C64 a register access. faults["reu_statuses"]
+    are the bad statuses of the next runs, a list each; faults["reu_stream_hangs"]
+    of them never end."""
+
+    PAR = 0x0E00
+
+    def __init__(self, board: "FakeBoard", seconds: float = 0.2):
+        self.board, self.seconds = board, seconds
+        self.began: float | None = None
+        self.interrupted = 0
+        self.params = b""
+        board.memory[self.PAR:self.PAR + 0x100] = bytes(0x100)
+        board.memory[self.PAR] = 0x5A
+
+    def go(self) -> None:
+        self.params = bytes(self.board.memory[self.PAR + 3:self.PAR + 12])
+        self.board.reu_runs.append(self.params)
+        self.began = time.monotonic()
+
+    def command(self) -> None:
+        """Another command has reached the board."""
+        if self.began is None:
+            return
+        if self.board.faults.get("reu_stream_hangs"):
+            return
+        if time.monotonic() - self.began < self.seconds:
+            self.interrupted += 1
+            self.board.reu_interrupted += 1
+            return
+        self.began = None
+        page = self.board.memory
+        runs = self.board.faults.get("reu_statuses") or []
+        bad = runs.pop(0) if runs else []
+        for n, status in enumerate(bad):
+            at = self.PAR + 0xA0 + 6 * n
+            page[at:at + 6] = bytes([status, 1, 2, 0, 7 + n, 0])
+            page[self.PAR + (0x13 if status & 0x20 else 0x15 if not status & 0x40 else 0x24)] += 1
+        page[self.PAR + 0x1E] = 6 * len(bad)
+        page[self.PAR + 2] = 0xA5
+
+
 @dataclass
 class IdRead:
     """The counters idread.a would leave at $C000, advanced by the clock each
@@ -441,6 +485,12 @@ class FakeBoard:
                                                             # makes a new one)
     c64loop: C64Loop | None = field(default=None, repr=False)
     reghammer: RegHammer | None = field(default=None, repr=False)
+    reustream: ReuStream | None = field(default=None, repr=False)
+    reu_runs: list[bytes] = field(default_factory=list)  # each reustream run's parameters
+    reu_interrupted: int = 0                             # commands that arrived during one
+    reu_on_sd: bool = True               # firmware that keeps an REU larger than RAM on the card, by /reu.cfg
+    reu_image: str = "SD:/reu.reu"       # the REU image setting
+    isr_since: float | None = None       # Dbg_SerIsrWait: when W1 started the timing
     menuread: MenuRead | None = field(default=None, repr=False)   # menuread.a in the menu's place
     special_io: str = "None"             # the Settings page's Special IO: what a launched PRG runs beside
     multi_io: FakeMultiIO | None = None  # a build with the Multi IO page: its set, in place of special_io
@@ -583,6 +633,8 @@ class FakeBoard:
                                        late_share=self.faults.get("reg_late_share", 0.9))
             self.memory[0xC104] = 0x5A
             self.memory[0xC148:0xC148 + len(REG_WRITTEN)] = REG_WRITTEN
+        if name.startswith("reustream"):
+            self.reustream = ReuStream(self)
         if name.startswith("swiftread"):
             self.reghammer = RegHammer(time.monotonic(), self.serves("SwiftLink"), SWIFT_WRITTEN, path="swift")
             self.memory[0xC104] = 0x5A
@@ -713,6 +765,7 @@ class FakeBoard:
             self._leave_c128()
             self.c64loop = None
             self.reghammer = None
+            self.reustream = None
             self.menuread = None
             self.krloop = None
             self.ultimax_since = None
@@ -1128,6 +1181,13 @@ class FakeBoard:
             listing = self._minimal_knob_listing() if self.image == "minimal" else self._knob_listing()
             end.write(("-----\n" + head + listing).encode("latin-1"))
             return
+        if letter == "W":
+            digit = end.read(1, LETTER_ARG_S).decode("latin-1")
+            self.letters.append(f"W{digit}")
+            if self.reustream is not None:
+                self.reustream.command()
+            end.write(self._isr_waits(digit).encode("latin-1"))
+            return
         if letter == "z":
             digits = end.read(3, WAIT_S).decode("latin-1")
             self.letters.append(f"z{digits}")
@@ -1139,6 +1199,23 @@ class FakeBoard:
             return
         self.letters.append(letter)
         end.write(f"ok {letter}\n".encode("latin-1"))
+
+    def _isr_waits(self, digit: str) -> str:
+        """'W1' and 'W0' as IsrWait.h prints them. faults["isr_waits"] are the
+        long waits of the next timings, a list of (nS, pc) each."""
+        if digit == "1":
+            self.isr_since = time.monotonic()
+            return "PHI2 interrupt exits: timing\n"
+        if self.isr_since is None:
+            return "PHI2 interrupt exits: not timing\n"
+        timed, self.isr_since = int((time.monotonic() - self.isr_since) * 1e6), None
+        runs = self.faults.get("isr_waits") or []
+        waits = runs.pop(0) if runs else []
+        worst = max(waits) if waits else (11, 0xC7E8)
+        text = f"PHI2 interrupt exits, {timed} timed, {len(waits)} waited more than 78 nS:\n      4 nS up: {timed}\n"
+        text += "".join(f"{kind} wait {ns} nS, interrupted pc=0x{pc:08x}\n"
+                        for kind, (ns, pc) in [("worst", worst), *(("long", w) for w in waits)])
+        return text + "PHI2 interrupt exits: end\n"
 
     def _dbl_counts(self) -> str:
         """'tq': the double-sample counts since the last one, as SerUSBIO.ino prints
@@ -1307,6 +1384,8 @@ class FakeBoard:
         address = self._number(end, 2)
         length = self._number(end, 2)
         self.accrue()
+        if self.reustream is not None:
+            self.reustream.command()
         if self.idread is not None:
             self.memory[IDREAD_RESULTS:IDREAD_RESULTS + 8] = self.idread.bytes()
         if self.c64loop is not None:
@@ -1356,6 +1435,8 @@ class FakeBoard:
         data = end.read(length, WAIT_S)
         self.memory[address:address + len(data)] = data
         self._reply(end, ACK)
+        if self.reustream is not None and address == ReuStream.PAR + 1 and data == b"\x01":
+            self.reustream.go()
         if address == 0x0314 and data == MENU_ENTRY and not self.busy and self.program is None:
             # menuread.a written at $C000 and the menu's interrupt pointed at it: it copies the version
             # string, says it is ready, and counts in the menu's place, the menu's handler serving IO1.
@@ -1437,7 +1518,22 @@ class FakeBoard:
         chatter = "Loading IO handler: TR_BASIC\n" if name == TR_BASIC_ITEM else self.chatter_on_launch
         if chatter:
             end.write(chatter.encode("latin-1"))
+        if name.startswith("reustream") and self.serves("REU") and not self.faults.get("dead_launches"):
+            end.write(self._reu_start().encode("latin-1"))
         self.run(path)
+
+    def _reu_start(self) -> str:
+        """What InitHndlr_REU prints: an REU in RAM, or the size /reu.cfg asks
+        for, kept in a file it makes or extends."""
+        cfg = self.files.get("/reu.cfg", b"").decode("latin-1")
+        if self.reu_on_sd and "size=16M" in cfg:
+            if self.faults.get("reu_file_fails"):            # no room, or the file could not be extended
+                return ("REU: can't make /reu.reu 16384K on the SD card\nREU: 512K of the 16384K asked for\n"
+                        f"REU Size: 512K bytes\nLoading: {self.reu_image}\nNot found!\n")
+            path = self.reu_image[3:] if self.reu_image.upper().startswith("SD:") else "/reu.reu"
+            self.files.setdefault(path, b"\0")
+            return f"REU Size: 16384K bytes, kept in {path} on the SD card, 504K of it in RAM\n"
+        return f"REU Size: 512K bytes\nLoading: {self.reu_image}\nNot found!\n"
 
     def _delete(self, end: PipeEnd) -> None:
         self._reply(end, ACK)

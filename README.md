@@ -537,7 +537,8 @@ treadmill run --station <id> --fw ref=<branch> --tests tests/soak --soak 10
 
 idread, the REU loop with and without sprites, the REU's registers read
 back with and without the host's DMA jobs beside them (regread,
-regread-jobs), the menu's own IO1 (regread-menu), vicrom, vicrom-high and
+regread-jobs), the menu's own IO1 (regread-menu), the whole REU filled and
+read back (reustream, reustream-sd), vicrom, vicrom-high and
 idread under MinimalBoot, each where the station can run it. The C64's
 round and pass counters are 16-bit (the REU client's wrap about every
 460 s), so a soak reads them every 10 s and adds the differences, back to
@@ -548,6 +549,29 @@ soak's or a sweep's start and at a soak's relaunch, and `run.json`'s
 recoveries say so (`setup-retry idread`); a second launch that does not come
 up fails the test. `soak.json` in each test's folder keeps every interval.
 No knob moves, so the build needs no debug define.
+
+`reustream` launches the firmware's `tools/bench/reustream.a`, which fills
+the REU in 256-byte transfers, reads it back 8K at a time and checks the
+status register after each one, so it also finds a `$DF00` read the TR+ did
+not answer in time, which the REU loop does not. Nothing is sent to the
+board during a run. `reustream-sd` does it to 16M kept on the SD card, by a
+`/reu.cfg` and `/reu.reu` it makes and removes. It skips on firmware that has
+no such REU, on a card that has either file already, and when the REU image
+setting names another file on the card, which the firmware would use.
+
+On a build with `Dbg_SerIsrWait` every soak of the main image also has
+`isrwait` beside it, which times how long the end of each PHI2 interrupt
+waits (the firmware's Constraints.md, "A write to RAM2 just before a flash
+read can hold the ISR open"):
+
+```
+treadmill run --station <id> --fw ref=<branch> --define Dbg_SerIsrWait --tests tests/soak --soak 2
+```
+
+A wait over 1,000 nS fails the soak and names the code it interrupted, from
+the build's own symbols; shorter ones over 78 nS are kept in `soak.json`. The
+define moves code about, so this finds where a build is at risk and does not
+clear one built without it.
 
 `treadmill sweep p --station <id> --fw ref=main --define Dbg_SerTimChg --both`
 finds a bus timing knob's margin each way: the knob (`p`, `tp` or

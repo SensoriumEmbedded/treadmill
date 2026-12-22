@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from treadmill.firmware.checkout import (
 )
 from treadmill.firmware.hexinfo import HexInfo, inspect_hex
 from treadmill.firmware.spec import FirmwareSpec, SpecError, cache_key
+from treadmill.probes.isrwait import DEFINE as ISR_WAIT, SYMBOLS_FILE, elf_functions
 
 BUILD_TIMEOUT_S = 900
 
@@ -123,6 +125,9 @@ def build(spec: FirmwareSpec, primary: Path, target: str, *, work_root: Path = D
     cmd = ["node", str(co.tools / "build-firmware.mjs"), "--target", target, "--out", str(out_dir), "--force"]
     if tag:
         cmd += ["--tag", tag]
+    keep = ISR_WAIT in spec.defines and builder_supports(co.path, "--keep-work")
+    if keep:
+        cmd.append("--keep-work")            # its ELF names the code a long wait interrupted
     patched: list[str] = []
     if spec.defines:
         if builder_supports(co.path, "--define"):
@@ -142,6 +147,8 @@ def build(spec: FirmwareSpec, primary: Path, target: str, *, work_root: Path = D
     t0 = time.monotonic()
     result = subprocess.run(cmd, cwd=str(co.path), capture_output=True, text=True,
                             stdin=subprocess.DEVNULL, env=toolchain_env(primary), timeout=BUILD_TIMEOUT_S)
+    if keep:
+        _keep_symbols(out_dir, log)
     (out_dir / "build.log").write_text(result.stdout + "\n--- stderr ---\n" + result.stderr, encoding="utf-8")
     if result.returncode != 0:
         tail = "\n".join((result.stdout + result.stderr).splitlines()[-25:])
@@ -158,6 +165,20 @@ def build(spec: FirmwareSpec, primary: Path, target: str, *, work_root: Path = D
     }, indent=2), encoding="utf-8")
     log(f"built {hex_path.name}: {info.version}, {info.stamp} in {time.monotonic() - t0:.0f} s")
     return Built(info, co, key, out_dir, tag, spec.defines, target, False, _memory_lines(out_dir))
+
+
+def _keep_symbols(out_dir: Path, log) -> None:
+    """The main image's functions beside the hex, then the kept build
+    folders gone: about 400 MB each. A build without them still runs; its
+    long waits are named by address."""
+    for work in out_dir.glob("run-*"):
+        try:
+            elf = next(work.glob("main/*.elf"), None)
+            if elf is not None:
+                (out_dir / SYMBOLS_FILE).write_text(elf_functions(elf.read_bytes()), encoding="utf-8")
+        except (OSError, ValueError) as e:
+            log(f"no symbols from the build: {e}")
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _find_hex(out_dir: Path, target: str) -> Path | None:

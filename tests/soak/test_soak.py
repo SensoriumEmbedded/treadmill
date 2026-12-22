@@ -7,11 +7,17 @@ sprites (its own DMA, Special IO set to the REU and put back), the REU's
 registers read back by the C64 with and without the host's DMA write jobs
 beside it (regread, regread-jobs), the menu's own IO1 handler
 (regread-menu), vicrom and vicrom-high (the VIC's reads, by video, the CPU's
-counted on a TR+) and idread under MinimalBoot (by video). Each counts every interval and adds the
+counted on a TR+), idread under MinimalBoot (by video), and the whole REU
+filled and read back with every transfer's status checked (reustream; with
+16M of it kept on the SD card, reustream-sd, which skips on firmware that has
+no such REU). Each counts every interval and adds the
 differences, so the C64's 16-bit counters unwrap (``treadmill.soaks``); a
 hang counts against the soak, the probe is relaunched, and the soak goes on.
 ``soak.json`` in the test's folder keeps every interval, with the station,
-machine and build. No knob is moved, so the build needs no debug define."""
+machine and build. No knob is moved, so the build needs no debug define.
+On one that has ``Dbg_SerIsrWait``, isrwait times the end of every PHI2
+interrupt beside each probe of the main image, and a wait over 1,000 nS fails
+the soak (``treadmill.probes.isrwait``)."""
 
 import contextlib
 import json
@@ -21,9 +27,11 @@ import pytest
 from treadmill import margins
 from treadmill.c64.settings import REU, Settings
 from treadmill.probes import IdReadProbe
+from treadmill.probes import isrwait
 from treadmill.probes.idread import MinimalIdReadProbe
 from treadmill.probes.regread import MenuReadProbe, RegReadProbe
 from treadmill.probes.reuloop import ReuLoopProbe
+from treadmill.probes.reustream import NotHere, ReuStreamProbe
 from treadmill.probes.vicrom import VicRomProbe
 from treadmill.soaks import soak
 
@@ -32,12 +40,12 @@ pytestmark = [pytest.mark.soak, pytest.mark.duration(10)]
 
 INTERVAL_S = 10.0                 # well inside a 16-bit wrap: the REU client's take about 460 s
 NEEDS = {"idread": "dma", "reuloop": "dma", "reuloop-sprites": "dma", "regread": "dma", "regread-jobs": "dma",
-         "regread-menu": "dma", "vicrom": "video", "vicrom-high": "video", "idread-minimal": "video"}
+         "regread-menu": "dma", "reustream": "dma", "reustream-sd": "dma", "vicrom": "video", "vicrom-high": "video", "idread-minimal": "video"}
 CASES = [pytest.param(name, id=name, marks=pytest.mark.needs(cap)) for name, cap in NEEDS.items()]
 
 
 @pytest.mark.parametrize("name", CASES)
-def test_soak(name, at_menu, screen, video, calibration, programs, firmware, artifacts, request):
+def test_soak(name, at_menu, screen, video, calibration, programs, firmware, artifacts, dbg, request):
     board = at_menu
     minutes = request.config.getoption("--soak")
     request.getfixturevalue("sd_card")
@@ -48,6 +56,8 @@ def test_soak(name, at_menu, screen, video, calibration, programs, firmware, art
         sprites = name == "reuloop-sprites"
         probe = ReuLoopProbe(board, programs("reuclient_sprites" if sprites else "reuclient"), sprites=sprites,
                              log=print)
+    elif name.startswith("reustream"):
+        probe = ReuStreamProbe(board, programs("reustream"), sd=name == "reustream-sd", log=print)
     elif name in ("regread", "regread-jobs"):
         probe = RegReadProbe(board, programs("reureadback_hammer"), jobs=name == "regread-jobs", log=print)
     elif name == "regread-menu":
@@ -60,9 +70,15 @@ def test_soak(name, at_menu, screen, video, calibration, programs, firmware, art
         probe = MinimalIdReadProbe(board, screen, programs("idread", SHOW=1), log=print)
     # Only setting Special IO presses keys: a station with no way to press them still soaks the video probes.
     reu = (Settings(screen, request.getfixturevalue("keys"), log=print).special_io(REU)
-           if name.startswith("reuloop") or name in ("regread", "regread-jobs") else None)
+           if name.startswith(("reuloop", "reustream")) or name in ("regread", "regread-jobs") else None)
+    beside = None
+    if isrwait.DEFINE in dbg.defines and image == "main":
+        beside = isrwait.IsrWaitProbe(dbg, isrwait.Symbols.beside(firmware.hex and firmware.hex.path))
     with reu or contextlib.nullcontext():
-        result = soak(probe, minutes * 60, INTERVAL_S, log=print)
+        try:
+            result = soak(probe, minutes * 60, INTERVAL_S, beside=beside, log=print)
+        except NotHere as e:
+            pytest.skip(str(e))
     print(result.describe())
     record = {"schema": 1, **margins.context_for(board, firmware.record, image=image), **result.to_dict()}
     (artifacts / "soak.json").write_text(json.dumps(record, indent=2), encoding="utf-8")

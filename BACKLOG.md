@@ -338,6 +338,25 @@ cost or a wart with a known, small fix.
    a linked session's minus DMA's (the keyboard board's, else the
    Ultimate's), an Ultimate that does not answer takes `u64_api` and its
    reset away with the reason, and `run.json` records it.
+101. **medium** Two rigs on one host share no lock over their host
+   traffic. `RigLock` in `treadmill/station/lock.py` is one lock per rig,
+   so runs on two rigs send link traffic, card writes and Settings changes
+   at the same moments. On 2026-12-21, running TeensyROM PR #135's REU
+   rate test on the NTSC C128 #29 and the C64 Ultimate (registry 39) at
+   once, a run on #29 (`reports/20261221-155033`) stopped before its timed
+   stream with `LinkError: read of $4000: got 14848 of 16384 bytes`
+   (`read_memory()` in `treadmill/link/trlink.py`, 1,536 bytes short
+   within `REPLY_S`) while #39's run was in its setup over its own TR+
+   link and both captures were open. It was the first short read seen,
+   and one overlap does not prove the cause. Staggering the runs by hand,
+   so that each rig's setup and teardown fell inside the other's timed
+   stream, gave no further fault in about 40 runs, at about half the pace
+   on #29. Fix: a lock for the host rather than a rig (a `RigLock` named
+   "hostio", say) that a run holds around its setup and teardown and
+   releases for a timed stream, through a context manager a script calls,
+   so rigs serialize only their busy stretches and their streams overlap.
+   To decide: which calls take it; at least link reads and writes, card
+   writes, Settings changes and REST calls that reset a machine.
 
 ## Video
 
@@ -466,6 +485,22 @@ cost or a wart with a known, small fix.
    capture's resolution. Fix: count each area's pixels as the frames
    arrive and keep only the counts, and for the learn a running tally a
    pixel.
+100. **low** A run records its capture's health only when the capture
+   opens. `CvCapture.describe()` in `treadmill/observe/capture.py` counts
+   `read_errors` and `no_signal_frames`, but `run` writes it to `run.json`
+   before the tests (`video()` in `treadmill/pytest_plugin.py`) and `exec`
+   only logs it at the open (`open_video()` in `treadmill/session.py`), so
+   neither result holds what the capture saw during the run, and nothing
+   measures a stretch with no frames. On 2026-12-21, with two rigs on one
+   host capturing at once for the first time (the NTSC C128 #29 and the
+   C64 Ultimate (registry 39), each on its own capture device), checking
+   each run for dropped or black frames meant inferring it from the
+   script's own border-phase log, trouble list and stream time. Fix:
+   describe the capture again at close, with the longest interval between
+   pushed frames (`FrameSource._push()` stamps each one; a no-signal
+   stretch shows there too, since those frames are dropped before the
+   push), into `run.json` for `run` and `exec` and into `exec`'s JSON
+   (`cmd_exec()` in `treadmill/cli.py`).
 
 ## Firmware builds
 

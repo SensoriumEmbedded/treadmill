@@ -338,15 +338,43 @@ cost or a wart with a known, small fix.
    a linked session's minus DMA's (the keyboard board's, else the
    Ultimate's), an Ultimate that does not answer takes `u64_api` and its
    reset away with the reason, and `run.json` records it.
+101. **medium** Two rigs on one host share no lock over their host
+   traffic. `RigLock` in `treadmill/station/lock.py` is one lock per rig,
+   so runs on two rigs send link traffic, card writes and Settings changes
+   at the same moments. On 2026-12-21, running TeensyROM PR #135's REU
+   rate test on the NTSC C128 #29 and the C64 Ultimate (registry 39) at
+   once, a run on #29 (`reports/20261221-155033`) stopped before its timed
+   stream with `LinkError: read of $4000: got 14848 of 16384 bytes`
+   (`read_memory()` in `treadmill/link/trlink.py`, 1,536 bytes short
+   within `REPLY_S`) while #39's run was in its setup over its own TR+
+   link and both captures were open. It was the first short read seen,
+   and one overlap does not prove the cause. Staggering the runs by hand,
+   so that each rig's setup and teardown fell inside the other's timed
+   stream, gave no further fault in about 40 runs, at about half the pace
+   on #29. Fix: a lock for the host rather than a rig (a `RigLock` named
+   "hostio", say) that a run holds around its setup and teardown and
+   releases for a timed stream, through a context manager a script calls,
+   so rigs serialize only their busy stretches and their streams overlap.
+   To decide: which calls take it; at least link reads and writes, card
+   writes, Settings changes and REST calls that reset a machine.
 
 ## Video
 
-5. **low** Every video read refines the grid. `read_video()` in
-   `treadmill/observe/channels.py` decodes, refines (about 160 ms a round,
-   up to three rounds while the grid keeps moving) and decodes again on
-   each read, so `wait_text()` polls at a few reads a second. Reuse the
-   last refined calibration while the frame has not moved, and refine when
-   the decode confidence drops.
+5. **closed 2026-12-21, with the grid kept between reads.** Every video
+   read refined the grid. `read_video()` in `treadmill/observe/channels.py`
+   decoded, refined (about 160 ms a round, up to three rounds while the
+   grid kept moving) and decoded again on each read, so `wait_text()`
+   polled at a few reads a second. `ScreenChannel.read_video()` now reads
+   with the grid its last fitted read found, tracked as before but not
+   refined, and fits again when a read's mean confidence falls
+   `REFIT_DROP` (0.05) below that read's. Read in order, the C64 002b's 72
+   PAL frames of 2026-11-08 with DMA truth fitted the grid once and took
+   157 ms a read against 342-350 ms for the old read, timed side by side,
+   with the same 26 cells wrong (the clock, which moves between the DMA
+   and video reads). A grid 0.5 px off read 0.07-0.13 less sure and the
+   first cells went wrong at 1 px, while another screen or another launch
+   moved the confidence 0.035 at most. A call straight to `read_video()`
+   still fits every time.
 9. **closed 2026-12-19, with the edge-line test.** A reversed edge-line
    glyph read as a solid block or a space. `match()` in
    `treadmill/observe/glyphs.py` called a cell solid when its interior,
@@ -457,6 +485,22 @@ cost or a wart with a known, small fix.
    capture's resolution. Fix: count each area's pixels as the frames
    arrive and keep only the counts, and for the learn a running tally a
    pixel.
+100. **low** A run records its capture's health only when the capture
+   opens. `CvCapture.describe()` in `treadmill/observe/capture.py` counts
+   `read_errors` and `no_signal_frames`, but `run` writes it to `run.json`
+   before the tests (`video()` in `treadmill/pytest_plugin.py`) and `exec`
+   only logs it at the open (`open_video()` in `treadmill/session.py`), so
+   neither result holds what the capture saw during the run, and nothing
+   measures a stretch with no frames. On 2026-12-21, with two rigs on one
+   host capturing at once for the first time (the NTSC C128 #29 and the
+   C64 Ultimate (registry 39), each on its own capture device), checking
+   each run for dropped or black frames meant inferring it from the
+   script's own border-phase log, trouble list and stream time. Fix:
+   describe the capture again at close, with the longest interval between
+   pushed frames (`FrameSource._push()` stamps each one; a no-signal
+   stretch shows there too, since those frames are dropped before the
+   push), into `run.json` for `run` and `exec` and into `exec`'s JSON
+   (`cmd_exec()` in `treadmill/cli.py`).
 
 ## Firmware builds
 

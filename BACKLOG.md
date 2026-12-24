@@ -501,6 +501,33 @@ cost or a wart with a known, small fix.
    stretch shows there too, since those frames are dropped before the
    push), into `run.json` for `run` and `exec` and into `exec`'s JSON
    (`cmd_exec()` in `treadmill/cli.py`).
+102. **medium** A video read keeps a grid that failed to fit, and full
+   screens then read wrong without looking unsure. `read_video()` in
+   `treadmill/observe/channels.py` leaves the grid as it was when a screen
+   shows too little text to refine on (`MIN_REFINE_CELLS`, 20), and
+   `ScreenChannel.read_video()` keeps that grid and that read's mean
+   confidence as if it had fitted. The low confidence then lowers the bar
+   for the next fit, so later screens keep the bad grid. On the C64
+   Ultimate (registry 39, NTSC, the digital capture) on 2026-12-23, a
+   program's start screen, one word on black, came before its statistics
+   page: a bench read 2 of 18 tunes, and all 18 with a fixed grid. Re-read
+   offline from saved pictures, the start screen fitted nothing and read
+   0.75 sure, and all ten full screens after it read 4 to 10 characters
+   wrong, mostly 8 as 9, G as O, H as N and O as 0, at 0.76 to 0.84. With a
+   fit of its own each read at most 1 wrong. Fix: keep a grid only when
+   its refinement succeeded; otherwise the one before it stands, or the
+   next read fits. On the same pictures that left at most 1 wrong on a full
+   screen. Test it with a nearly empty screen between two full ones.
+   Two more causes on that machine. Its saved grids (NTSC and PAL, method
+   bounding-box) sit about half a pixel off, the NTSC one 0.1 % too wide
+   and 0.2 % too tall; they are local files, so each bench host needs its
+   own recalibration. And `REFIT_DROP` lets a small error through there: a
+   fit that started from the corrected NTSC grid moved it up a third of a
+   pixel, and the next four full screens read 5 characters wrong at 0.85 to
+   0.90, against 0.89 for the fitted read. So the fix and a recalibration
+   together still misread. To decide: read a digital capture, whose
+   picture does not move, with its saved grid as it is, neither tracked nor
+   refined. The scripts run there since do that with the corrected grid.
 
 ## Firmware builds
 

@@ -58,6 +58,7 @@ IDREAD_PASSES_PER_S = 1500.0
 IDREAD_WRONG_PER_NS = 0.02
 MINIMAL_BANK = 64                 # a chip in this EasyFlash bank or above makes the main image hand off
 REU_ROUNDS_PER_S = 142.0          # the bench's rate: about 1,420 rounds in 10 s
+Z_PAGE_S = 0.2                    # z###'s time a page, as the bench's: 300 pages in about a minute
 REU_NAMES = ("512KB REU", "REU+USB Mouse/Disk")
 # The Special IOs that serve each Multi IO service a probe reads, by the Multi IO row's name.
 SERVED_BY = {"REU": REU_NAMES, "SwiftLink": ("Swift-Turbo/Modem",)}
@@ -1283,7 +1284,11 @@ class FakeBoard:
                 end.write(b"\nDMA pattern test: ...\n\n"
                           b"  no pattern write on pass 3: C64 bus not clocking, or DMA timed out\n")
             elif self.dma:
-                end.write(self._z_report(int(digits or 0) or 64).encode("latin-1"))
+                pages = int(digits or 0) or 64
+                if self.c64loop is not None and not self.loop_waits:
+                    self.accrue()
+                    self.c64loop.last -= pages * Z_PAGE_S     # the report comes at once, but the C64 counted all through it
+                end.write(self._z_report(pages).encode("latin-1"))
             return
         self.letters.append(letter)
         end.write(f"ok {letter}\n".encode("latin-1"))

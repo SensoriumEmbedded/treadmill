@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from selftest.test_link import lossy  # noqa: F401
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -130,6 +132,20 @@ def test_a_warning_reaches_run_json_and_the_report_once(pytester: pytest.Pyteste
     rec = json.loads((run / "run.json").read_text(encoding="utf-8"))["tests"][0]
     assert rec["outcome"] == "passed" and rec["warnings"] == ["nS_PLAprop up: clean to 205, 25 ns inside 230 on abc"]
     assert "<h2>Warnings: 1</h2>" in (run / "report.html").read_text(encoding="utf-8")
+
+
+def test_a_read_that_lost_data_reaches_run_json_and_the_report(pytester: pytest.Pytester, lab: Path, lossy):  # noqa: F811
+    """The test passes, and pytest hides the line that says the read was made again."""
+    lossy += [[(2048, 1536)], [(0, 512)]]
+    pytester.makeconftest('pytest_plugins = ["treadmill.pytest_plugin"]')
+    pytester.makepyfile(test_hw="def test_read(at_menu):\n    assert len(at_menu.link.read_memory(0x4000, 0x4000)) == 0x4000\n")
+    result = pytester.runpytest("--station", "s1", "--reports", str(lab / "reports"), "-p", "no:anyio",
+                                "-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+    run = next((lab / "reports").iterdir())
+    meta = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    assert meta["rereads"] == ["read of $4000: got 14848 of 16384 bytes", "read of $4000: got 15872 of 16384 bytes"]
+    assert "data from 2 reads of a file or of memory" in (run / "report.html").read_text(encoding="utf-8")
 
 
 def test_a_run_that_ends_before_any_test_records_why(pytester: pytest.Pytester, lab: Path):

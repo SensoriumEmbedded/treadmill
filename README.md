@@ -1316,7 +1316,8 @@ session (`board`, `link`, `screen_channel()`, `menu()`, `keys()`, `dbg()`,
 
 Every run leaves `reports/<timestamp>/`: `run.json` (station with its
 video standard, keyboard board and power control, the `--power-check`
-timings, the ladder's recoveries and any probe launched twice, board, the
+timings, the ladder's recoveries and any probe launched twice, the file and
+memory reads that lost data on the way and were made again, board, the
 firmware spec with its commit, dirty hash, defines, tag, hex and stamp,
 capabilities, capture mode, calibration residual, the suite's own commit, the
 options, every test's outcome, duration and message, the summary and exit

@@ -55,6 +55,7 @@ def _header(meta: dict) -> str:
                    else f"none ({video.get('reason', '')})" if video else "")),
         ("Calibration", f"{cal.get('method')} residual {cal.get('residual')}" if cal else ""),
         ("Power", _power(st.get("power"), meta.get("power_check"), meta.get("recoveries"))),
+        ("Lost on the way", _lost(meta.get("rereads"))),
         ("Suite", f"{meta.get('suite', '')} {meta.get('suite_commit') or ''} on {meta.get('host', '')}, "
                   f"Python {meta.get('python', '')}"),
         ("Started", f"{meta.get('started', '')} to {meta.get('finished', '')}"),
@@ -84,6 +85,11 @@ def _power(power: dict | None, check: dict | None, recoveries: list | None) -> s
     if cycles:
         text += f"; the ladder cycled the mains {cycles} time{'s' if cycles > 1 else ''}"
     return text
+
+
+def _lost(rereads: list | None) -> str:
+    n = len(rereads or [])
+    return f"data from {n} read{'s' if n > 1 else ''} of a file or of memory: rereads in run.json" if n else ""
 
 
 def _results(tests: list[dict]) -> str:

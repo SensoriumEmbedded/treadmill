@@ -354,6 +354,7 @@ def board(request: pytest.FixtureRequest, station, run_dir: RunDir, firmware: Fi
     run_dir.meta["board"] = describe_board(b)
     yield b
     run_dir.meta["recoveries"] = list(b.recoveries)
+    run_dir.meta["rereads"] = list(b.link.rereads)
     b.close()
 
 

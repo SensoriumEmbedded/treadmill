@@ -366,6 +366,7 @@ class Harness:
                 board = self.session.board
                 write_board_artifacts(self.folder, board, self._t0, self._mark)
                 self.run_dir.meta["recoveries"] = list(board.recoveries)
+                self.run_dir.meta["rereads"] = list(board.link.rereads)
             elif opened.kbd is not None:
                 write_kbd_log(self.folder, opened.kbd, self._t0)
             self.outcome["duration"] = time.monotonic() - self._t0

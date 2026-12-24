@@ -655,13 +655,15 @@ class Board:
         DMA refused and the board is probed again once the menu is up, since
         what answers now may be another image or build. The old stream's
         tap moves over, so a serial log that spans the reconnect is one
-        list and an offset taken before it stays valid."""
+        list and an offset taken before it stays valid; so does the list of
+        reads that lost data, which run.json carries."""
         assert self.reconnect_hook is not None
         old = self.link
         old.close()
         self.link = self.reconnect_hook()
         self.link._on_unsolicited = self.events.feed
         self.link.drain_when_pending = old.drain_when_pending
+        self.link.rereads = old.rereads
         if self.link.stream is not old.stream:      # the same stream back would copy its log into itself
             self.link.stream.tap.chunks[:0] = old.stream.tap.chunks
         self.probe_pending = True

@@ -7,6 +7,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+from selftest.test_link import lossy  # noqa: F401
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 from treadmill.cli import EXIT_FAILED, EXIT_NO_STATION, EXIT_OK, EXIT_USAGE, main
 from treadmill.driver import PYTEST_EXIT, FirmwareOptions, RunOptions, pytest_command
@@ -103,13 +104,15 @@ def test_pytest_command_carries_every_option(tmp_path: Path):
     assert PYTEST_EXIT[1] == EXIT_FAILED and PYTEST_EXIT[5] == EXIT_USAGE and PYTEST_EXIT[0] == EXIT_OK
 
 
-def test_exec_runs_a_script_with_the_station_as_globals(lab: Path, tmp_path: Path, capsys):  # noqa: F811
+def test_exec_runs_a_script_with_the_station_as_globals(lab: Path, tmp_path: Path, lossy, capsys):  # noqa: F811
+    lossy += [[(2048, 1536)]]
     script = tmp_path / "poke.py"
     script.write_text(textwrap.dedent("""
         import sys
         assert __name__ == "__main__" and sys.argv[1:] == ["a", "b"], sys.argv
         print("hello from the script")
         rows = screen.read().rows()
+        lost = link.read_memory(0x4000, 0x4000)
         (artifacts / "note.txt").write_text("x")
         result = {"ping": link.ping(), "legend": rows[23].strip(), "keys": keys is not None,
                   "menu": type(menu).__name__, "dbg": type(dbg).__name__, "station": station.id}
@@ -127,6 +130,7 @@ def test_exec_runs_a_script_with_the_station_as_globals(lab: Path, tmp_path: Pat
     meta = json.loads((Path(payload["run_dir"]) / "run.json").read_text(encoding="utf-8"))
     assert meta["command"] == "exec-poke" and meta["summary"] == {"passed": 1} and meta["exit_status"] == 0
     assert meta["board"]["version"] == "TeensyROM+ v0.9" and meta["argv"][0] == "treadmill"
+    assert meta["rereads"] == ["read of $4000: got 14848 of 16384 bytes"]
 
 
 def test_exec_reports_a_failing_script(lab: Path, tmp_path: Path, capsys):  # noqa: F811

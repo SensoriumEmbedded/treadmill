@@ -1,6 +1,7 @@
 """The link against the fake board: framing, refusals, guards and the
 unprompted text between commands."""
 
+import random
 import threading
 import time
 
@@ -10,8 +11,10 @@ from treadmill.c64.screen import (
     C128_RESET, KEYBUF, KEYBUF_128, KEYCOUNT, KEYCOUNT_128, RESET_VECTOR, SCREEN_BYTES,
 )
 from treadmill.link import Link, LinkError, NotAllowed, Refused, trlink
-from treadmill.link.transport import PIPE_QUIET_SCALE, ByteStream, TransportError, open_pipe
-from treadmill.link.protocol import DRIVE_SD, ProtocolError
+from treadmill.link.transport import (
+    BULK_READ, PIPE_QUIET_SCALE, READ_CHUNK, ByteStream, PipeEnd, TransportError, _SerialRaw, open_pipe,
+)
+from treadmill.link.protocol import DRIVE_SD, FAIL, ProtocolError
 from selftest.fake_board import BANNER, BANNER_TR, start_fake_board
 
 C64_RESET = 0xFCE2
@@ -442,3 +445,119 @@ def test_the_banner_and_the_ready_line_end_without_the_idle(board_and_link, monk
     assert link.probe().banner.uid == "19277260"
     assert link.ping() == "TeensyROM+ v0.9 ready!"
     assert time.monotonic() - t0 < 2.0, "a reply waited out the 3 s idle"
+
+
+@pytest.fixture
+def lossy(monkeypatch):
+    """Drops ``pieces`` ((offset, bytes) in the data) from each of the next writes of a board's bulk data, a list a
+    write, as usbser.sys does; the header, the ack and the stats all arrive."""
+    plan = []
+    whole = PipeEnd.write
+
+    def write(self, data):
+        if len(data) > 4096 and plan:
+            data, skip = bytearray(data), len(data) % 512
+            for offset, size in sorted(plan.pop(0), reverse=True):
+                del data[skip + offset:skip + offset + size]
+        whole(self, bytes(data))
+    monkeypatch.setattr(PipeEnd, "write", write)
+    return plan
+
+
+def test_a_file_that_loses_packets_on_the_way_is_read_again(board_and_link, lossy, capsys):
+    board, link, _ = board_and_link
+    data = board.files["/T/A.BIN"] = bytes(random.Random(1).randbytes(40 * 1024))
+    lossy += [[(14336, 512)], [(2048, 1536), (30720, 2048)]]
+    assert link.get_file("/T/A.BIN") == data
+    assert link.rereads == ["get /T/A.BIN: got 40448 of 40960 bytes", "get /T/A.BIN: got 37376 of 40960 bytes"]
+    assert "lost on the way" in capsys.readouterr().err
+    assert link.ping().endswith("ready!")               # nothing of the short reads is left behind
+
+
+def test_a_file_that_loses_packets_every_time_is_an_error(board_and_link, lossy):
+    board, link, _ = board_and_link
+    board.files["/T/A.BIN"] = bytes(40 * 1024)
+    lossy += [[(14336, 512)]] * trlink.READ_TRIES
+    with pytest.raises(LinkError, match=f"got 40448 of 40960 bytes, the last of {trlink.READ_TRIES} tries"):
+        link.get_file("/T/A.BIN")
+    assert not lossy
+
+
+def test_a_file_the_board_stops_sending_is_not_read_again(board_and_link, lossy, monkeypatch):
+    board, link, _ = board_and_link
+    board.files["/T/A.BIN"] = bytes(40 * 1024)
+    lossy += [[(14336, 512)], []]
+    reply = board._reply
+    acks = iter([True, True, False])                    # the command, the path, then a refusal after the data
+    monkeypatch.setattr(board, "_reply", lambda end, token: reply(end, token if next(acks) else FAIL))
+    with pytest.raises(LinkError, match="of 40960 bytes$"):
+        link.get_file("/T/A.BIN")
+    assert not link.rereads and len(lossy) == 1
+
+
+def test_a_memory_read_that_loses_packets_is_made_again(board_and_link, lossy):
+    board, link, _ = board_and_link
+    link.probe()
+    data = board.memory[0x4000:0x8000] = bytes(random.Random(2).randbytes(0x4000))
+    lossy += [[(2048, 1536)]]
+    assert link.read_memory(0x4000, 0x4000) == data
+    assert link.rereads == ["read of $4000: got 14848 of 16384 bytes"]
+
+
+def test_a_read_of_known_length_asks_the_port_for_all_of_it():
+    asked, chunks = [], [b"head", b"x" * 300_000, b"y" * 100]
+
+    class Raw:
+        def read(self, n):
+            asked.append(n)
+            if len(asked) == 1:
+                gate.wait(5.0)
+            if not chunks:
+                time.sleep(0.01)
+                return b""
+            out, chunks[0] = chunks[0][:n], chunks[0][n:]
+            if not chunks[0]:
+                chunks.pop(0)
+            return out
+
+        def write(self, data): ...
+        def close(self): ...
+
+    gate = threading.Event()
+    stream = ByteStream(Raw(), "raw")
+    try:
+        threading.Timer(0.1, gate.set).start()
+        assert len(stream.read(300_104, 5.0)) == 300_104
+        asked.clear()
+        time.sleep(0.05)
+        assert set(asked) == {READ_CHUNK}               # nothing is waited for: a chunk at a time again
+    finally:
+        stream._ended = True
+
+
+def test_the_port_waits_for_a_read_bigger_than_a_chunk_and_takes_what_is_there_otherwise():
+    asked = []
+
+    class Port:
+        in_waiting = 700
+
+        def read(self, n):
+            asked.append(n)
+            return bytes(n)
+
+    raw = _SerialRaw.__new__(_SerialRaw)
+    raw._ser = Port()
+    raw.read(READ_CHUNK)
+    raw.read(BULK_READ)
+    Port.in_waiting = 0
+    raw.read(READ_CHUNK)
+    assert asked == [700, BULK_READ, 1]
+
+
+def test_a_read_with_a_quiet_time_ends_when_the_data_stops():
+    stream, end = open_pipe()
+    end.write(b"some")
+    began = time.monotonic()
+    assert stream.read(100, 5.0, quiet=1.0) == b"some"
+    assert time.monotonic() - began < 2.0
+    stream.close()

@@ -338,10 +338,16 @@ cost or a wart with a known, small fix.
    a linked session's minus DMA's (the keyboard board's, else the
    Ultimate's), an Ultimate that does not answer takes `u64_api` and its
    reset away with the reason, and `run.json` records it.
-101. **medium** Two rigs on one host share no lock over their host
-   traffic. `RigLock` in `treadmill/station/lock.py` is one lock per rig,
-   so runs on two rigs send link traffic, card writes and Settings changes
-   at the same moments. On 2026-12-21, running TeensyROM PR #135's REU
+101. **closed 2026-12-24: the short read it was filed for was Windows
+   losing data, and such reads are now made again.** A USB trace showed
+   `usbser.sys` cancelling requests that already held data
+   (`BULK_READ` in `treadmill/link/transport.py`), and the read below
+   fits it, short by three whole 512-byte packets. It happens with one
+   rig running too, so a lock would not have cured it. The item as it was:
+   Two rigs on one host share no lock over their host traffic.
+   `RigLock` in `treadmill/station/lock.py` is one lock per rig, so runs
+   on two rigs send link traffic, card writes and Settings changes at
+   the same moments. On 2026-12-21, running TeensyROM PR #135's REU
    rate test on the NTSC C128 #29 and the C64 Ultimate (registry 39) at
    once, a run on #29 (`reports/20261221-155033`) stopped before its timed
    stream with `LinkError: read of $4000: got 14848 of 16384 bytes`

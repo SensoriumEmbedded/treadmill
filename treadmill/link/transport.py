@@ -29,6 +29,16 @@ SERIAL_BAUD = 115200
 # the device: on 2026-11-25 GetCommState alone took 60 s and the whole open over 150 s, and cancelling
 # the call did not cut it short (TeensyROM's tools/bench/winserial.py gives up at the same 5 s).
 OPEN_S = 5.0
+# Windows' usbser.sys loses data that comes in fast: now and then it cancels the USB request it has open and throws
+# away the 512 to 2,048 bytes the request already held, with no error to anyone. In a USB trace of 40 reads of a
+# 2 MB file on 2026-12-24 all 40 reached the PC whole, 14 came out short, and the 19 missing pieces were the 19
+# cancelled requests that held data (driver 10.0.26100.10248; SetupComm's queue size makes no difference). Where it
+# cancels, 12, 24, 48, 96 or 192 KB into a read, looks like a buffer of its own filling up, so a read of known
+# length asks for up to this much at once: 15 of 95 reads then lost data, against 15 of 40 without. trlink.py reads
+# those again (READ_TRIES).
+READ_CHUNK = 4096
+BULK_READ = 0x40000
+LOSS_UNIT = 512          # one high-speed USB packet: what usbser.sys loses is always whole ones
 # PJRC's USB vendor id; a TeensyROM's device serial string carries its chip id.
 PJRC_VID = 0x16C0
 # The quiet periods are sized for a serial line that cannot say when the board
@@ -62,7 +72,7 @@ class _Raw(Protocol):
 
 
 class ByteStream:
-    def __init__(self, raw: _Raw, name: str, read_chunk: int = 4096, quiet_scale: float = 1.0):
+    def __init__(self, raw: _Raw, name: str, read_chunk: int = READ_CHUNK, quiet_scale: float = 1.0):
         """``quiet_scale`` multiplies the quiet periods only (``drain``, and
         ``read_idle``'s ``idle``), never a deadline for the board's answer."""
         self._raw = raw
@@ -71,6 +81,7 @@ class ByteStream:
         self._buf = bytearray()
         self._cv = threading.Condition()
         self._ended = False
+        self._wanted = 0                    # how much read() is waiting for: the pump asks the port for that much
         self.ended_at: float | None = None   # time.monotonic() when the stream ended: a power cycle's timing
         self.tap = Tap()
         self._thread = threading.Thread(target=self._pump, args=(read_chunk,),
@@ -86,7 +97,7 @@ class ByteStream:
     def _pump(self, chunk: int) -> None:
         try:
             while not self._ended:
-                data = self._raw.read(chunk)
+                data = self._raw.read(max(chunk, min(self._wanted - len(self._buf), BULK_READ)))
                 if data is None:
                     break
                 if data:
@@ -108,15 +119,25 @@ class ByteStream:
         del self._buf[:count]
         return out
 
-    def read(self, count: int, timeout: float) -> bytes:
-        """Up to ``count`` bytes; short when the deadline passes or the stream ends."""
+    def read(self, count: int, timeout: float, quiet: float | None = None) -> bytes:
+        """Up to ``count`` bytes; short when the deadline passes or the stream ends,
+        or, with ``quiet``, once some have come and nothing more has for that long."""
         deadline = time.monotonic() + timeout
         with self._cv:
-            while len(self._buf) < count and not self._ended:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                self._cv.wait(left)
+            self._wanted, seen, last = count, len(self._buf), time.monotonic()
+            try:
+                while len(self._buf) < count and not self._ended:
+                    now = time.monotonic()
+                    if len(self._buf) > seen:
+                        seen, last = len(self._buf), now
+                    left = deadline - now
+                    if quiet is not None and seen:
+                        left = min(left, last + quiet * self.quiet_scale - now)
+                    if left <= 0:
+                        break
+                    self._cv.wait(left)
+            finally:
+                self._wanted = 0
             return self._take(min(count, len(self._buf)))
 
     def read_until_any(self, markers: list[bytes], timeout: float) -> bytes | None:
@@ -240,6 +261,11 @@ class _SerialRaw:
             raise TransportError(f"{port}: {e}") from e
 
     def read(self, n: int) -> bytes:
+        """What is waiting, up to ``n``, or the next byte. More than a chunk is
+        asked for only when that much is on its way, and is then waited for,
+        0.1 s at most (BULK_READ)."""
+        if n > READ_CHUNK:
+            return self._ser.read(n)
         waiting = self._ser.in_waiting
         return self._ser.read(max(1, min(n, waiting)) if waiting else 1)
 

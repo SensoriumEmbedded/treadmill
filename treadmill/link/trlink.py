@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ from treadmill.link.protocol import (
     RESET_C64, SNOOP_TAP, SPANS_LOCKED, SPANS_MAX, STATS_TRAILER_BYTES, VERSION_INFO, WRITE_C64_MEM, WRITE_C64_SPANS,
     ProtocolError, board_reply, checksum, from_board, path_field, to_board,
 )
-from treadmill.link.transport import ByteStream
+from treadmill.link.transport import LOSS_UNIT, ByteStream
 
 REPLY_BYTES = 2
 REPLY_S = 5.0
@@ -44,6 +45,12 @@ POST_CHUNK = 0x10000     # bytes a write: the port's 5 s write_timeout covers on
                          # in one write outlasted it (TR+, 250425 C64 with a Kawari, 2026-12-13)
 SPANS_DATA_S = 30.0
 GET_DATA_S = 180.0
+# How long the board may go quiet inside data of known length before what came is all there is: it
+# gives a file up itself after 2 s with no progress (SendFileData, FileTransfer.ino).
+DATA_QUIET_S = 2.5
+# How many times such data is read when Windows loses some of it (transport.py's BULK_READ): two in a row
+# lost some in 80 files read just after power-ons, never three. A try that does costs about 3.5 s.
+READ_TRIES = 8
 LISTING_S = 120.0
 TRAILER_S = 0.3
 TEXT_REPLY = (5.0, 0.3, 30.0)    # first byte, idle, total
@@ -151,6 +158,10 @@ def _banner_end(data: bytes) -> int:
     return _end_of(BANNER_END, data) or _end_of(MINIMAL_BANNER_END, data)
 
 
+class _LostOnTheWay(LinkError):
+    """The board sent all of it and whole USB packets are missing: worth reading again."""
+
+
 class Link:
     def __init__(self, stream: ByteStream, *, dma_allowed: bool = False,
                  on_unsolicited: Callable[[bytes], None] | None = None):
@@ -163,6 +174,7 @@ class Link:
         # command goes at once when nothing is waiting, else after the stray bytes have stopped.
         self.drain_when_pending = False
         self.reply_s = REPLY_S             # how long a command's reply is awaited (patient())
+        self.rereads: list[str] = []       # reads that lost data on the way and were made again
 
     @contextmanager
     def patient(self, seconds: float) -> Iterator[None]:
@@ -276,12 +288,17 @@ class Link:
         """``drain``: how long to wait for stray bytes before the command. A
         caller that knows nothing is in flight can read many times faster."""
         self._require_dma(f"read of ${address:04X}")
-        self._send(to_board(READ_C64_MEM) + to_board(address) + to_board(length), drain)
-        self._ack(f"read of ${address:04X}")
-        data = self._s.read(length, REPLY_S)
-        if len(data) != length:
-            raise LinkError(f"read of ${address:04X}: got {len(data)} of {length} bytes")
-        return data
+
+        def once() -> bytes:
+            self._send(to_board(READ_C64_MEM) + to_board(address) + to_board(length), drain)
+            self._ack(f"read of ${address:04X}")
+            data = self._s.read(length, REPLY_S, DATA_QUIET_S)
+            if len(data) != length:
+                lost = data and (length - len(data)) % LOSS_UNIT == 0
+                raise (_LostOnTheWay if lost else LinkError)(
+                    f"read of ${address:04X}: got {len(data)} of {length} bytes")
+            return data
+        return self._again_if_lost(once)
 
     def write_memory(self, address: int, data: bytes, drain: float = DRAIN_S) -> None:
         """``drain`` is the quiet waited out first; a caller timing writes
@@ -427,6 +444,9 @@ class Link:
     def get_file(self, path: str, drive: str | int = "sd") -> bytes:
         """Copy a file from the board. The board sends its length and checksum
         as 32-bit values, least significant byte first, then the data."""
+        return self._again_if_lost(lambda: self._get_file_once(path, drive))
+
+    def _get_file_once(self, path: str, drive: str | int) -> bytes:
         self._send(to_board(GET_FILE))
         self._ack("get")
         self._s.write(bytes([drive_number(drive)]) + path_field(path))
@@ -436,8 +456,13 @@ class Link:
             raise NoReply(f"get {path}: no length from the board")
         length = int.from_bytes(head[:4], "little")
         expected = int.from_bytes(head[4:8], "little") & 0xFFFF
-        data = self._s.read(length, GET_DATA_S)
+        data = self._s.read(length, GET_DATA_S, DATA_QUIET_S)
         if len(data) != length:
+            # what follows the data came in with it: the ack, and the stats when the image sends them
+            for after in (REPLY_BYTES + STATS_TRAILER_BYTES, REPLY_BYTES):
+                came = len(data) - after
+                if came >= 0 and data[came:came + REPLY_BYTES] == board_reply(ACK) and (length - came) % LOSS_UNIT == 0:
+                    raise _LostOnTheWay(f"get {path}: got {came} of {length} bytes")
             raise LinkError(f"get {path}: got {len(data)} of {length} bytes")
         self._ack(f"get {path} done")
         self._trailer()
@@ -462,6 +487,17 @@ class Link:
         return [json.loads(line) for line in text.splitlines() if line.strip()]
 
     # -- framing -----------------------------------------------------------
+
+    def _again_if_lost(self, read: Callable[[], bytes]) -> bytes:
+        for left in reversed(range(READ_TRIES)):
+            try:
+                return read()
+            except _LostOnTheWay as e:
+                self.rereads.append(str(e))
+                if not left:
+                    raise LinkError(f"{e}, the last of {READ_TRIES} tries that each lost some") from e
+                print(f"[link] {e}: lost on the way, reading it again", file=sys.stderr)
+        raise AssertionError("unreachable")
 
     def _send(self, data: bytes, drain: float = DRAIN_S) -> None:
         if self.drain_when_pending:

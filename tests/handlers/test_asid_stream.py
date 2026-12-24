@@ -10,8 +10,9 @@ board queueing USB serial replies meanwhile, the path late answers have come
 from (the Teensy core masking interrupts while it queues a USB transfer).
 
 Two phases: frames at the machine's frame rate, as a player sends them, then
-frames as fast as the board takes them, which the firmware paces by reading
-MIDI only once the C64 has emptied its queue. Run once on main and once on a
+four times as many a second. As fast as the board takes them is more than the
+test can follow: between two reads of the log up to 10,564 pairs went by, on
+builds whose every checked pair was right. Run once on main and once on a
 candidate to compare: ``asid.json`` in the test's folder has the counts and
 rates of each phase, written as the phase ends.
 
@@ -36,11 +37,12 @@ from treadmill.session import fake_requested
 PLAYER = "/MIDI + ASID/TeensyROM ASID Player    +TR ASID"
 START_S = 20.0
 PACED_S = 30.0
-FLAT_OUT_S = 60.0
+FAST_S = 60.0
+FAST_TIMES = 4                  # the frame rate: about 5,300 pairs a second in NTSC, 4,400 in PAL
 PING_EVERY_S = 0.005
 PING_REPLY = b"ready!\n"        # the ASID handler leaves the menu's ping answer as it is
 PING_SETTLE_S = 5.0
-READ_EVERY_S = 0.25             # flat out the C64 takes ~12k pairs/s; the ring holds 12288
+READ_EVERY_S = 0.25             # or once a file round ends, about a second: the ring holds 12288 pairs
 LOG_DRAIN_S = 0.01              # every ping's reply is taken first, so nothing else is in flight
 SETTLE_S = 5.0                  # after the last frame, for the C64 to read what is queued
 ORDER_SETTLE_S = 2.0            # the write-order message's text to reach the player's screen
@@ -131,9 +133,8 @@ def _sysex(mido, message: bytes):
 
 def _send_frames(mido, port, first: int, seconds: float, period: float, sent: list[int], stop: threading.Event,
                  gate: threading.Lock):
-    """Frames from ``first`` on for ``seconds``, one per ``period`` (0: as fast
-    as the port takes them); ``sent[0]`` counts them as they go. Each send
-    holds ``gate``."""
+    """Frames from ``first`` on for ``seconds``, one per ``period``;
+    ``sent[0]`` counts them as they go. Each send holds ``gate``."""
     start = time.monotonic()
     end = start + seconds
     frame = first
@@ -141,10 +142,9 @@ def _send_frames(mido, port, first: int, seconds: float, period: float, sent: li
         now = time.monotonic()
         if now >= end:
             break
-        if period:
-            due = start + (frame - first) * period
-            if due > now:
-                time.sleep(due - now)
+        due = start + (frame - first) * period
+        if due > now:
+            time.sleep(due - now)
         with gate:
             port.send(_sysex(mido, asid.frame_message(frame)))
         frame += 1
@@ -244,11 +244,11 @@ def test_asid_pairs_reach_the_c64_intact(asid_player, artifacts, load_name):
         log.poll()                               # the player's "Write Order set" text
         paced = _run_phase(mido, port, load, gate, log, 0, PACED_S, 1.0 / rate)
         _record(out, report, "paced", paced)
-        flat = _run_phase(mido, port, load, gate, log, paced["next_frame"], FLAT_OUT_S, 0.0)
-        _record(out, report, "flat_out", flat)
+        fast = _run_phase(mido, port, load, gate, log, paced["next_frame"], FAST_S, 1.0 / (FAST_TIMES * rate))
+        _record(out, report, "fast", fast)
     if isinstance(load, _Files):
         load.remove()
-    failures = [f"{name}: {phase['result'].describe()}" for name, phase in (("paced", paced), ("flat out", flat))
+    failures = [f"{name}: {phase['result'].describe()}" for name, phase in (("paced", paced), ("fast", fast))
                 if phase["result"].errors]
     assert not failures, "; ".join(failures)
-    assert paced["frames"] and flat["frames"], report
+    assert paced["frames"] and fast["frames"], report

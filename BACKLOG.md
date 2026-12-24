@@ -865,8 +865,8 @@ cost or a wart with a known, small fix.
    or stamp only the pair that starts a frame (register 0, $80). Stamp the
    host's sends too, since the Windows timer adds its own jitter. Report
    each paced frame's interval against the frame period (spread, worst
-   lateness) and, flat out, the longest gap between pairs, with thresholds
-   from runs of one build against itself.
+   lateness) and, in the fast phase, the longest gap between pairs, with
+   thresholds from runs of one build against itself.
 52. **medium** The menu probe fails a point on a cell the video only read
    as unsure. `MenuProbe.sample()` (`treadmill/probes/menu.py`) counts every
    cell that differs from the golden, and a cell below the confidence floor

@@ -1,0 +1,344 @@
+; refresh.a: the C64 side of the refresh probe: RAM a DMA is not pointed at, and
+; whether what a DMA writes lands. IRQs and NMIs off, no Kernal. Each round:
+;
+; 1. The C64 fills two pages with a ramp of its own: $3F00, the page the VIC
+;    refreshes in VIC bank 0, and $7F00, one it does not.
+; 2. Four REU to C64 transfers of 8K go to $4000-$5FFF. Neither page is their
+;    target, so a byte of either that changed was changed by something else: R/W
+;    low while the VIC still ends its refresh read writes the refreshed cells.
+; 3. Both pages are checked, their wrong bytes counted apart.
+; 4. 32 REU to C64 transfers of 256 bytes go into $3F00, each started a few cycles
+;    further into the raster line than the last. The REU compares each with its own
+;    copy, much quicker than the C64 can. Any status but "done, equal" is counted,
+;    and the C64 then counts the wrong bytes. It checks the round's last transfer
+;    itself whatever the status, so a REU that moves nothing can't pass.
+;
+; Between rounds the program looks at "hold": while the host has it at $FF it runs
+; nothing, and at 1-254 it waits that many frames and goes on. The host moves the
+; timing under test one value at a time, and no transfer may run on a half-made set.
+; "quota", when it isn't 0, is how many more rounds to run: after the last one the
+; program sets "hold" to $FF itself, so it has stopped before the host puts the
+; timing back. CIA1's timers count the cycles from the end of a wait to the start
+; of the next, and "left" is what they had left of $FFFFFFFF.
+;
+; A round is good when nothing was wrong in it. The code keeps its pointers in zero
+; page and never changes itself, so a host can compare it with its file: a DMA that
+; writes wrong can hit the program too, and its counts mean nothing after that.
+* = $0801
+!word next, 10
+!byte $9e
+!text "2064"
+!byte 0
+next !word 0
+
+ready  = $c104          ; $5A once set up
+held   = $c105          ; 1 while it waits
+hold   = $c106          ; the host's: 0 run, 1-254 frames to wait, $ff wait until it changes
+quota  = $c107          ; 16 bits, the host's: rounds to run before it waits by itself; 0 no end
+left   = $c109          ; 32 bits: $FFFFFFFF less the cycles its last run of rounds took
+noreu  = $c10d          ; of the 256 transfers that fill the REU, those its status did not report done, to 255
+rounds = $c110          ; 16 bits: good rounds
+errors = $c112          ; 16 bits: rounds with anything wrong
+hit    = $c116          ; 24 bits: bytes of the refreshed page changed
+other  = $c119          ; 24 bits: bytes of the other page changed
+landed = $c11c          ; 24 bits: bytes a transfer wrote wrong
+unequal = $c11f         ; 24 bits: compares the REU did not report done and equal
+ramp   = $c200          ; 512 bytes, 0-255 twice: REU page p is filled from ramp + 37p
+
+refreshed = $3f
+elsewhere = $7f
+target    = $40
+SHOTS     = 32
+
+ptr    = $fb            ; the page being filled or checked
+want   = $fd
+counter = $fe           ; low byte of the 24-bit counter in use, on page $C1
+seed   = $02
+page   = $03
+shot   = $04
+bad    = $05
+block  = $06
+
+* = $0810
+        sei
+        cld
+        lda #$7f
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #0
+        sta $d01a
+        sta $d015
+        sta seed
+        sta page
+        sta block
+        sta ptr
+        sta held
+        sta hold
+        sta quota
+        sta quota+1
+        sta noreu
+        ldx #$11
+-       sta rounds,x
+        dex
+        bpl -
+        ldx #0
+-       txa
+        sta ramp,x
+        sta ramp+$100,x
+        inx
+        bne -
+        jsr fillreu
+        lda #$5a
+        sta ready
+
+round   lda hold
+        beq run
+        lda #0
+        sta $dc0e
+        ldx #3
+-       lda $dc04,x
+        sta left,x
+        dex
+        bpl -
+        lda #1
+        sta held
+frame   bit $d011
+        bpl frame
+-       bit $d011
+        bmi -
+        lda hold
+        beq +
+        cmp #$ff
+        beq frame
+        dec hold
+        bne frame
++       lda #0
+        sta held
+        sta $dc0e
+        lda #$ff
+        sta $dc04
+        sta $dc05
+        sta $dc06
+        sta $dc07
+        lda #$51                ; B counts A's underflows
+        sta $dc0f
+        lda #$11
+        sta $dc0e
+run     lda quota
+        ora quota+1
+        beq go                  ; no end
+        lda quota
+        bne +
+        dec quota+1
++       dec quota
+        lda quota
+        ora quota+1
+        bne go
+        dec hold                ; 0 to $ff: this round is the last
+go      lda #0
+        sta bad
+        lda #refreshed
+        jsr fill
+        lda #elsewhere
+        jsr fill
+
+        lda #4
+        sta shot
+-       jsr away
+        dec shot
+        bne -
+
+        lda seed
+        sta want
+        lda #refreshed
+        ldx #<hit
+        jsr check
+        lda seed
+        sta want
+        lda #elsewhere
+        ldx #<other
+        jsr check
+
+        lda #SHOTS
+        sta shot
+-       jsr land
+        dec shot
+        bne -
+
+        lda seed
+        clc
+        adc #37
+        sta seed
+        lda bad
+        bne wasbad
+        inc rounds
+        bne +
+        inc rounds+1
++       jmp round
+wasbad  inc errors
+        bne +
+        inc errors+1
++       jmp round
+
+; Page A filled from seed up
+fill    sta ptr+1
+        ldy #0
+        lda seed
+        clc
+-       sta (ptr),y
+        adc #1
+        clc
+        iny
+        bne -
+        rts
+
+; Page A against a ramp from want; wrong bytes on the counter at $C100 + X
+check   sta ptr+1
+        stx counter
+        ldy #0
+-       lda (ptr),y
+        cmp want
+        bne wrong
+back    inc want
+        iny
+        bne -
+        rts
+wrong   ldx counter
+        jsr count
+        bne back                ; count leaves A at 1
+
+; One more on the counter at $C100 + X, and the round is a bad one
+count   inc $c100,x
+        bne +
+        inc $c101,x
+        bne +
+        inc $c102,x
++       lda #1
+        sta bad
+        rts
+
+; 8K from the REU's next block to target
+away    lda #0
+        sta $df02
+        sta $df04
+        sta $df06
+        sta $df07
+        sta $df0a
+        lda #target
+        sta $df03
+        lda block
+        clc
+        adc #$20
+        sta block
+        sta $df05
+        lda #$20
+        sta $df08
+        lda #$91
+        sta $df01
+        rts
+
+; 256 bytes of REU page "page" into the refreshed page, 5 cycles later into the
+; line for each shot left, then compared
+land    lda #0
+        sta $df02
+        sta $df04
+        sta $df06
+        sta $df07
+        sta $df0a
+        lda #refreshed
+        sta $df03
+        lda page
+        sta $df05
+        jsr times37
+        sta want
+        lda #1
+        sta $df08
+        lda shot
+        and #$0f
+        tax
+        ldy #$91
+        lda $d012
+-       cmp $d012
+        beq -
+-       dex
+        bpl -
+        sty $df01
+        lda $df00               ; reading the status clears it
+        lda #0                  ; the same addresses again, for the REU's own compare
+        sta $df02
+        sta $df04
+        lda #refreshed
+        sta $df03
+        lda page
+        sta $df05
+        inc page
+        lda #0
+        sta $df06
+        sta $df07
+        lda #1
+        sta $df08
+        lda #$93
+        sta $df01
+        lda $df00
+        and #$60
+        cmp #$40                ; done, no difference
+        beq +
+        ldx #<unequal
+        jsr count
+        jmp bytes
++       lda shot
+        cmp #1
+        beq bytes
+        rts
+bytes   lda #refreshed
+        ldx #<landed
+        jmp check
+
+; The REU's first 64K: page p is a ramp from 37p
+fillreu ldx #0
+-       txa
+        jsr times37
+        sta $df02
+        lda #>ramp
+        sta $df03
+        lda #0
+        sta $df04
+        stx $df05
+        sta $df06
+        sta $df07
+        sta $df0a
+        lda #1
+        sta $df08
+        lda $df00               ; reading the status clears it
+        lda #$90
+        sta $df01
+        lda $df00
+        and #$60
+        cmp #$40
+        bne +
+        lda $df00               ; cleared by that read, which nothing but an REU does
+        and #$60
+        beq ++
++       lda noreu
+        cmp #$ff
+        beq ++
+        inc noreu
+++      inx
+        bne -
+        rts
+
+times37 sta want                ; A * 37 mod 256 = A * 32 + A * 4 + A
+        asl
+        asl
+        sta counter
+        asl
+        asl
+        asl
+        clc
+        adc counter
+        clc
+        adc want
+        rts
+!if * > $1000 { !error "refresh.a runs past $1000" }

@@ -17,7 +17,7 @@ treadmill/            the package: station model, link, observation, firmware, d
   driver.py           run, exec and shell as library calls
   knobs.py            the firmware's timing knobs: letters, defaults per standard, sweep limits
   sweeps.py           the timing-knob sweep engine: knob x probes x search, and the margins it reports
-  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, cpuwatch, noise, vicrom, viccol, game, krread, dblsample, launch
+  probes/             what a sweep samples with: idread, menu, zpattern, reuloop, refresh, cpuwatch, noise, vicrom, viccol, game, krread, dblsample, launch
   margins.py          margin records (margins.json), floors, the shrink check, PR #99's runs imported
   mfg.py              the manufacturing test of new TR+ boards, one after another
 tests/                the hardware tests, one concern per file, selected by markers and --station
@@ -537,7 +537,8 @@ treadmill run --station <id> --fw ref=<branch> --tests tests/soak --soak 10
 
 idread, the REU loop with and without sprites, the REU's registers read
 back with and without the host's DMA jobs beside them (regread,
-regread-jobs), the menu's own IO1 (regread-menu), the whole REU filled and
+regread-jobs), the page the VIC refreshes beside REU transfers (refresh),
+the menu's own IO1 (regread-menu), the whole REU filled and
 read back (reustream, reustream-sd), vicrom, vicrom-high and
 idread under MinimalBoot, each where the station can run it. The C64's
 round and pass counters are 16-bit (the REU client's wrap about every
@@ -548,6 +549,9 @@ comes up (no ready flag, no counter moving) is launched once more, at a
 soak's or a sweep's start and at a soak's relaunch, and `run.json`'s
 recoveries say so (`setup-retry idread`); a second launch that does not come
 up fails the test. `soak.json` in each test's folder keeps every interval.
+regread-jobs runs three times as long: a late interrupt leaves an REU
+register read unanswered a few times in 10 million, and only in some builds'
+code layouts. The register soaks keep the wrong values they read.
 No knob moves, so the build needs no debug define.
 
 `reustream` launches the firmware's `tools/bench/reustream.a`, which fills
@@ -725,6 +729,9 @@ and put back; a C128 gets three passes. `nS_DMAAssert`'s wait is live only
 where the code latches the cycle's start just before it, in `DirectREU` and
 Kernal Replace's `KDS_Begin`, so its lower edge is swept there as well, down
 to 0: with the REU loop, and on a C128 with krread under the DMA sense.
+`nS_DMASetup`, and `nS_DMARWDelay` where the firmware has it, are swept again
+with `refresh`, which watches the page the VIC refreshes: R/W low too early
+in the cycle corrupts it while everything the DMA writes reads back right.
 
 Two probes time paths the CPU does not use. `vicrom` launches an 8K Ultimax
 cartridge, which the TeensyROM serves with its VIC cycles on, whose charset

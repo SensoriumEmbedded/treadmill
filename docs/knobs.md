@@ -37,7 +37,8 @@ second latch `DMAByte()` takes at `nS_DMASetup`.
 | `nS_VICDHold` (ti) | 3, ns | main | both | from fall: release a VIC-cycle ROMH drive | 370 | 370 | 370 |
 | `nS_DMAAssert` (ta) | 3, ns | main | TR+ | from fall: assert /DMA | 40 | 40 | 40 |
 | `nS_DMABAWait` (tb) | 3, ns | main | TR+ | from fall: sample BA, steal the cycle or skip it | 200 | 200 | 200 |
-| `nS_DMASetup` (te) | 3, ns | main | TR+ | from fall: drive R/W and address, then re-latch | 454 | 430 | 460 |
+| `nS_DMASetup` (te) | 3, ns | main | TR+ | from fall: drive the address (and R/W, in firmware without `nS_DMARWDelay`), then re-latch | 454 | 430 | 460 |
+| `nS_DMARWDelay` (tj) | 3, ns | main, newer firmware only | TR+ | from re-latch: R/W low on a DMA write | 30 | 30 | 30 |
 | `nS_DMADataHold` (tw) | 3, ns | main | TR+ | from re-latch: release data on a DMA write | 430 | 424 | 394 |
 | `nS_DMADataSetup` (ty) | 3, ns | main | TR+ | from re-latch: latch data on a DMA read | 390 | 404 | 374 |
 | `Cyc_KernProp` (tk) | 2, Teensy cycles (1.23 ns at 816 MHz) | main | TR+ | Kernal Replace's Skoe sense: wait before sampling ROMH on a KERNAL read | 35 | 35 | 35 |
@@ -46,7 +47,7 @@ second latch `DMAByte()` takes at `nS_DMASetup`.
 
 On a plain TR the DMA and Kernal Replace knobs exist but time nothing, and a
 letter a build does not know sends its digits on as commands of their own,
-so `tx` and `tn` go only to a board whose listing shows them. A PAL C128
+so `tx`, `tn` and `tj` go only to a board whose listing shows them. A PAL C128
 keeps the PAL set; no rig has measured one.
 
 ## How far a sweep goes
@@ -66,6 +67,7 @@ knob's value; the cycle is 1015 ns on PAL and 978 ns on NTSC.
 | `nS_DMAAssert` | 0 | 420 | |
 | `nS_DMABAWait` | 60 | 400, and below `nS_DMASetup` | |
 | `nS_DMASetup` | 330 | 520, and the held sums inside the cycle | |
+| `nS_DMARWDelay` | 0 | 300 | writes were clean to 150 on a C128 and to 225 or more on two C64s |
 | `nS_DMADataHold` | 250 | the cycle less 60, less `nS_DMASetup` | the release collapses near the next fall |
 | `nS_DMADataSetup` | 250, and 20 above `nS_KSenseSample` | the cycle less 20, less `nS_DMASetup` | |
 | `Cyc_KernProp` | 5 | 99 | |
@@ -113,7 +115,8 @@ is recorded that way too, rather than left out.
 | `nS_VICDHold` | released before the VIC latches | drives into the CPU's half; past its cap the board can go silent until a power cycle | vicrom; viccol; vicrom-cpu counts the CPU's wrong reads before the C64 hangs; up past the cap, game with the board's listing after every crop | `test_vic_margins.py` (past the cap on a station with the mains relay) |
 | `nS_DMAAssert` | in the Phi2 interrupt nothing: the wait has run out before the code reaches it; in `DirectREU` and `KDS_Begin`, where it is live, /DMA too soon after the write that started the transfer | /DMA lands in the CPU's cycle | zpattern, cpuwatch, noise; for the lower edge reuloop-ff00 (the write that starts the transfer goes to RAM, so an early assert can spoil it), reuloop and krread (a C128's DMA sense) | `test_dma_margins.py` |
 | `nS_DMABAWait` | wrong steal decision on badline and sprite cycles | the same | zpattern, reuloop-sprites, noise | `test_dma_margins.py` |
-| `nS_DMASetup` | the drive lands in the VIC's half: noise first, 30-50 ns before data errors | R/W and address late: write errors | zpattern, reuloop, noise | `test_dma_margins.py` |
+| `nS_DMASetup` | the drive lands in the VIC's half: noise first, 30-50 ns before data errors; R/W low before the VIC's refresh read is over writes the cells being refreshed, and the DMA's own bytes stay right | R/W and address late: write errors | zpattern, reuloop, noise; refresh for the RAM no DMA is pointed at | `test_dma_margins.py` |
+| `nS_DMARWDelay` | R/W low before the VIC's refresh read is over, at a low `nS_DMASetup` | R/W low too late for the write to land | refresh | `test_dma_margins.py` |
 | `nS_DMADataHold` | write data released too early | the release reaches the next fall: collapse | zpattern, reuloop, noise | `test_dma_margins.py` |
 | `nS_DMADataSetup` | read latched before the data is valid | latched after the fall | zpattern, reuloop, noise | `test_dma_margins.py` |
 | `Cyc_KernProp` | ROMH not yet reacted: the KERNAL taken for RAM | the replacement driven late | krread (Skoe sense, a C64) | `test_kernal_margins.py` |
@@ -135,6 +138,7 @@ nothing resets the C64 (a C128 can hang on DMA right after a reset).
 | `zpattern` | the firmware's `z###`: host DMA writes and reads at $C000, five patterns | bad bytes, pre-fill included; a stall is a hang | `Dbg_SerDMA`, a TR+ |
 | `reuloop`, `reuloop-sprites` | `reuclient.a`: REU stash, fetch and compare, the C64's own DMA; all eight sprites on for the second | bad rounds | Special IO at the REU (set and put back), a TR+ |
 | `reuloop-ff00` | the same loop with each transfer started by a write to $FF00, which the program reads back with the Kernal switched out | bad rounds; $FF00 writes that read back wrong | the same |
+| `refresh` | `refresh.a`: $3F00, the page the VIC refreshes, and $7F00, one it does not, filled and checked around four 8K REU to C64 transfers to $4000; then 32 of 256 bytes into $3F00, started at sixteen points of the raster line; it runs nothing while the timing values change, which go in one at a time | bytes changed in either page, bytes a transfer wrote wrong, transfers the REU did not report done and equal, each counted apart in the point's `measures`; a program in the C64's memory that no longer matches its file | the same |
 | `cpuwatch` | `cpuwatch.a` checks its own writes while `z###` runs beside it | passes with a wrong byte | `Dbg_SerDMA`, a TR+ |
 | `regread` | `reureadback.a` with `HAMMER`: the REU's registers $DF02-$DF08 read back every 9 cycles, a CIA2 NMI storing to $D418 | reads that are not the value written | Special IO at the REU (set and put back), or a Multi IO set with the REU (`--multi-io`); a TR+. Its setup refuses only reads wrong twice (open bus), so a default the handler answers late starts; `--from N --to d` walks up to the edge below it. Each point's `measures` keep each register's reads, late and twice counts and wrong values |
 | `regread-jobs` | the same, with the host's WriteC64Spans jobs at $6000 beside it, each slice started on the NMI's store | wrong reads; refused jobs; a last job that did not land | the same |
@@ -191,6 +195,20 @@ and when an edge stops short of its floor, and warns when an edge shrank
 against the newest earlier record of the same station, knob, edge and probes
 on another build.
 Sweeps under USB load are recorded but held to no floor.
+
+The refresh probe exists because the others passed a build that corrupts
+RAM. They check the bytes a DMA wrote. The C64 #14 in NTSC read clean under
+zpattern and the REU loop with `nS_DMASetup` anywhere from 345 to 515, while
+at 400 to 425 R/W went low during the VIC's refresh read and changed bits in
+the page being refreshed; below 400 it was clean again. A margin for `nS_DMASetup`
+recorded without `refresh` says nothing about that.
+
+A sweep of `nS_DMASetup` with its sums held sends three values, one at a
+time. reuloop's C64 program kept its transfers going meanwhile until
+2026-12-23, so the ones on a half-made set counted against the point: edges
+recorded with it before then can be nearer the default than the machine's.
+The programs of reuloop and refresh now wait while the values go in, and
+stop by themselves before they go back.
 
 `treadmill survey --station <id> --fw ref=<ref>` runs these sweeps on one
 station unattended, by the methods above, with the cold pass during the

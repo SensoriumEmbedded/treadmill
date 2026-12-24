@@ -25,15 +25,22 @@ it has run out by the time the code reaches it: ``DirectREU`` starting a
 transfer the C64 programmed (the REU loop), and Kernal Replace's DMA sense
 in ``KDS_Begin`` (krread, on a C128, whose sense is DMA). TeensyROM PR #121's
 wait ends earlier there than the old one did, so their lower edge is swept
-too, down to 0; nothing failed up to the upper limit on any TR+."""
+too, down to 0; nothing failed up to the upper limit on any TR+.
+
+Those probes check the bytes a DMA wrote and nothing else, and passed the
+C64 #14 in NTSC at ``nS_DMASetup`` 410 and 420 while its DMA writes were
+corrupting the page the VIC refreshes: R/W went low there before the VIC's
+own read was over. The refresh probe watches that page, for ``nS_DMASetup``
+and, on firmware that has it, ``nS_DMARWDelay``."""
 
 import pytest
 
 from treadmill.c64.settings import KERNAL_REPLACE, REU, Settings
-from treadmill.knobs import KNOBS
+from treadmill.knobs import KNOBS, parse_listing
 from treadmill.probes.cpuwatch import CpuWatchProbe
 from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, KrReadProbe, ksense_mode, probe_kernal
 from treadmill.probes.noise import NoiseProbe
+from treadmill.probes.refresh import RefreshProbe
 from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
 from treadmill.probes.zpattern import ZPatternProbe
 from treadmill.sweeps import SearchSpec, Sweep
@@ -73,6 +80,23 @@ def test_dma_margin(letter, at_menu, dbg, screen, keys, video, calibration, prog
     spec = SearchSpec(both=True, step=pace.slow_step, fine=pace.slow_fine, repeat=pace.slow_repeat, passes=passes)
     with Settings(screen, keys, log=print).special_io(REU):
         margin = Sweep(dbg, knob, probes, spec, restart=restart, log=print).run()
+    print(margin.describe())
+    assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails: "
+                                         f"{'; '.join(margin.points[0].notes)}")
+    margin_check(margin, board)
+
+
+@pytest.mark.parametrize("letter", [pytest.param(k, id=KNOBS[k].name) for k in ("e", "j")])
+def test_dma_margin_beside_the_refresh(letter, at_menu, dbg, screen, keys, programs, pace, margin_check, restart):
+    board = at_menu
+    knob = KNOBS[letter]
+    if letter not in parse_listing(dbg.listing()):
+        pytest.skip(f"this firmware has no {knob.name}: its R/W goes low with the address")
+    passes = C128_PASSES if board.is_c128 else 1
+    spec = SearchSpec(both=True, step=pace.slow_step, fine=pace.slow_fine, repeat=pace.slow_repeat, passes=passes)
+    probe = RefreshProbe(board, programs("refresh"), dwell=pace.loop_dwell, log=print)
+    with Settings(screen, keys, log=print).special_io(REU):
+        margin = Sweep(dbg, knob, probe, spec, restart=restart, log=print).run()
     print(margin.describe())
     assert not margin.points[0].failed, (f"the default {knob.name} {margin.default} fails: "
                                          f"{'; '.join(margin.points[0].notes)}")

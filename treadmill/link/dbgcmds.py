@@ -101,10 +101,11 @@ class DebugCommands:
         spec = KNOBS[knob]
         if not spec.fits(value):
             raise NotAllowed(f"{spec.name} = {value}: {spec.digits} digits at most")
-        if spec.tr_plus_only and knob not in self.listed():
-            # Only a TR+ build compiles these letters in; elsewhere 'tx9' would
+        if (spec.tr_plus_only or spec.newer) and knob not in self.listed():
+            # Not every build compiles these letters in; elsewhere 'tx9' would
             # send the '9' on as a command of its own.
-            raise NotAllowed(f"{spec.name} not sent: the board's 't' listing does not show it (a TR+ build has it)")
+            raise NotAllowed(f"{spec.name} not sent: the board's 't' listing does not show it "
+                             f"({'a TR+ build' if spec.tr_plus_only else 'newer firmware'} has it)")
         return self.send(spec.format(value))
 
     def listed(self) -> set[str]:

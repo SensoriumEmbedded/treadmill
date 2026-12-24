@@ -44,6 +44,7 @@ class Knob:
     phase: str = "rise"           # rise | fall | relatch | entry | cycles | mode
     images: frozenset = MAIN      # the images whose 't' takes it
     tr_plus_only: bool = False    # compiled in only on a TR+ build (Fab04_KernalReplace)
+    newer: bool = False           # only in firmware with the change that added it: a listing may lack it
     restored_by_td: bool = True
     swept: bool = True            # a mode is set, never swept
     readback_at_defaults: bool = False   # times DMA (or every cycle's start): read counters by DMA at the defaults
@@ -100,6 +101,9 @@ KNOBS: dict[str, Knob] = {k.letter: k for k in (
     _k("a", "nS_DMAAssert", 3, "dma", "fall", 40, 0, 420, readback_at_defaults=True),
     _k("b", "nS_DMABAWait", 3, "dma", "fall", 200, 60, 400, readback_at_defaults=True),
     _k("e", "nS_DMASetup", 3, "dma", "fall", (454, 430, 460), 330, 520, readback_at_defaults=True),
+    # R/W low on a DMA write, after the address and data; firmware without the knob takes R/W low with the
+    # address, at nS_DMASetup. Writes were clean up to 150 on a C128 (#29), 225 on a C64 (#14).
+    _k("j", "nS_DMARWDelay", 3, "dma", "relatch", 30, 0, 300, readback_at_defaults=True, newer=True),
     _k("w", "nS_DMADataHold", 3, "dma", "relatch", (430, 424, 394), 250, None, readback_at_defaults=True),
     _k("y", "nS_DMADataSetup", 3, "dma", "relatch", (390, 404, 374), 250, None, readback_at_defaults=True),
     _k("k", "Cyc_KernProp", 2, "kernal", "cycles", 35, 5, 99, unit="cycles"),

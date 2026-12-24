@@ -57,8 +57,8 @@ def test_couplings_follow_the_other_knob():
 
 
 def test_which_knobs_time_dma_and_which_read_back_at_the_defaults():
-    assert {k.letter for k in KNOBS.values() if k.times_dma} == {"a", "b", "e", "w", "y", "n"}
-    assert {k.letter for k in KNOBS.values() if k.readback_at_defaults} == {"m", "a", "b", "e", "w", "y", "n"}
+    assert {k.letter for k in KNOBS.values() if k.times_dma} == {"a", "b", "e", "j", "w", "y", "n"}
+    assert {k.letter for k in KNOBS.values() if k.readback_at_defaults} == {"m", "a", "b", "e", "j", "w", "y", "n"}
 
 
 def test_standard_names_and_knob_names():
@@ -98,6 +98,13 @@ def test_a_tr_plus_lists_and_takes_the_kernal_replace_knobs(fake):
     after = parse_listing(dbg.restore_defaults())
     assert after["x"] == 0, "td leaves KSenseMode, as the firmware's does"
     assert after["n"] == 250 and after == {**_defaults("NTSC"), "x": 0}
+
+
+def test_firmware_without_the_rw_delay_lists_every_other_knob(fake):
+    board, dbg = fake(rw_delay=False)
+    assert set(parse_listing(dbg.listing())) == set(KNOBS) - {"j"}
+    with pytest.raises(NotAllowed):
+        dbg.set_knob("j", 60)
 
 
 def test_a_plain_tr_is_never_sent_the_kernal_replace_letters(fake):
@@ -166,16 +173,17 @@ def _listing_from_source(block: str) -> str:
 def test_main_t_matches_the_table(firmware):
     block = _t_block(firmware / "SerUSBIO.ino")
     found = {letter: (int(digits), name) for letter, digits, name in _CASE.findall(block)}
-    assert found == {k.letter: (k.digits, k.name) for k in KNOBS.values()}
+    there = {k.letter: k for k in KNOBS.values() if not k.newer or k.letter in found}
+    assert found == {k.letter: (k.digits, k.name) for k in there.values()}
     kernal = block[block.index("#ifdef Fab04_KernalReplace"):]
     kernal = kernal[:kernal.index("#endif")]
     assert {letter for letter, _, _ in _CASE.findall(kernal)} == TR_PLUS_LETTERS
     assert {k.letter for k in KNOBS.values() if k.tr_plus_only} == TR_PLUS_LETTERS
-    assert parse_listing(_listing_from_source(block)) == _defaults("NTSC")
+    assert parse_listing(_listing_from_source(block)) == {l: v for l, v in _defaults("NTSC").items() if l in there}
     td = block[block.index("case 'd':"):]
     td = td[:td.index("break;")]
     restored = set(_ASSIGN.findall(td)) | SET_BY_VIDEO_STD
-    assert restored == {k.name for k in KNOBS.values() if k.restored_by_td}
+    assert restored == {k.name for k in there.values() if k.restored_by_td}
 
 
 def test_minimalboot_t_matches_the_table(firmware):

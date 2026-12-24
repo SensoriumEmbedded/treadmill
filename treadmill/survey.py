@@ -118,6 +118,9 @@ REST: tuple[Plan, ...] = (
                       for a in ("--tests", f"{DMA}[{k}]")), "run", 120,
          "nS_DMABAWait, nS_DMASetup (sums held), nS_DMADataHold, nS_DMADataSetup: zpattern, reuloop, noise",
          ("dma",)),
+    # An estimate from the same sweeps run one by one; no survey has run it yet.
+    Plan("refresh", ("--tests", f"{DMA}_beside_the_refresh"), "run", 50,
+         "nS_DMASetup (sums held) and nS_DMARWDelay: the page the VIC refreshes beside REU transfers", ("dma",)),
     Plan("kernal", ("--tests", "tests/sweep/test_kernal_margins.py"), "run", 10,
          "Cyc_KernProp on a C64, nS_KSenseSample on a C128: krread (writes a file to the SD card)", ("dma", "video")),
     Plan("min-rest", ("--tests", f"{MIN}[nS_DataHold]", "--tests", f"{MIN}[nS_MaxAdj]",
@@ -125,9 +128,9 @@ REST: tuple[Plan, ...] = (
          "MinimalBoot's nS_DataHold and nS_MaxAdj: idread by video", ("video",)),
 )
 
-SOAK = Plan("soak", ("--tests", "tests/soak", "--soak", "10"), "run", 95,
-            "the acceptance soak: nine probes of 10 min on the release build, after one power cycle where the "
-            "station has power", release=True)
+SOAK = Plan("soak", ("--tests", "tests/soak", "--soak", "10"), "run", 145,
+            "the acceptance soak: eleven probes of 10 min and regread-jobs for 30 on the release build, after one "
+            "power cycle where the station has power", release=True)
 
 SETS = {"all": SIX + REST, "six": SIX}
 

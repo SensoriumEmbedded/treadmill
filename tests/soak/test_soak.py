@@ -5,7 +5,8 @@ every machine before the release. The probes are the sweeps' own: idread
 (the CPU's reads and writes, on a TR+), the C64's REU loop with and without
 sprites (its own DMA, Special IO set to the REU and put back), the REU's
 registers read back by the C64 with and without the host's DMA write jobs
-beside it (regread, regread-jobs), the menu's own IO1 handler
+beside it (regread, and regread-jobs for three times as long), the pages a
+DMA is not pointed at (refresh), the menu's own IO1 handler
 (regread-menu), vicrom and vicrom-high (the VIC's reads, by video, the CPU's
 counted on a TR+), idread under MinimalBoot (by video), and the whole REU
 filled and read back with every transfer's status checked (reustream; with
@@ -29,6 +30,7 @@ from treadmill.c64.settings import REU, Settings
 from treadmill.probes import IdReadProbe
 from treadmill.probes import isrwait
 from treadmill.probes.idread import MinimalIdReadProbe
+from treadmill.probes.refresh import RefreshProbe
 from treadmill.probes.regread import MenuReadProbe, RegReadProbe
 from treadmill.probes.reuloop import ReuLoopProbe
 from treadmill.probes.reustream import NotHere, ReuStreamProbe
@@ -40,14 +42,18 @@ pytestmark = [pytest.mark.soak, pytest.mark.duration(10)]
 
 INTERVAL_S = 10.0                 # well inside a 16-bit wrap: the REU client's take about 460 s
 NEEDS = {"idread": "dma", "reuloop": "dma", "reuloop-sprites": "dma", "regread": "dma", "regread-jobs": "dma",
-         "regread-menu": "dma", "reustream": "dma", "reustream-sd": "dma", "vicrom": "video", "vicrom-high": "video", "idread-minimal": "video"}
+         "regread-menu": "dma", "reustream": "dma", "reustream-sd": "dma", "refresh": "dma",
+         "vicrom": "video", "vicrom-high": "video", "idread-minimal": "video"}
+# Times --soak. An interrupt that ran late left an REU register read unanswered 33 times in 108 M reads on one
+# machine and 23 times in 87 M on another (30 and 25 minutes), and not at all on builds with other code layouts.
+LONGER = {"regread-jobs": 3}
 CASES = [pytest.param(name, id=name, marks=pytest.mark.needs(cap)) for name, cap in NEEDS.items()]
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_soak(name, at_menu, screen, video, calibration, programs, firmware, artifacts, dbg, request):
     board = at_menu
-    minutes = request.config.getoption("--soak")
+    minutes = request.config.getoption("--soak") * LONGER.get(name, 1)
     request.getfixturevalue("sd_card")
     image = "minimal" if name == "idread-minimal" else "main"
     if name == "idread":
@@ -62,6 +68,8 @@ def test_soak(name, at_menu, screen, video, calibration, programs, firmware, art
             Settings(screen, request.getfixturevalue("keys"), log=print) if sd else None))
     elif name in ("regread", "regread-jobs"):
         probe = RegReadProbe(board, programs("reureadback_hammer"), jobs=name == "regread-jobs", log=print)
+    elif name == "refresh":
+        probe = RefreshProbe(board, programs("refresh"), log=print)
     elif name == "regread-menu":
         probe = MenuReadProbe(board, programs("menuread"), log=print)
     elif name.startswith("vicrom"):
@@ -72,7 +80,7 @@ def test_soak(name, at_menu, screen, video, calibration, programs, firmware, art
         probe = MinimalIdReadProbe(board, screen, programs("idread", SHOW=1), log=print)
     # Only the Settings page takes keys: a station with no way to press them still soaks the video probes.
     reu = (Settings(screen, request.getfixturevalue("keys"), log=print).special_io(REU)
-           if name.startswith(("reuloop", "reustream")) or name in ("regread", "regread-jobs") else None)
+           if name.startswith(("reuloop", "reustream")) or name in ("refresh", "regread", "regread-jobs") else None)
     beside = None
     if isrwait.DEFINE in dbg.defines and image == "main":
         beside = isrwait.IsrWaitProbe(dbg, isrwait.Symbols.beside(firmware.hex and firmware.hex.path))

@@ -160,6 +160,8 @@ def soak(probe: Probe, seconds: float, interval: float = 10.0, *, beside=None, l
                 before = _counters(probe)
         if hasattr(probe, "info"):
             result.info = probe.info()
+        if hasattr(probe, "kept"):
+            result.info = {**result.info, **probe.kept()}
     finally:
         probe.teardown()
     return result

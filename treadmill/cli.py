@@ -249,6 +249,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     from treadmill.probes.launch import LaunchProbe
     from treadmill.probes.krread import DMA, KERNAL, KERNAL_SIZE, SKOE, KrReadProbe, ksense_mode, probe_kernal
     from treadmill.probes.noise import NoiseProbe
+    from treadmill.probes.refresh import RefreshProbe
     from treadmill.probes.regread import MenuReadProbe, RegReadProbe, SwiftReadProbe
     from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
     from treadmill.probes.viccol import VicColProbe
@@ -371,6 +372,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                                            dwell=args.dwell, sprites=sprites, log=log))
             elif name == "reuloop-ff00":
                 probes.append(ReuFf00Probe(board, program("reuclient_ff00"), dwell=args.dwell, log=log))
+            elif name == "refresh":
+                probes.append(RefreshProbe(board, program("refresh"), dwell=args.dwell, log=log))
             elif name == "cpuwatch":
                 probes.append(CpuWatchProbe(board, dbg, program("cpuwatch"), pages=args.z_pages, log=log))
             elif name in ("vicrom", "vicrom-cpu", "vicrom-high"):
@@ -1307,7 +1310,7 @@ def build_parser() -> argparse.ArgumentParser:
     _warmup_args(s, cold=True)
     s.add_argument("knob", help="the knob: its letter (p), the command (tp) or the variable (nS_PLAprop)")
     s.add_argument("--probe", choices=["idread", "menu", "menu-dma", "zpattern", "reuloop", "reuloop-sprites",
-                                       "reuloop-ff00", "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high",
+                                       "reuloop-ff00", "refresh", "cpuwatch", "noise", "vicrom", "vicrom-cpu", "vicrom-high",
                                        "game", "krread", "regread", "regread-jobs", "regread-menu", "swiftread",
                                        "dblsample", "launch", "u64trace", "viccol", "viccol-high"],
                    action="append",
@@ -1316,7 +1319,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "reuloop or reuloop-sprites (the "
                         "C64's REU loop; Special IO is set to the REU for the sweep and put back), reuloop-ff00 (that "
                         "loop with each transfer started by a write to $FF00, read back and counted: "
-                        "nS_DMAAssert's lower edge), cpuwatch (the "
+                        "nS_DMAAssert's lower edge), refresh (REU transfers beside the page the VIC refreshes, "
+                        "whose bytes no DMA is pointed at, and into it: nS_DMASetup and nS_DMARWDelay), cpuwatch (the "
                         "C64's writes beside z###), noise (screen noise beside the first of the others), vicrom "
                         "(an Ultimax cartridge's glyphs fetched in VIC cycles, by video), vicrom-cpu (the same, "
                         "and the C64 counts its own reads of ROMH, by DMA on a TR+), vicrom-high (vicrom-cpu with "

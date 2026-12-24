@@ -27,9 +27,11 @@ from treadmill.observe.channels import ScreenChannel
 from treadmill.probes.cpuwatch import CpuWatchProbe
 from treadmill.probes.krread import KrReadProbe, ksense_mode, probe_kernal
 from treadmill.probes.noise import NoiseProbe
+from treadmill.probes.refresh import RefreshProbe
 from treadmill.probes.reuloop import ReuFf00Probe, ReuLoopProbe
 from treadmill.probes.vicrom import VicRomProbe
 from treadmill.probes.zpattern import ZPatternProbe
+from treadmill.soaks import soak
 from treadmill.station import load_station
 from treadmill.sweeps import KNOBS, Sample, SearchSpec, Sweep, SweepError
 
@@ -207,6 +209,7 @@ def test_reuloop_finds_the_dmasetup_window_reading_back_at_the_defaults(fake_sta
     assert (down.clean_to, down.first_fail, up.clean_to, up.first_fail) == (380, 375, 480, 485)
     bad = next(p for p in margin.points if p.failed)
     assert bad.samples > 20 and "bad of" in bad.notes[0]
+    assert fake.set_while_running == 0, "no transfer runs while the three values go in one at a time"
     assert fake.c64loop is None and margin.restored, "the C64 is reset to the menu after the sweep"
 
 
@@ -228,6 +231,155 @@ def test_reuloop_ff00_finds_the_assert_that_spoils_the_write_that_starts_a_trans
     clean = next(p for p in margin.points if not p.failed)
     assert clean.measures["reuloop-ff00"][0]["wrong_ff00"] == 0 and clean.notes == []
     assert fake.c64loop is None and margin.restored
+
+
+def _refresh_probe(board, tmp_path: Path) -> RefreshProbe:
+    prg = tmp_path / "refresh.prg"
+    prg.write_bytes(bytes([0x01, 0x08]) + bytes(range(256)) * 2)
+    return RefreshProbe(board, prg, dwell=0.5, log=lambda m: None)
+
+
+@pytest.mark.parametrize("rw_delay, clean, fails", [(True, 396, 395), (False, 426, 425)])
+def test_refresh_finds_the_dmasetup_that_corrupts_ram_the_dma_is_not_pointed_at(fake_station, tmp_path: Path, rw_delay,
+                                                                               clean, fails):
+    """The REU loop is clean to 380 there: the bytes a DMA writes are right. With nS_DMARWDelay the edge moves by it."""
+    fake, board, dbg = fake_station
+    fake.special_io, fake.rw_delay = REU, rw_delay
+    margin = Sweep(dbg, KNOBS["e"], _refresh_probe(board, tmp_path), SearchSpec(both=True, step=10, fine=1),
+                   log=lambda m: None).run()
+    down, up = margin.edges["down"], margin.edges["up"]
+    assert (down.clean_to, down.first_fail, up.clean_to, up.first_fail) == (clean, fails, 480, 481)
+    low = next(p for p in margin.points if p.value == fails).measures["refresh"][0]
+    high = next(p for p in margin.points if p.value == 481).measures["refresh"][0]
+    assert low["refreshed"] and not low["landed"] and high["landed"] and not high["refreshed"]
+    assert fake.set_while_running == 0, "no transfer runs while the three values go in one at a time"
+    assert margin.restored and fake.c64loop is None
+
+
+def test_refresh_finds_where_the_rw_delay_is_too_long(fake_station, tmp_path: Path):
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    margin = Sweep(dbg, KNOBS["j"], _refresh_probe(board, tmp_path), SearchSpec(both=True, step=20, fine=2),
+                   log=lambda m: None).run()
+    assert margin.edges["down"].limit == 0 and margin.edges["up"].clean_to in (229, 230)
+
+
+def test_refresh_never_takes_a_corrupted_programs_counts_for_a_clean_sample(fake_station, tmp_path: Path):
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.faults["refresh_corrupts"] = True
+    margin = Sweep(dbg, KNOBS["j"], _refresh_probe(board, tmp_path), SearchSpec(values=(240, 30)),
+                   log=lambda m: None).run()
+    first, second = margin.points
+    assert first.hung and "program was corrupted" in first.notes[0] and "$0900 $" in first.notes[0]
+    assert not second.failed, "launched again before the next value"
+
+
+def test_refresh_reads_a_program_that_looks_changed_again(fake_station, tmp_path: Path, monkeypatch):
+    """One bad read of the program is a bad read, not a corrupted program."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    logs: list[str] = []
+    probe = _refresh_probe(board, tmp_path)
+    probe.log = logs.append
+    read, bad = board.link.read_memory, [2]
+
+    def once_wrong(at, length, **kw):
+        got = read(at, length, **kw)
+        if at == 0x0801 and bad[0]:
+            bad[0] -= 1
+            if not bad[0]:
+                return bytes([got[0] ^ 1]) + got[1:]
+        return got
+
+    monkeypatch.setattr(board.link, "read_memory", once_wrong)
+    probe.setup()
+    got = probe.sample("430")
+    assert not bad[0] and not got.hung and got.failures == 0
+    assert any("1 byte(s) different, then 0: $0801" in line for line in logs)
+    probe.teardown()
+
+
+def test_the_reu_loop_stops_by_itself_before_the_timing_goes_back(fake_station, tmp_path: Path, monkeypatch):
+    """Told to stop only once the defaults were back, a round of it ran while they went back one at a time."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    probe = ReuLoopProbe(board, _reu_program(tmp_path), dwell=0.3, log=lambda m: None)
+    probe.setup()
+    monkeypatch.setattr(probe, "_stop", lambda: pytest.fail("the host had to stop it"))
+    got = probe.sample("430")
+    assert got.failures == 0 and not got.hung and abs(got.samples - probe.rate * 0.3) < 3, "the rounds it was given"
+    monkeypatch.undo()
+    probe.teardown()
+
+
+def test_a_reu_loop_that_races_is_relaunched_and_sampled_again(fake_station, tmp_path: Path):
+    """The program times its rounds itself: the host only sees that they were done in time."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.faults["reu_races_above"] = {"e": 435}
+    logs: list[str] = []
+    probe = ReuLoopProbe(board, _reu_program(tmp_path), dwell=0.3, log=logs.append)
+    Sweep(dbg, KNOBS["e"], probe, SearchSpec(values=(430, 440)), log=lambda m: None).run()
+    raced = [line for line in logs if "times the defaults'" in line]
+    assert raced and "440" in raced[0] and "2.0 times" in raced[0], logs
+
+
+def test_refresh_fails_a_value_where_no_transfer_runs(fake_station, tmp_path: Path):
+    """No byte is wrong then: only the REU's own status shows it."""
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    fake.faults["reu_races_above"] = {"e": 435}
+    margin = Sweep(dbg, KNOBS["e"], _refresh_probe(board, tmp_path), SearchSpec(values=(430, 440)),
+                   log=lambda m: None).run()
+    clean, skipped = margin.points
+    assert not clean.failed and skipped.failed
+    seen = skipped.measures["refresh"][0]
+    assert seen["unequal"] and not (seen["refreshed"] or seen["elsewhere"] or seen["landed"])
+    assert "did not report done and equal" in skipped.notes[0]
+
+
+def test_refresh_sweeps_a_build_that_corrupts_ram_at_its_defaults(fake_station, tmp_path: Path):
+    """Refused as a wrong Special IO, the build it exists to find was never measured."""
+    fake, board, dbg = fake_station
+    fake.special_io, fake.rw_delay, fake.refresh_band = REU, False, (400, 435)
+    margin = Sweep(dbg, KNOBS["e"], _refresh_probe(board, tmp_path), SearchSpec(values=(430, 450)),
+                   log=lambda m: None).run()
+    default, later = margin.points
+    assert default.failed and "in the page the VIC refreshes" in default.notes[0] and not later.failed
+
+
+def test_refresh_wants_an_reu_at_special_io(fake_station, tmp_path: Path):
+    fake, board, dbg = fake_station
+    with pytest.raises(SweepError) as e:
+        _refresh_probe(board, tmp_path).setup()
+    assert "no REU answered: is Special IO set to an REU" in str(e.value)
+
+
+def test_refresh_waits_longer_when_the_values_take_longer_to_set(fake_station, tmp_path: Path, monkeypatch):
+    fake, board, dbg = fake_station
+    monkeypatch.setattr("treadmill.probes.reuloop.FASTEST_HZ", 2000)    # 2 frames are over in 1 ms
+    fake.special_io = REU
+    probe = _refresh_probe(board, tmp_path)
+    probe._frames = 2
+    margin = Sweep(dbg, KNOBS["e"], probe, SearchSpec(values=(430, 450)), log=lambda m: None).run()
+    assert probe._frames > 2 and not any(p.failed for p in margin.points)
+
+
+def test_a_soak_of_refresh_counts_the_bytes_and_one_of_regread_keeps_the_wrong_values(fake_station, tmp_path: Path):
+    fake, board, dbg = fake_station
+    fake.special_io = REU
+    clean = soak(_refresh_probe(board, tmp_path), 0.8, 0.3, log=lambda m: None)
+    assert clean.clean and clean.samples % (512 + 32 * 256 + 32) == 0
+    dbg.set_knob("j", 0)
+    dbg.set_knob("e", 410)
+    bad = soak(_refresh_probe(board, tmp_path), 0.8, 0.3, log=lambda m: None)
+    assert bad.failures and "in the page the VIC refreshes" in bad.describe() and not bad.hangs
+    dbg.restore_defaults()
+    dbg.set_knob("p", 203)
+    regs = soak(_regread(board, tmp_path), 0.8, 0.3, log=lambda m: None)
+    assert set(regs.info["wrong_values"]["$DF02"]) == {"$A7"}, "the fake's $A5 reads $A7 when wrong"
+    dbg.restore_defaults()
 
 
 def test_reuloop_wants_an_reu_at_special_io(fake_station, tmp_path: Path):

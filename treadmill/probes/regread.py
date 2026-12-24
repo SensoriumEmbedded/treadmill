@@ -274,6 +274,14 @@ class RegReadProbe:
         return {"first_read": {r: f"${v:02X}" for r, v in zip(self.registers, self.first or b"")},
                 "jobs": self.jobs}
 
+    def kept(self) -> dict:
+        """What a soak keeps besides its counts: each register's wrong first
+        reads by value, since the program was last launched. The values tell
+        a read nothing answered ($FF on one machine, whatever was left on the
+        bus on another) from one answered with another register's byte."""
+        size = 512 * len(self.registers)
+        return {"wrong_values": wrong_values(bytes(size), self.board.link.read_memory(HIST, size), self.registers)}
+
 
 def wrong_values(before: bytes, after: bytes, registers: tuple[str, ...]) -> dict[str, dict[str, int]]:
     """Each register's wrong first reads between two readings of the

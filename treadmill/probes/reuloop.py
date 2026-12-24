@@ -7,6 +7,17 @@ with the defaults back in place while a DMA knob is off. It needs Special
 IO set to an REU: without one the fetch brings nothing back and every
 round counts as bad, which ``setup`` reports as that rather than as an edge.
 
+The C64 program runs nothing while the timing changes. A sweep of
+``nS_DMASetup`` with its sums held sends three values, one at a time, and
+until the last one is in, a transfer runs on a release or a latch off by the
+whole distance moved. Counting those transfers, sweeps up to 2026-12-23
+showed edges that were not the machine's, the same distance either side of
+the default (45 to 55 ns on a C64 Ultimate). So a sample tells the program
+to wait a number of frames, puts the values in meanwhile, and gives it the
+rounds to run after that. The program stops by itself after the last one,
+before the values go back, and has timed them with a CIA's timers; one
+slowed by wrong bytes or hung is stopped at the defaults.
+
 A sample whose rounds a second fall under ``STALL_SHARE`` of the setup's
 rate at the defaults stopped partway and fails as a collapse. One whose
 rounds were every one bad, or came at over ``RACING`` times that rate, is a
@@ -37,6 +48,14 @@ READY, READY_VALUE = 0xC104, 0x5A
 COUNTERS = 0xC110                 # rounds (16-bit), then bad rounds (16-bit)
 TRIGGERS = 0xC116                 # reuloop-ff00: $FF00 writes that read back wrong (16-bit)
 STARTS_A_ROUND = 2                # a round is a stash and a fetch, each started by its own $FF00 write
+HELD, HOLD = 0xC105, 0xC106       # 1 while the program waits; what it is told (0 run, 1-254 frames, 255 wait)
+QUOTA = 0xC107                    # 16 bits: the rounds it runs before it waits by itself, 0 no end
+LEFT = 0xC109                     # 32 bits: $FFFFFFFF less the cycles those rounds took
+CPU_HZ = 1e6                      # within 2.5% of a PAL and an NTSC C64
+SPARE = 1.15                      # times the dwell: how long the rounds may take
+WAIT, FRAMES, MOST_FRAMES = 255, 60, 240
+FASTEST_HZ, SLOWEST_HZ = 61, 50   # frames a second: the wait lasts between frames / one and frames / the other
+STOP_S = 3.0                      # for the round under way to end: refresh's takes about 0.1 s, more with wrong bytes
 START_S = 15.0
 CHECK_S = 1.0
 RACING = 1.5                      # rounds a second past this many times the defaults' rate: a broken loop
@@ -48,6 +67,7 @@ class ReuLoopProbe:
 
     unit = "rounds"
     bad_at_defaults = "is Special IO set to an REU?"
+    waits = True                      # its program waits while the timing changes (``HOLD``)
 
     def __init__(self, board: Board, program: Path, *, dwell: float = 10.0, sprites: bool = False,
                  drive: str = "sd", remote: str | None = None, log=print):
@@ -60,8 +80,10 @@ class ReuLoopProbe:
         self.log = log
         self.rate: float | None = None    # rounds a second at the defaults
         self._stalled = False
+        self._frames = FRAMES             # how long the program waits for the values; doubled when they take longer
+        self._waiting = False
 
-    def counters(self) -> tuple[int, int, float]:
+    def counters(self) -> tuple:
         """(good rounds, bad rounds, when they were read)."""
         b = self.board.link.read_memory(COUNTERS, 4)
         return b[0] | b[1] << 8, b[2] | b[3] << 8, time.monotonic()
@@ -81,21 +103,43 @@ class ReuLoopProbe:
                 break
         else:
             raise StartError(f"{self.name}: the C64 program never reported ready")
-        r0, e0, t0 = self.counters()
+        r0, e0, *_, t0 = self.counters()
         time.sleep(CHECK_S)
-        r1, e1, t1 = self.counters()
+        r1, e1, *_, t1 = self.counters()
         good, bad = (r1 - r0) & 0xFFFF, (e1 - e0) & 0xFFFF
         if good + bad == 0:
             raise StartError(f"{self.name}: the C64 program is not looping")
+        self._refuse(good, bad)
+        self._stalled = self._waiting = False
+        self.rate = (good + bad) / max(t1 - t0, 1e-6)
+        self.log(f"[sweep] {self.name} at the defaults: {good} {self.unit} in {CHECK_S:.0f} s"
+                 + (f", {bad} bad" if bad else ""))
+        if self.waits and not self._stop():
+            raise StartError(f"{self.name}: the C64 program does not stop between rounds")
+
+    def _refuse(self, good: int, bad: int) -> None:
+        """Ends the setup when what it counted at the defaults says the probe can't run here."""
         if bad:
             raise SweepError(f"{self.name}: {bad} of {good + bad} {self.unit} bad at the defaults: "
                              f"{self.bad_at_defaults}")
-        self._stalled = False
-        self.rate = (good + bad) / max(t1 - t0, 1e-6)
-        self.log(f"[sweep] {self.name} at the defaults: {good} {self.unit} in {CHECK_S:.0f} s")
+
+    def _stop(self) -> bool:
+        """The program told to wait and waiting: nothing runs until it is told to."""
+        link = self.board.link
+        link.write_memory(HOLD, bytes([WAIT, 0, 0]))
+        deadline = time.monotonic() + STOP_S
+        while link.read_memory(HELD, 1)[0] != 1:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+        self._waiting = True
+        return True
 
     def workload(self) -> None:
-        """What runs at the value under test while the C64 counts."""
+        """What runs at the value under test while the C64 counts; a soak calls it straight after the setup."""
+        if self._waiting:
+            self.board.link.write_memory(HOLD, bytes(3))
+            self._waiting = False
         time.sleep(self.dwell)
 
     def _relaunch(self, setting: Setting | None) -> None:
@@ -105,12 +149,41 @@ class ReuLoopProbe:
 
     def _take(self, setting: Setting | None) -> tuple[Sample, str | None]:
         """One sample, and why its loop looks broken, if it does."""
+        if not self.waits:
+            with at_defaults(setting):
+                before = self.counters()
+            self.workload()
+            with at_defaults(setting):
+                after = self.counters()
+            return self.delta(before, after), self.broken(before, after)
+        quota = min(0xFFFF, max(1, round(self.rate * self.dwell)))
+        while True:
+            with at_defaults(setting):
+                self.board.link.write_memory(HOLD, bytes([self._frames, quota & 0xFF, quota >> 8]))
+                told = time.monotonic()
+                self._waiting = False
+                *before, _ = self.counters()
+            if time.monotonic() - told < self._frames / FASTEST_HZ:
+                break                                   # the values are in, and nothing has run yet
+            if self._frames >= MOST_FRAMES:
+                raise SweepError(f"{self.name}: the timing values take over {self._frames} frames to set")
+            self._frames = min(2 * self._frames, MOST_FRAMES)
+            with at_defaults(setting):
+                if not self._stop():
+                    break
+        began = told + self._frames / SLOWEST_HZ
+        time.sleep(max(0.0, began - time.monotonic()) + SPARE * quota / self.rate)
         with at_defaults(setting):
-            before = self.counters()
-        self.workload()
-        with at_defaults(setting):
+            done = self.board.link.read_memory(HELD, 1)[0] == 1
+            stopped = done or self._stop()
             after = self.counters()
-        return self.delta(before, after), self.broken(before, after)
+            left = int.from_bytes(self.board.link.read_memory(LEFT, 4), "little")
+        self._waiting = stopped
+        if done:                                        # it stopped by itself: timed by its own count of cycles
+            after = (*after[:-1], began + (0xFFFFFFFF - left) / CPU_HZ)
+        if not stopped:                                 # hung: what it counted before that is not a sample
+            after = (*before[:2], *after[2:])
+        return self.delta((*before, began), after), self.broken((*before, began), after)
 
     def sample(self, label: str, setting: Setting | None = None) -> Sample:
         if self._stalled:
@@ -127,11 +200,15 @@ class ReuLoopProbe:
         """Why the loop looks broken rather than failing at this value: every
         round bad, or rounds far faster than at the defaults."""
         good, bad = (after[0] - before[0]) & 0xFFFF, (after[1] - before[1]) & 0xFFFF
-        seconds = after[-1] - before[-1]
         if good + bad and not good:
             return f"every one of {bad} {self.unit} bad"
-        if self.rate and seconds > 0 and (good + bad) / seconds > RACING * self.rate:
-            return (f"{(good + bad) / seconds:.0f} {self.unit} a second, {(good + bad) / seconds / self.rate:.1f} "
+        return self.racing(before, after)
+
+    def racing(self, before: tuple, after: tuple) -> str | None:
+        done = ((after[0] - before[0]) & 0xFFFF) + ((after[1] - before[1]) & 0xFFFF)
+        seconds = after[-1] - before[-1]
+        if self.rate and seconds > 0 and done / seconds > RACING * self.rate:
+            return (f"{done / seconds:.0f} {self.unit} a second, {done / seconds / self.rate:.1f} "
                     f"times the defaults' {self.rate:.0f}")
         return None
 
@@ -163,21 +240,16 @@ class ReuFf00Probe(ReuLoopProbe):
         self.name = "reuloop-ff00"
         self.remote = f"/treadmill/{self.name}.prg"
 
-    def _wrong(self) -> int:
+    def counters(self) -> tuple:
+        good, bad, at = super().counters()
         b = self.board.link.read_memory(TRIGGERS, 2)
-        return b[0] | b[1] << 8
+        return good, bad, b[0] | b[1] << 8, at
 
-    def _take(self, setting: Setting | None) -> tuple[Sample, str | None]:
-        with at_defaults(setting):
-            before, wrong_before = self.counters(), self._wrong()
-        self.workload()
-        with at_defaults(setting):
-            after, wrong_after = self.counters(), self._wrong()
-        got = self.delta(before, after)
+    def delta(self, before: tuple, after: tuple) -> Sample:
+        got = super().delta(before, after)
         rounds = ((after[0] - before[0]) & 0xFFFF) + ((after[1] - before[1]) & 0xFFFF)
-        wrong = (wrong_after - wrong_before) & 0xFFFF
+        wrong = (after[2] - before[2]) & 0xFFFF
         note = "; ".join(n for n in (got.note, f"{wrong} of {STARTS_A_ROUND * rounds} $FF00 writes read back wrong"
                                      if wrong else None) if n)
-        got = Sample(got.failures + wrong, got.samples + STARTS_A_ROUND * rounds, note or None, got.hung,
-                     {"rounds": rounds, "bad_rounds": (after[1] - before[1]) & 0xFFFF, "wrong_ff00": wrong})
-        return got, self.broken(before, after)
+        return Sample(got.failures + wrong, got.samples + STARTS_A_ROUND * rounds, note or None, got.hung,
+                      {"rounds": rounds, "bad_rounds": (after[1] - before[1]) & 0xFFFF, "wrong_ff00": wrong})

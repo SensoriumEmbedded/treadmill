@@ -22,6 +22,7 @@ from treadmill.sweeps import SweepError
 
 class CpuWatchProbe(ReuLoopProbe):
     unit = "passes"
+    waits = False                 # the DMA is z###, started once the values are in
     bad_at_defaults = "the C64's own writes go wrong with no DMA off its defaults"
 
     def __init__(self, board: Board, dbg: DebugCommands, program: Path, *, pages: int = 100, drive: str = "sd",

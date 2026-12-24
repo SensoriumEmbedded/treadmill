@@ -109,8 +109,16 @@ class C64Loop:
     breaks_ns: int | None = None      # this far outside, every round goes bad until a relaunch (BACKLOG 49)
     broken: bool = False
     wrong_ff00: float = 0.0           # reuclient.a built with FF00: $FF00 writes that read back wrong, at $C116
+    refreshed: float = 0.0            # refresh.a: bytes changed in the page the VIC refreshes, at $C116
+    landed: float = 0.0               # refresh.a: bytes a transfer wrote wrong, at $C11C
+    unequal: float = 0.0              # refresh.a: compares the REU did not report equal, at $C11F
+    began: float = 0.0                # when its last wait ended
+    pace: float = 1.0                 # times REU_ROUNDS_PER_S
+    told: int = 0                     # the wait the host last asked for, and when it ends
+    resumes: float | None = None
+    ends: float | None = None         # when it has run the rounds it was given, and waits by itself
 
-    def advance(self, now: float, reu: bool, dma_outside_ns: int, ff00_share: float = 0.0) -> None:
+    def advance(self, now: float, reu: bool, dma_outside_ns: int, ff00_share: float = 0.0, spoiled: bool = False) -> None:
         reu = reu or not self.needs_reu
         dt = max(0.0, now - self.last)
         self.last = now
@@ -120,8 +128,8 @@ class C64Loop:
             return
         if self.breaks_ns is not None and dma_outside_ns > self.breaks_ns:
             self.broken = True
-        n = dt * REU_ROUNDS_PER_S
-        share = 1.0 if not reu or self.broken else min(1.0, dma_outside_ns * IDREAD_WRONG_PER_NS)
+        n = dt * REU_ROUNDS_PER_S * self.pace
+        share = 1.0 if not reu or self.broken or spoiled else min(1.0, dma_outside_ns * IDREAD_WRONG_PER_NS)
         self.bad += n * share
         self.rounds += n * (1.0 - share)
         self.wrong_ff00 += 2 * n * ff00_share
@@ -623,12 +631,18 @@ class FakeBoard:
             self.memory[0x0F04] = 0x5A
             self.ultimax_since = time.monotonic()
             self.vic_stops, self.vic_stops_counted = None, 0
-        if "reuloop" in name or "cpuwatch" in name or "reureadback" in name:
+        self.refreshing = name == "refresh.prg"
+        if self.refreshing:
+            code = self.files.get(path, b"")[2:]
+            self.memory[0x0801:0x0801 + len(code)] = code
+        if "reuloop" in name or "cpuwatch" in name or "reureadback" in name or self.refreshing:
             self.c64loop = C64Loop(time.monotonic(), needs_reu="cpuwatch" not in name,
                                    collapse_ns=self.faults.get("reu_collapse_ns"),
                                    breaks_ns=self.faults.get("reu_breaks_ns"))
             self.memory[0xC104] = 0x5A
+            self.memory[0xC105:0xC10E] = bytes(8) + bytes([0 if self.serves("REU") else 255])
             self.c64loop_ff00 = "ff00" in name
+            self.loop_waits = "reuloop" in name or self.refreshing
         if name.startswith("regread"):
             self.reghammer = RegHammer(time.monotonic(), self.serves("REU"),
                                        late_share=self.faults.get("reg_late_share", 0.9))
@@ -657,6 +671,15 @@ class FakeBoard:
     letters: list[str] = field(default_factory=list) # every letter command received
     # DbgDoubleSample: the value under which each knob's first read counts as early, and the last 'tq'
     dbl_edges: dict = field(default_factory=lambda: {"r": 105, "p": 125, "v": 195})
+    # R/W low this long after Phi2 falls corrupts the page the VIC refreshes (refresh.a's count), the band
+    # measured on the C64 #14 in NTSC. ``rw_delay`` False: firmware without nS_DMARWDelay, whose R/W goes
+    # low at nS_DMASetup.
+    refresh_band: tuple = (400, 425)
+    rw_delay: bool = True
+    rw_late: int = 230                # refresh.a: nS_DMARWDelay past this and the DMA's own writes do not land
+    refreshing: bool = False          # the REU client running is refresh.a
+    loop_waits: bool = False          # it waits between rounds when told to: refresh.a and reuclient.a
+    set_while_running: int = 0        # knobs set one at a time while its transfers ran
     ff00_edge: int = 0                # nS_DMAAssert under this spoils the $FF00 write that starts a transfer
     c64loop_ff00: bool = False        # the REU client running is the one built with FF00
     dbl_since: float = field(default_factory=time.monotonic)
@@ -1017,6 +1040,65 @@ class FakeBoard:
         """How far, in ns, the DMA knobs lie outside their windows; 0 inside all."""
         return max(0, *(max(lo - self.knobs[k], self.knobs[k] - hi) for k, (lo, hi) in self.dma_windows.items()))
 
+    def loop_now(self) -> float:
+        """The time refresh.a or reuclient.a has counted to: now, or, while it
+        waits between rounds, when it stopped. The host writes its wait at
+        $C106 and the rounds to run after it at $C107; past those the
+        program writes $FF at $C106 itself, and what its cycle count had left
+        at $C109. Past faults["reu_races_above"], {letter: value}, the loop
+        runs at twice its rate until it is launched again."""
+        loop, asked, now = self.c64loop, self.memory[0xC106], time.monotonic()
+        if asked != loop.told:
+            if asked == 255:
+                self._timed(loop, now)
+            loop.told, loop.ends = asked, None
+            loop.resumes = None if not asked else now + (asked / 60 if asked < 255 else 1e9)
+        until = now
+        if loop.resumes is not None and now >= loop.resumes:
+            quota = self.memory[0xC107] | self.memory[0xC108] << 8
+            if any(self.knobs[k] > v for k, v in (self.faults.get("reu_races_above") or {}).items()):
+                loop.pace = 2.0
+            loop.ends = loop.resumes + quota / (REU_ROUNDS_PER_S * loop.pace) if quota else None
+            loop.began = loop.resumes
+            loop.last, loop.resumes, loop.told = loop.resumes, None, 0
+            self.memory[0xC106] = 0
+        if loop.ends is not None and now >= loop.ends:
+            self._timed(loop, loop.ends)
+            until, loop.ends, loop.told, loop.resumes = loop.ends, None, 255, now + 1e9
+            self.memory[0xC106] = 255
+            self.memory[0xC107:0xC109] = bytes(2)
+        elif loop.resumes is not None:
+            until = loop.last
+        self.memory[0xC105] = loop.resumes is not None
+        return until
+
+    def _timed(self, loop: C64Loop, at: float) -> None:
+        self.memory[0xC109:0xC10D] = (0xFFFFFFFF - int(1e6 * (at - loop.began)) & 0xFFFFFFFF).to_bytes(4, "little")
+
+    def advance_refresh(self, now: float) -> bool:
+        """refresh.a's counts up to now: ten wrong bytes a second while R/W
+        goes low inside ``refresh_band``, and ten while a write's R/W or its
+        address comes too late to land; whether there were any, since every
+        round then has some and is bad. With faults["refresh_corrupts"] the
+        first such write hits the program too. A loop that races runs no
+        transfer: its 32 compares a round are never reported equal, and
+        nothing else shows it."""
+        dt = max(0.0, now - self.c64loop.last)
+        low = self.knobs["e"] + (self.knobs["j"] if self.rw_delay else 0)
+        lo, hi = self.refresh_band
+        hit = lo <= low <= hi
+        self.c64loop.refreshed += 10 * dt if hit else 0
+        if self.dma_outside() or self.rw_delay and self.knobs["j"] > self.rw_late:
+            self.c64loop.landed += 10 * dt
+            hit = True
+        if hit and self.faults.get("refresh_corrupts"):
+            self.memory[0x0900] ^= 0xFF
+            self.faults["refresh_corrupts"] = False
+        if self.c64loop.pace > 1 or not self.serves("REU"):
+            self.c64loop.unequal += 32 * dt * REU_ROUNDS_PER_S * self.c64loop.pace
+            hit = True
+        return hit
+
     def _z_report(self, pages: int) -> str:
         """z###'s serial report (StatusFunctions.c TestDMAPattern): the
         control pattern stays clean, the other four go wrong outside the
@@ -1061,8 +1143,11 @@ class FakeBoard:
             self.idread.advance(time.monotonic(), self.outside("rom"), self.outside("io"), 0.3 if slow else 1.0)
         if self.c64loop is not None:
             early = self.c64loop_ff00 and self.knobs["a"] < self.ff00_edge
-            self.c64loop.advance(time.monotonic(), self.serves("REU"), self.dma_outside(),
-                                 DBL_SHARE if early else 0.0)
+            now = self.loop_now() if self.loop_waits else time.monotonic()
+            spoiled = self.refreshing and self.advance_refresh(now)
+            self.c64loop.advance(now, self.serves("REU"), self.dma_outside(), DBL_SHARE if early else 0.0, spoiled)
+            if self.loop_waits and self.c64loop.resumes is not None:
+                self.c64loop.last = time.monotonic()
         if self.reghammer is not None:
             self.reghammer.advance(self.until(self.reghammer), self.outside(self.reghammer.path))
         if self.menuread is not None:
@@ -1157,6 +1242,8 @@ class FakeBoard:
                 digits = end.read(TIMING_KNOBS[sub], WAIT_S).decode("latin-1")
                 self.knobs[sub] = int(digits)
                 self.letters.append(f"t{sub}{digits}")
+                if self.loop_waits and self.c64loop is not None and self.c64loop.resumes is None:
+                    self.set_while_running += 1
                 below = (self.faults.get("minimal_leaves_below") or {}).get(sub)
                 if self.image == "minimal" and below is not None and self.knobs[sub] < below:
                     self.leave_minimal()
@@ -1245,7 +1332,8 @@ class FakeBoard:
         thirteen and, on a TR+ build, the Kernal Replace two."""
         if self.image == "minimal":
             return {k.letter for k in KNOBS.values() if "minimal" in k.images}
-        return {k.letter for k in KNOBS.values() if self.dma or not k.tr_plus_only}
+        return {k.letter for k in KNOBS.values()
+                if (self.dma or not k.tr_plus_only) and (self.rw_delay or k.letter != "j")}
 
     def restore_knobs(self) -> None:
         """'td': the knobs to the defaults for the standard the banner shows.
@@ -1275,7 +1363,8 @@ class FakeBoard:
                 f"\t nS_DMAAssert {k['a']:03d} (ta###)\n"
                 f"\t nS_DMABAWait {k['b']:03d} (tb###)\n"
                 f"\t nS_DMASetup  {k['e']:03d} (te###)\n"
-                f"\t nS_DMADataHold  {k['w']:03d} (tw###)\n"
+                + (f"\t nS_DMARWDelay   {k['j']:03d} (tj###)\n" if self.rw_delay else "")
+                + f"\t nS_DMADataHold  {k['w']:03d} (tw###)\n"
                 f"\t nS_DMADataSetup {k['y']:03d} (ty###)\n"
                 f"\t Cyc_KernProp  {k['k']:02d} (tk##)\n"
                 + (f"\t KSenseMode    {k['x']}, in effect {self._ksense_in_effect()} (tx#: 0 Skoe, 2 DMA, 9 auto)\n"
@@ -1392,6 +1481,9 @@ class FakeBoard:
         if self.c64loop is not None:
             self.memory[0xC110:0xC114] = self.c64loop.bytes()
             self.memory[0xC116:0xC118] = (int(self.c64loop.wrong_ff00) & 0xFFFF).to_bytes(2, "little")
+            if self.refreshing:
+                self.memory[0xC116:0xC122] = b"".join(int(n).to_bytes(3, "little") for n in (
+                    self.c64loop.refreshed, 0, self.c64loop.landed, self.c64loop.unequal))
         if self.reghammer is not None:
             self.memory[0xC110:0xC147] = self.reghammer.bytes()
             self.memory[0xFE] = self.reghammer.pass_byte()

@@ -10,8 +10,16 @@
 ; that comes too soon (nS_DMAAssert) can spoil it. Each transfer writes a new
 ; value, reads it back with the Kernal switched out and counts the wrong ones.
 ;
-; The FF00 build is this suite's own. The rest is copied from TeensyROM's
-; tools/bench/reuclient.a so the probe stays the same
+; Between rounds the program looks at "hold": while the host has it at $FF it runs
+; nothing, and at 1-254 it waits that many frames and goes on. The host moves the
+; timing under test one value at a time, and no transfer may run on a half-made set.
+; "quota", when it isn't 0, is how many more rounds to run: after the last one the
+; program sets "hold" to $FF itself, so it has stopped before the host puts the
+; timing back. CIA1's timers count the cycles from the end of a wait to the start
+; of the next, and "left" is what they had left of $FFFFFFFF.
+;
+; The FF00 build and the wait are this suite's own. The rest is copied from
+; TeensyROM's tools/bench/reuclient.a so the probe stays the same
 ; whatever firmware is under test. MIT License, Copyright (c) 2023 Travis Smith.
 * = $0801
 !word next, 10
@@ -21,6 +29,10 @@
 next !word 0
 
 ready  = $c104          ; $5A once set up
+held   = $c105          ; 1 while it waits
+hold   = $c106          ; the host's: 0 run, 1-254 frames to wait, $ff wait until it changes
+quota  = $c107          ; 16 bits, the host's: rounds to run before it waits by itself; 0 no end
+left   = $c109          ; 32 bits: $FFFFFFFF less the cycles its last run of rounds took
 rounds = $c110          ; 16 bits
 errors = $c112          ; 16 bits
 seed   = $c114
@@ -55,6 +67,10 @@ fetch    = $91          ; execute now, REU to C64
         sta errors
         sta errors+1
         sta seed
+        sta held
+        sta hold
+        sta quota
+        sta quota+1
         lda #<nmi
         sta $0318
         lda #>nmi
@@ -91,7 +107,51 @@ fetch    = $91          ; execute now, REU to C64
         lda #$5a
         sta ready
 
-loop    inc seed
+loop    lda hold
+        beq run
+        lda #0
+        sta $dc0e
+        ldx #3
+-       lda $dc04,x
+        sta left,x
+        dex
+        bpl -
+        lda #1
+        sta held
+frame   bit $d011
+        bpl frame
+-       bit $d011
+        bmi -
+        lda hold
+        beq +
+        cmp #$ff
+        beq frame
+        dec hold
+        bne frame
++       lda #0
+        sta held
+        sta $dc0e
+        lda #$ff
+        sta $dc04
+        sta $dc05
+        sta $dc06
+        sta $dc07
+        lda #$51                ; B counts A's underflows
+        sta $dc0f
+        lda #$11
+        sta $dc0e
+run     lda quota
+        ora quota+1
+        beq go                  ; no end
+        lda quota
+        bne +
+        dec quota+1
++       dec quota
+        lda quota
+        ora quota+1
+        bne go
+        dec hold                ; 0 to $ff: this round is the last
+go      inc seed
         ldx #0
 -       txa
         eor seed
@@ -111,13 +171,13 @@ loop    inc seed
         inx
         bne -
         inc rounds
-        bne loop
+        bne +
         inc rounds+1
-        jmp loop
++       jmp loop
 bad     inc errors
-        bne loop
+        bne +
         inc errors+1
-        jmp loop
++       jmp loop
 
 ; A = C64 page, Y = command. 256 bytes at REU address 0; every register is
 ; written each time, since a transfer leaves them advanced.

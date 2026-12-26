@@ -2,11 +2,17 @@
 ; Replace? IRQs off, no sprites and the screen blanked, so BA never goes low: a release that
 ; KernalCheck keeps from isrPHI2 then never comes (TeensyROM issue #160). The loop counts its
 ; rounds at $C110, 24 bits, and writes $D418 once a round, the store a locked slice waits for.
+; The slice halts the CPU on the operand of the LDA after that store, so that byte is the first
+; read once /DMA is released: one that is not MARK counts at $C113, 16 bits, the last at $C115.
+; With a jump there instead, the program stopped and nothing showed why (a C128, 2026-12-26).
 ; It reads one KERNAL byte first, so the TeensyROM knows the KERNAL is banked in and would
 ; serve what it takes for a read of it. $5A at $C104 once running.
 
 ready  = $c104
 rounds = $c110
+wrong  = $c113
+bad    = $c115
+MARK   = $a5
 
 * = $0801
 !word next, 10
@@ -29,6 +35,9 @@ next !word 0
         sta rounds
         sta rounds + 1
         sta rounds + 2
+        sta wrong
+        sta wrong + 1
+        sta bad
         lda $e000
         lda #$5a
         sta ready
@@ -39,4 +48,11 @@ loop    inc rounds
         inc rounds + 2
 +       lda #0
         sta $d418
+        lda #MARK
+        cmp #MARK
+        beq loop
+        sta bad
+        inc wrong
+        bne loop
+        inc wrong + 1
         jmp loop

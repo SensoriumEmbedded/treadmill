@@ -261,6 +261,12 @@ def _rounds(link) -> int:
     return int.from_bytes(link.read_memory(COUNTERS, 3), "little")
 
 
+def _wrong_reads(link) -> tuple[int, str]:
+    """krhold's first reads after a slice that came wrong, and the last such byte."""
+    data = link.read_memory(COUNTERS + 3, 3)
+    return _u16(data, 0), f"${data[2]:02X}"
+
+
 def _start_hold(board, prg: bytes) -> float:
     """krhold launched; its rounds a second."""
     ready = _launch(board, prg, "krhold")
@@ -312,7 +318,8 @@ def test_slices_locked_to_a_sample_store_leave_the_c64_running(io, at_menu, sd_c
     link = board.link
     link.push_file(_own_kernal(link), IMAGE, "sd")
     settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
-    row = {"jobs": 0, "wrong_bytes": 0, "ran_share": [], "stopped_by_job": None, "code_changed": [], "refused": None}
+    row = {"jobs": 0, "wrong_bytes": 0, "ran_share": [], "stopped_by_job": None, "wrong_reads": None,
+           "last_wrong": None, "code_changed": [], "refused": None}
     with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(io):
         try:
             rate = _start_hold(board, prg)
@@ -331,6 +338,7 @@ def test_slices_locked_to_a_sample_store_leave_the_c64_running(io, at_menu, sd_c
                 if share < STOPPED_SHARE:            # the slices of a stopped C64 start unlocked and say nothing more
                     row["stopped_by_job"] = n + 1
                     break
+            row["wrong_reads"], row["last_wrong"] = _wrong_reads(link)
             row["code_changed"] = _code_changed(link, prg)
         except LinkError as e:
             row["refused"] = str(e)
@@ -342,5 +350,8 @@ def test_slices_locked_to_a_sample_store_leave_the_c64_running(io, at_menu, sd_c
     assert not row["refused"], f"after {row['jobs']} sliced writes the board said {row['refused']}"
     assert row["stopped_by_job"] is None, (
         f"the C64 stopped by sliced write {row['stopped_by_job']}: it ran {row['ran_share'][-5:]} of the time")
+    assert not row["wrong_reads"], (
+        f"the C64's first read after a slice came wrong {row['wrong_reads']} times in {row['jobs']} sliced writes, "
+        f"last as {row['last_wrong']}")
     assert not (row["wrong_bytes"] or row["code_changed"]), (
         f"{row['wrong_bytes']} bytes written wrong, code changed: {', '.join(row['code_changed'][:4]) or 'none'}")

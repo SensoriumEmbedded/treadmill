@@ -655,6 +655,7 @@ class FakeBoard:
             prg = self.files.get(path, b"")
             self.memory[0x0801:0x0801 + len(prg) - 2] = prg[2:]
             self.memory[0xC104] = 0x5A
+            self.memory[0xC110:0xC116] = bytes(6)
             self.krhold = KrHold(time.monotonic())
         self.lander = name == "jupiter lander"
         self.game = name.startswith("game") or self.lander

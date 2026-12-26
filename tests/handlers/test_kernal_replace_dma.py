@@ -21,6 +21,12 @@ about three DMA starts in four cost a write in the first two homes on main at
 The second runs what the issue ran: the KERNAL's scroll routine in a loop,
 which a lost write crashes within thousands of starts.
 
+The third is the control: the same loops with Special IO None. On the C64 #14
+(NTSC, 2026-12-26) the issue's patch ended the lost writes, and single bits of
+the C64's RAM still changed, in the $C000 loop too. Whether host DMA does that
+with Kernal Replace off says whose fault it is. Each loop's code is compared
+with the file, and the scroll's screen with what it writes, byte by byte.
+
 The Kernal Replace file is the machine's own KERNAL, with the loop over its
 longest run of filler for the first test. That file and Special IO are put
 back after. Needs a TR+; a C64 uses the Skoe HIRAM sense and a C128 the DMA
@@ -31,7 +37,7 @@ import time
 
 import pytest
 
-from treadmill.c64.settings import KERNAL_REPLACE, Settings
+from treadmill.c64.settings import KERNAL_REPLACE, SPECIAL_IO, Settings
 from treadmill.fixtures.sdcard import FIXTURE_ROOT
 from treadmill.link import LinkError
 from treadmill.probes.krread import KERNAL, KERNAL_SIZE, probe_kernal
@@ -46,6 +52,7 @@ COUNTERS = 0xC110
 LOOP_LEN = 0x0813                        # krwrites.a: the loop's length, then the loop
 HOMES = ((2, "$C000"), (0, "the served KERNAL"), (1, "the RAM under the KERNAL"))
 ACCESSES = 2000                          # each home; the unpatched firmware is wrong within the first few
+CONTROL_ACCESSES = 20000                 # at $C000, on and off: #14 changed 0 and 2 code bytes in 2,000
 SCROLL_ACCESSES = 20000                  # the issue's runs crashed after 1,800 to 16,600
 SCROLL_BATCH = 500
 START_S = 4.0                            # the launch, with no DMA until the program runs: it could break the boot
@@ -95,7 +102,7 @@ def _count_lost_writes(board, prg: bytes, home: int) -> dict:
     ready = _launch(board, prg, f"krwrites{home}")
     assert ready != UNSERVED, "Kernal Replace is not serving the test's KERNAL: its loop is not at the marked address"
     assert ready == RUNNING, f"krwrites did not start: ${ready:02X} at ${READY:04X}"
-    accesses = ACCESSES // 20 if fake_requested() else ACCESSES
+    accesses = 100 if fake_requested() else CONTROL_ACCESSES if home == 2 else ACCESSES
     before = link.read_memory(COUNTERS, 6)
     t0 = time.monotonic()
     readback = _host_dma(link, accesses)
@@ -104,6 +111,7 @@ def _count_lost_writes(board, prg: bytes, home: int) -> dict:
     time.sleep(MOVE_S)
     later = link.read_memory(COUNTERS, 6)
     code = link.read_memory(0x0801, len(prg) - 2)
+    again = link.read_memory(0x0801, len(prg) - 2)
     return {"accesses": accesses, "seconds": round(seconds, 1),
             "wrong_rounds": (_u16(after, 2) - _u16(before, 2)) & 0xFFFF,
             "last_unequal_pair": after[4:6].hex(" "),
@@ -111,7 +119,36 @@ def _count_lost_writes(board, prg: bytes, home: int) -> dict:
             "running": _u16(later, 0) != _u16(after, 0),
             "readback_wrong": readback,
             "code_changed": [f"${0x0801 + i:04X} {a:02X}->{b:02X}"
-                             for i, (a, b) in enumerate(zip(prg[2:], code)) if a != b]}
+                             for i, (a, b) in enumerate(zip(prg[2:], code)) if a != b],
+            "second_read_same": again == code}
+
+
+def _loop_faults(seen: dict) -> list[str]:
+    faults = []
+    for name, row in seen.items():
+        if row["wrong_rounds"]:
+            faults.append(f"in {name}, {row['wrong_rounds']} rounds went wrong in {row['accesses']} host DMA accesses")
+        if not (row["running"] and row["rounds"]):
+            faults.append(f"in {name}, the program stopped")
+        if row["readback_wrong"]:
+            faults.append(f"in {name}, {row['readback_wrong']} host reads did not give back the byte written")
+        if row["code_changed"]:
+            faults.append(f"in {name}, the program's own code changed: {', '.join(row['code_changed'][:4])}")
+    return faults
+
+
+def _loops(board, prgs: dict, homes, artifacts, report: str) -> list[str]:
+    """Each home's loop beside the host's DMA, the counts in ``report``; what went wrong."""
+    seen = {}
+    try:
+        for home, name in homes:
+            seen[name] = _count_lost_writes(board, prgs[home], home)
+            print(f"[krwrites] the loop in {name}: {seen[name]}")
+    finally:
+        (artifacts / report).write_text(json.dumps(seen, indent=2), encoding="utf-8")
+        board.reset()
+        board.wait_for_menu()
+    return _loop_faults(seen)
 
 
 @pytest.mark.duration(3)
@@ -129,68 +166,70 @@ def test_host_dma_costs_the_cpu_no_write_under_kernal_replace(at_menu, sd_card, 
     image[mark - KERNAL:mark - KERNAL + len(loop)] = loop
     board.link.push_file(bytes(image), IMAGE, "sd")
 
-    settings, seen = Settings(screen, keys, log=print), {}
+    settings = Settings(screen, keys, log=print)
     with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
-        try:
-            for home, name in HOMES:
-                seen[name] = _count_lost_writes(board, prgs[home], home)
-                print(f"[krwrites] the loop in {name}: {seen[name]}")
-        finally:
-            (artifacts / "krwrites.json").write_text(json.dumps(seen, indent=2), encoding="utf-8")
-            board.reset()
-            board.wait_for_menu()
-
-    faults = []
-    for name, row in seen.items():
-        if row["wrong_rounds"]:
-            faults.append(f"in {name}, {row['wrong_rounds']} rounds went wrong in {row['accesses']} host DMA accesses")
-        if not (row["running"] and row["rounds"]):
-            faults.append(f"in {name}, the program stopped")
-        if row["readback_wrong"]:
-            faults.append(f"in {name}, {row['readback_wrong']} host reads did not give back the byte written")
-        if row["code_changed"]:
-            faults.append(f"in {name}, the program's own code changed: {', '.join(row['code_changed'][:4])}")
+        faults = _loops(board, prgs, HOMES, artifacts, "krwrites.json")
     assert not faults, "; ".join(faults)
 
 
-def _scroll_state(link) -> tuple[int, list[int]]:
-    """The rounds so far, and the rows that do not hold what krscroll writes."""
+def _scroll_state(link) -> tuple[int, list[str]]:
+    """The rounds so far, and the screen's bytes that are not what krscroll writes."""
     rounds = _u16(link.read_memory(COUNTERS, 2), 0)
     rows = link.read_memory(SCREEN, SCROLLED_ROWS * COLUMNS)
-    want = bytes(range(COLUMNS))
-    return rounds, [r for r in range(SCROLLED_ROWS) if rows[r * COLUMNS:(r + 1) * COLUMNS] != want]
+    return rounds, [f"row {i // COLUMNS} column {i % COLUMNS} {i % COLUMNS:02X}->{b:02X}"
+                    for i, b in enumerate(rows) if b != i % COLUMNS]
+
+
+def _scroll(board, prg: bytes, artifacts, report: str) -> str | None:
+    """krscroll beside the host's DMA until it goes wrong, or SCROLL_ACCESSES;
+    what went wrong, the counts in ``report``."""
+    link = board.link
+    total = SCROLL_BATCH if fake_requested() else SCROLL_ACCESSES
+    row = {"accesses": 0, "seconds": 0.0, "stopped": False, "wrong_before": [], "wrong_bytes": [], "refused": None}
+    try:
+        ready = _launch(board, prg, "krscroll")
+        assert ready == RUNNING, f"krscroll did not start: ${ready:02X} at ${READY:04X}"
+        last, row["wrong_before"] = _scroll_state(link)
+        t0 = time.monotonic()
+        while row["accesses"] < total and not (row["stopped"] or row["wrong_bytes"]):
+            _host_dma(link, SCROLL_BATCH)
+            row["accesses"] += SCROLL_BATCH
+            rounds, row["wrong_bytes"] = _scroll_state(link)
+            row["stopped"], last = rounds == last, rounds
+            row["seconds"] = round(time.monotonic() - t0, 1)
+    except LinkError as e:                          # a crashed C64 can also stop answering
+        row["refused"] = str(e)
+    finally:
+        print(f"[krscroll] {row}")
+        (artifacts / report).write_text(json.dumps(row, indent=2), encoding="utf-8")
+        board.reset()
+        board.wait_for_menu()
+    wrong = row["wrong_bytes"]
+    why = (f"the board said {row['refused']}" if row["refused"] else "it stopped" if row["stopped"]
+           else f"{len(wrong)} screen bytes changed: {', '.join(wrong[:4])}" if wrong else None)
+    return why and f"the scroll loop went wrong within {row['accesses']} host DMA accesses: {why}"
 
 
 @pytest.mark.duration(3)
 def test_the_kernal_s_scroll_survives_host_dma_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
                                                                     artifacts):
     board = at_menu
-    link = board.link
-    link.push_file(_own_kernal(link), IMAGE, "sd")
-    prg = programs("krscroll").read_bytes()
+    board.link.push_file(_own_kernal(board.link), IMAGE, "sd")
     settings = Settings(screen, keys, log=print)
-    total = SCROLL_BATCH if fake_requested() else SCROLL_ACCESSES
-    done, stopped, bad_rows, refused = 0, False, [], None
     with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
-        try:
-            ready = _launch(board, prg, "krscroll")
-            assert ready == RUNNING, f"krscroll did not start: ${ready:02X} at ${READY:04X}"
-            last, _ = _scroll_state(link)
-            t0 = time.monotonic()
-            while done < total and not (stopped or bad_rows):
-                _host_dma(link, SCROLL_BATCH)
-                done += SCROLL_BATCH
-                rounds, bad_rows = _scroll_state(link)
-                stopped, last = rounds == last, rounds
-        except LinkError as e:                          # a crashed C64 can also stop answering
-            refused = str(e)
-        finally:
-            board.reset()
-            board.wait_for_menu()
-    row = {"accesses": done, "seconds": round(time.monotonic() - t0, 1) if done else 0, "stopped": stopped,
-           "bad_rows": bad_rows, "refused": refused}
-    print(f"[krscroll] {row}")
-    (artifacts / "krscroll.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
-    assert not (stopped or bad_rows or refused), (
-        f"the scroll loop went wrong within {done} host DMA accesses: "
-        + (f"the board said {refused}" if refused else "it stopped" if stopped else f"screen rows {bad_rows} changed"))
+        fault = _scroll(board, programs("krscroll").read_bytes(), artifacts, "krscroll.json")
+    assert not fault, fault
+
+
+@pytest.mark.duration(3)
+def test_host_dma_changes_nothing_with_kernal_replace_off(at_menu, sd_card, screen, keys, programs, artifacts):
+    """The control: the same loops, but for the served KERNAL's, and the scroll."""
+    board = at_menu
+    _, marked = probe_kernal(_own_kernal(board.link))
+    homes = [(home, name) for home, name in HOMES if home]
+    prgs = {home: programs("krwrites", MARK=marked["MARK"], HOME=home).read_bytes() for home, _ in homes}
+    with Settings(screen, keys, log=print).special_io(SPECIAL_IO[0]):
+        faults = _loops(board, prgs, homes, artifacts, "krwrites-off.json")
+        faults.append(_scroll(board, programs("krscroll").read_bytes(), artifacts, "krscroll-off.json"))
+    faults = [f for f in faults if f]
+    assert not faults, "; ".join(faults)

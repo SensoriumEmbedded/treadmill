@@ -750,7 +750,8 @@ class FakeBoard:
         faults["kr_lost_writes"]: what the host's DMA costs a program whose
         reads Kernal Replace takes."""
         self.memory[0x0801:0x0801 + len(prg) - 2] = prg[2:]
-        scroll, losing = name.startswith("krscroll"), bool(self.faults.get("kr_lost_writes"))
+        scroll = name.startswith("krscroll")
+        losing = bool(self.faults.get("kr_lost_writes")) and self.special_io == "Kernal Replace"
         if scroll:
             self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = bytes(range(SCREEN_COLUMNS)) * 25
         else:

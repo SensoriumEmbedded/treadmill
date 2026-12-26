@@ -127,7 +127,7 @@ def _reports(lab: Path, name: str) -> dict:  # noqa: F811
 def test_the_kernal_replace_dma_tests_pass_when_no_write_is_lost(pytester: pytest.Pytester, lab: Path):  # noqa: F811
     result = _run(pytester, lab, "-k", "kernal_replace_dma")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("passed", 0) == 2 and not outcomes.get("failed") and not outcomes.get("errors"), \
+    assert outcomes.get("passed", 0) == 3 and not outcomes.get("failed") and not outcomes.get("errors"), \
         result.stdout.str()
     rows = _reports(lab, "krwrites.json")
     assert len(rows) == 3 and all(r["running"] and r["rounds"] and not r["wrong_rounds"] for r in rows.values()), rows
@@ -136,7 +136,8 @@ def test_the_kernal_replace_dma_tests_pass_when_no_write_is_lost(pytester: pytes
 def test_the_kernal_replace_dma_tests_fail_on_firmware_that_loses_writes(
         pytester: pytest.Pytester, lab: Path, monkeypatch):  # noqa: F811
     """TeensyROM issue #160's firmware: the loops whose reads Kernal Replace
-    takes go wrong, the control at $C000 does not, and the scroll stops."""
+    takes go wrong, the control at $C000 does not, and the scroll stops; with
+    Kernal Replace off nothing does."""
     was = FakeBoard._krwrites
 
     def losing(self, name, prg):
@@ -145,7 +146,8 @@ def test_the_kernal_replace_dma_tests_fail_on_firmware_that_loses_writes(
     monkeypatch.setattr(FakeBoard, "_krwrites", losing)
     result = _run(pytester, lab, "-k", "kernal_replace_dma")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("failed", 0) == 2 and not outcomes.get("errors"), result.stdout.str()
+    assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 1 and not outcomes.get("errors"), \
+        result.stdout.str()
     rows = _reports(lab, "krwrites.json")
     assert [bool(r["wrong_rounds"]) for r in rows.values()] == [False, True, True], rows
-    assert _reports(lab, "krscroll.json")["stopped"]
+    assert _reports(lab, "krscroll.json")["stopped"] and not _reports(lab, "krscroll-off.json")["stopped"]

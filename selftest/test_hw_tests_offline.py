@@ -127,7 +127,7 @@ def _reports(lab: Path, name: str) -> dict:  # noqa: F811
 def test_the_kernal_replace_dma_tests_pass_when_no_write_is_lost(pytester: pytest.Pytester, lab: Path):  # noqa: F811
     result = _run(pytester, lab, "-k", "kernal_replace_dma")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("passed", 0) == 5 and not outcomes.get("failed") and not outcomes.get("errors"), \
+    assert outcomes.get("passed", 0) == 7 and not outcomes.get("failed") and not outcomes.get("errors"), \
         result.stdout.str()
     rows = _reports(lab, "krwrites.json")
     assert len(rows) == 3 and all(r["running"] and r["rounds"] and not r["wrong_rounds"] for r in rows.values()), rows
@@ -146,7 +146,7 @@ def test_the_kernal_replace_dma_tests_fail_on_firmware_that_loses_writes(
     monkeypatch.setattr(FakeBoard, "_krwrites", losing)
     result = _run(pytester, lab, "-k", "kernal_replace_dma")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 3 and not outcomes.get("errors"), \
+    assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 5 and not outcomes.get("errors"), \
         result.stdout.str()
     rows = _reports(lab, "krwrites.json")
     assert [bool(r["wrong_rounds"]) for r in rows.values()] == [False, True, True], rows
@@ -161,7 +161,7 @@ def test_the_kernal_replace_release_tests_fail_when_a_hold_stays_on(pytester: py
         self.faults["kr_release_stuck"] = True
         was(self, path)
     monkeypatch.setattr(FakeBoard, "run", stuck)
-    result = _run(pytester, lab, "-k", "after_the_resume or locked_to_a_sample_store_end")
+    result = _run(pytester, lab, "-k", "after_the_resume or locked_to_a_sample_store")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("failed", 0) == 2 and not outcomes.get("errors"), result.stdout.str()
-    assert _reports(lab, "krpause.json")["refused"] is None and "timed out" in _reports(lab, "krslices.json")["refused"]
+    assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 2 and not outcomes.get("errors"), \
+        result.stdout.str()                          # the two with Kernal Replace off pass

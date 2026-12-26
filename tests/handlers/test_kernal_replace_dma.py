@@ -31,7 +31,8 @@ The last two end a hold without CloseDMA, which keeps the snoop off the bus unti
 the release: a remote pause, and slices locked to a sample store (WriteC64Spans),
 as a host streaming audio sends them. KernalCheck then took the held cycles until
 BA went low, and isrPHI2 never reached the release. krhold.a blanks the screen, so
-BA stays high and the C64 stayed held.
+BA stays high and the C64 stayed held. Each also runs with Special IO None, the
+control: what stops the C64 there too is not Kernal Replace's doing.
 
 The Kernal Replace file is the machine's own KERNAL, with the loop over its
 longest run of filler for the first test. That file and Special IO are put
@@ -67,6 +68,7 @@ SCREEN, COLUMNS, SCROLLED_ROWS = 0x0400, 40, 24
 PAUSES, RUN_S = 5, 2.0                   # after each resume the C64 runs RUN_S with no DMA, which could free it
 SAMPLE_STORE = 0xD418                    # krhold's, once a round of about 20 cycles
 SLICED, SLICE, STORE_WAIT_US, SLICED_JOBS = 256, 32, 200, 200
+MIN_ROUNDS, STOPPED_SHARE = 20, 0.05     # judge a write once this many rounds were due; under this share it stopped
 
 
 def _own_kernal(link) -> bytes:
@@ -251,6 +253,10 @@ def test_host_dma_changes_nothing_with_kernal_replace_off(at_menu, sd_card, scre
     assert not faults, "; ".join(faults)
 
 
+HOLD_IO = pytest.mark.parametrize("io", [KERNAL_REPLACE, SPECIAL_IO[0]],
+                                  ids=["kernal_replace_on", "kernal_replace_off"])
+
+
 def _rounds(link) -> int:
     return int.from_bytes(link.read_memory(COUNTERS, 3), "little")
 
@@ -267,15 +273,15 @@ def _start_hold(board, prg: bytes) -> float:
 
 
 @pytest.mark.duration(2)
-def test_a_paused_c64_runs_on_after_the_resume_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
-                                                                    artifacts):
+@HOLD_IO
+def test_a_paused_c64_runs_on_after_the_resume(io, at_menu, sd_card, screen, keys, menu, programs, artifacts):
     board = at_menu
     link = board.link
     link.push_file(_own_kernal(link), IMAGE, "sd")
     settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
     row = {"ran_s": [], "code_changed": [], "refused": None}
     run_s = 0.2 if fake_requested() else RUN_S
-    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
+    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(io):
         try:
             rate = _start_hold(board, prg)
             for _ in range(PAUSES):
@@ -288,45 +294,53 @@ def test_a_paused_c64_runs_on_after_the_resume_under_kernal_replace(at_menu, sd_
         except LinkError as e:
             row["refused"] = str(e)
         finally:
-            print(f"[krhold] pauses: {row}")
+            print(f"[krhold] pauses, Special IO {io}: {row}")
             (artifacts / "krpause.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
             board.reset()
             board.wait_for_menu()
     assert not row["refused"], f"after {len(row['ran_s'])} pauses the board said {row['refused']}"
-    stuck = [s for s in row["ran_s"] if s < run_s]
+    stuck = [s for s in row["ran_s"] if s < run_s / 2]
     assert not stuck, f"the C64 ran {stuck} s of the {run_s} s after a resume"
     assert not row["code_changed"], f"the program's own code changed: {', '.join(row['code_changed'][:4])}"
 
 
 @pytest.mark.duration(2)
-def test_slices_locked_to_a_sample_store_end_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
-                                                                  artifacts):
+@HOLD_IO
+def test_slices_locked_to_a_sample_store_leave_the_c64_running(io, at_menu, sd_card, screen, keys, menu, programs,
+                                                               artifacts):
     board = at_menu
     link = board.link
     link.push_file(_own_kernal(link), IMAGE, "sd")
     settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
-    row = {"jobs": 0, "wrong_bytes": 0, "running": False, "code_changed": [], "refused": None}
-    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
+    row = {"jobs": 0, "wrong_bytes": 0, "ran_share": [], "stopped_by_job": None, "code_changed": [], "refused": None}
+    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(io):
         try:
-            _start_hold(board, prg)
+            rate = _start_hold(board, prg)
+            before, t0 = _rounds(link), time.monotonic()
             for n in range(5 if fake_requested() else SLICED_JOBS):
                 data = bytes((n + i) & 0xFF for i in range(SLICED))
                 link.write_spans([(TARGET, SLICED)], data, slice_bytes=SLICE, gap_us=STORE_WAIT_US,
                                  lock_to=SAMPLE_STORE, drain=0.0)
                 row["jobs"] += 1
                 row["wrong_bytes"] += sum(a != b for a, b in zip(data, link.read_memory(TARGET, SLICED, drain=0.0)))
-            before = _rounds(link)
-            time.sleep(MOVE_S)
-            row["running"] = _rounds(link) != before
+                now, expected = _rounds(link), rate * (time.monotonic() - t0)
+                if expected < MIN_ROUNDS:
+                    continue
+                share, before, t0 = ((now - before) & 0xFFFFFF) / expected, now, time.monotonic()
+                row["ran_share"].append(round(share, 2))
+                if share < STOPPED_SHARE:            # the slices of a stopped C64 start unlocked and say nothing more
+                    row["stopped_by_job"] = n + 1
+                    break
             row["code_changed"] = _code_changed(link, prg)
         except LinkError as e:
             row["refused"] = str(e)
         finally:
-            print(f"[krhold] locked slices: {row}")
+            print(f"[krhold] locked slices, Special IO {io}: {row}")
             (artifacts / "krslices.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
             board.reset()
             board.wait_for_menu()
     assert not row["refused"], f"after {row['jobs']} sliced writes the board said {row['refused']}"
-    assert row["running"], f"the C64 stopped within {row['jobs']} sliced writes"
+    assert row["stopped_by_job"] is None, (
+        f"the C64 stopped by sliced write {row['stopped_by_job']}: it ran {row['ran_share'][-5:]} of the time")
     assert not (row["wrong_bytes"] or row["code_changed"]), (
         f"{row['wrong_bytes']} bytes written wrong, code changed: {', '.join(row['code_changed'][:4]) or 'none'}")

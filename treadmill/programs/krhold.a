@@ -1,0 +1,42 @@
+; krhold.a: does the C64 run on after a DMA hold that ends without CloseDMA, under Kernal
+; Replace? IRQs off, no sprites and the screen blanked, so BA never goes low: a release that
+; KernalCheck keeps from isrPHI2 then never comes (TeensyROM issue #160). The loop counts its
+; rounds at $C110, 24 bits, and writes $D418 once a round, the store a locked slice waits for.
+; It reads one KERNAL byte first, so the TeensyROM knows the KERNAL is banked in and would
+; serve what it takes for a read of it. $5A at $C104 once running.
+
+ready  = $c104
+rounds = $c110
+
+* = $0801
+!word next, 10
+!byte $9e
+!text "2064"
+!byte 0
+next !word 0
+
+* = $0810
+        sei
+        lda #$7f
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #0
+        sta $d01a
+        sta $d015
+        sta $d011               ; blanked from the next frame on
+        sta rounds
+        sta rounds + 1
+        sta rounds + 2
+        lda $e000
+        lda #$5a
+        sta ready
+loop    inc rounds
+        bne +
+        inc rounds + 1
+        bne +
+        inc rounds + 2
++       lda #0
+        sta $d418
+        jmp loop

@@ -27,6 +27,12 @@ the C64's RAM still changed, in the $C000 loop too. Whether host DMA does that
 with Kernal Replace off says whose fault it is. Each loop's code is compared
 with the file, and the scroll's screen with what it writes, byte by byte.
 
+The last two end a hold without CloseDMA, which keeps the snoop off the bus until
+the release: a remote pause, and slices locked to a sample store (WriteC64Spans),
+as a host streaming audio sends them. KernalCheck then took the held cycles until
+BA went low, and isrPHI2 never reached the release. krhold.a blanks the screen, so
+BA stays high and the C64 stayed held.
+
 The Kernal Replace file is the machine's own KERNAL, with the loop over its
 longest run of filler for the first test. That file and Special IO are put
 back after. Needs a TR+; a C64 uses the Skoe HIRAM sense and a C128 the DMA
@@ -58,6 +64,9 @@ SCROLL_BATCH = 500
 START_S = 4.0                            # the launch, with no DMA until the program runs: it could break the boot
 MOVE_S = 0.3
 SCREEN, COLUMNS, SCROLLED_ROWS = 0x0400, 40, 24
+PAUSES, RUN_S = 5, 2.0                   # after each resume the C64 runs RUN_S with no DMA, which could free it
+SAMPLE_STORE = 0xD418                    # krhold's, once a round of about 20 cycles
+SLICED, SLICE, STORE_WAIT_US, SLICED_JOBS = 256, 32, 200, 200
 
 
 def _own_kernal(link) -> bytes:
@@ -97,6 +106,14 @@ def _launch(board, prg: bytes, name: str) -> int:
     return board.link.read_memory(READY, 1)[0]
 
 
+def _differs(prg: bytes, code: bytes) -> list[str]:
+    return [f"${0x0801 + i:04X} {a:02X}->{b:02X}" for i, (a, b) in enumerate(zip(prg[2:], code)) if a != b]
+
+
+def _code_changed(link, prg: bytes) -> list[str]:
+    return _differs(prg, link.read_memory(0x0801, len(prg) - 2))
+
+
 def _count_lost_writes(board, prg: bytes, home: int) -> dict:
     link = board.link
     ready = _launch(board, prg, f"krwrites{home}")
@@ -118,8 +135,7 @@ def _count_lost_writes(board, prg: bytes, home: int) -> dict:
             "rounds": ((_u16(after, 0) - _u16(before, 0)) & 0xFFFF) * 256,
             "running": _u16(later, 0) != _u16(after, 0),
             "readback_wrong": readback,
-            "code_changed": [f"${0x0801 + i:04X} {a:02X}->{b:02X}"
-                             for i, (a, b) in enumerate(zip(prg[2:], code)) if a != b],
+            "code_changed": _differs(prg, code),
             "second_read_same": again == code}
 
 
@@ -233,3 +249,84 @@ def test_host_dma_changes_nothing_with_kernal_replace_off(at_menu, sd_card, scre
         faults.append(_scroll(board, programs("krscroll").read_bytes(), artifacts, "krscroll-off.json"))
     faults = [f for f in faults if f]
     assert not faults, "; ".join(faults)
+
+
+def _rounds(link) -> int:
+    return int.from_bytes(link.read_memory(COUNTERS, 3), "little")
+
+
+def _start_hold(board, prg: bytes) -> float:
+    """krhold launched; its rounds a second."""
+    ready = _launch(board, prg, "krhold")
+    assert ready == RUNNING, f"krhold did not start: ${ready:02X} at ${READY:04X}"
+    before, t0 = _rounds(board.link), time.monotonic()
+    time.sleep(MOVE_S)
+    rate = ((_rounds(board.link) - before) & 0xFFFFFF) / (time.monotonic() - t0)
+    assert rate, "krhold is not counting"
+    return rate
+
+
+@pytest.mark.duration(2)
+def test_a_paused_c64_runs_on_after_the_resume_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
+                                                                    artifacts):
+    board = at_menu
+    link = board.link
+    link.push_file(_own_kernal(link), IMAGE, "sd")
+    settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
+    row = {"ran_s": [], "code_changed": [], "refused": None}
+    run_s = 0.2 if fake_requested() else RUN_S
+    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
+        try:
+            rate = _start_hold(board, prg)
+            for _ in range(PAUSES):
+                before = _rounds(link)
+                link.pause(True)
+                link.pause(False)
+                time.sleep(run_s)
+                row["ran_s"].append(round(((_rounds(link) - before) & 0xFFFFFF) / rate, 2))
+            row["code_changed"] = _code_changed(link, prg)
+        except LinkError as e:
+            row["refused"] = str(e)
+        finally:
+            print(f"[krhold] pauses: {row}")
+            (artifacts / "krpause.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
+            board.reset()
+            board.wait_for_menu()
+    assert not row["refused"], f"after {len(row['ran_s'])} pauses the board said {row['refused']}"
+    stuck = [s for s in row["ran_s"] if s < run_s]
+    assert not stuck, f"the C64 ran {stuck} s of the {run_s} s after a resume"
+    assert not row["code_changed"], f"the program's own code changed: {', '.join(row['code_changed'][:4])}"
+
+
+@pytest.mark.duration(2)
+def test_slices_locked_to_a_sample_store_end_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
+                                                                  artifacts):
+    board = at_menu
+    link = board.link
+    link.push_file(_own_kernal(link), IMAGE, "sd")
+    settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
+    row = {"jobs": 0, "wrong_bytes": 0, "running": False, "code_changed": [], "refused": None}
+    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
+        try:
+            _start_hold(board, prg)
+            for n in range(5 if fake_requested() else SLICED_JOBS):
+                data = bytes((n + i) & 0xFF for i in range(SLICED))
+                link.write_spans([(TARGET, SLICED)], data, slice_bytes=SLICE, gap_us=STORE_WAIT_US,
+                                 lock_to=SAMPLE_STORE, drain=0.0)
+                row["jobs"] += 1
+                row["wrong_bytes"] += sum(a != b for a, b in zip(data, link.read_memory(TARGET, SLICED, drain=0.0)))
+            before = _rounds(link)
+            time.sleep(MOVE_S)
+            row["running"] = _rounds(link) != before
+            row["code_changed"] = _code_changed(link, prg)
+        except LinkError as e:
+            row["refused"] = str(e)
+        finally:
+            print(f"[krhold] locked slices: {row}")
+            (artifacts / "krslices.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
+            board.reset()
+            board.wait_for_menu()
+    assert not row["refused"], f"after {row['jobs']} sliced writes the board said {row['refused']}"
+    assert row["running"], f"the C64 stopped within {row['jobs']} sliced writes"
+    assert not (row["wrong_bytes"] or row["code_changed"]), (
+        f"{row['wrong_bytes']} bytes written wrong, code changed: {', '.join(row['code_changed'][:4]) or 'none'}")

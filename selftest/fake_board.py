@@ -201,6 +201,25 @@ class KrWrites:
             [1, 0] if self.wrong else [0, 0])
 
 
+@dataclass
+class KrHold:
+    """krhold.a's rounds at $C110, 24 bits, while the C64 is not held."""
+    since: float | None              # running since, None while held
+    ran: float = 0.0
+
+    def hold(self) -> None:
+        if self.since is not None:
+            self.ran, self.since = self.ran + time.monotonic() - self.since, None
+
+    def go(self) -> None:
+        if self.since is None:
+            self.since = time.monotonic()
+
+    def bytes(self) -> bytes:
+        running = time.monotonic() - self.since if self.since is not None else 0.0
+        return (int((self.ran + running) * REU_ROUNDS_PER_S) & 0xFFFFFF).to_bytes(3, "little")
+
+
 class ReuStream:
     """reustream.a: its parameter page at $0E00, a run started by its go byte
     and done ``seconds`` later. A command that arrives during the run is
@@ -536,6 +555,7 @@ class FakeBoard:
     extension_packages: tuple[str, ...] = FAKE_PACKAGES
     krloop: KrLoop | None = field(default=None, repr=False)
     krwrites: KrWrites | None = field(default=None, repr=False)
+    krhold: KrHold | None = field(default=None, repr=False)
     # Kernal Replace's HIRAM sense: the knob each method times, and its window.
     sense_windows: dict = field(default_factory=lambda: {"k": (20, 60), "n": (150, 330)})
     # The manufacturing test's side: the program running and what breaks it (fake_programs.py), the
@@ -631,6 +651,11 @@ class FakeBoard:
             self.memory[0xC104] = 0x5A
         if name.startswith(("krwrites", "krscroll")):
             self._krwrites(name, self.files.get(path, b""))
+        if name.startswith("krhold"):
+            prg = self.files.get(path, b"")
+            self.memory[0x0801:0x0801 + len(prg) - 2] = prg[2:]
+            self.memory[0xC104] = 0x5A
+            self.krhold = KrHold(time.monotonic())
         self.lander = name == "jupiter lander"
         self.game = name.startswith("game") or self.lander
         self.viccol = None
@@ -843,6 +868,7 @@ class FakeBoard:
             self.menuread = None
             self.krloop = None
             self.krwrites = None
+            self.krhold = None
             self.ultimax_since = None
             self.booting_for = self.boot_polls
             self.cold_start()
@@ -1471,8 +1497,8 @@ class FakeBoard:
             VERSION_INFO: self._version,
             PING: lambda e: e.write(READY_LINE.encode("latin-1")),
             RESET_C64: self._reset,
-            C64_PAUSE_ON: lambda e: self._reply(e, ACK),
-            C64_PAUSE_OFF: lambda e: self._reply(e, ACK),
+            C64_PAUSE_ON: self._pause,
+            C64_PAUSE_OFF: self._resume,
             READ_C64_MEM: self._read_memory,
             WRITE_C64_MEM: self._write_memory,
             WRITE_C64_SPANS: self._write_spans,
@@ -1513,6 +1539,7 @@ class FakeBoard:
         self.menuread = None
         self.krloop = None
         self.krwrites = None
+        self.krhold = None
         self.ultimax_since = None
         with self.lock:
             self.program = None
@@ -1553,6 +1580,9 @@ class FakeBoard:
             counts = self.krwrites.bytes()
             self.memory[0xC110:0xC110 + len(counts)] = counts
             self.krwrites.access()
+        if self.krhold is not None:
+            self.memory[0xC110:0xC113] = self.krhold.bytes()
+            self.krhold.go()                     # the transfer's own CloseDMA lets the C64 go
         if self.ultimax_since is not None and not self.vic_outside() > self.faults.get("vic_hang_ns", 10 ** 6):
             frames = int((self.until(self, "vic_stops") - self.ultimax_since) * 60) & 0xFFFF
             self.memory[0x0F00:0x0F02] = frames.to_bytes(2, "little")
@@ -1620,6 +1650,20 @@ class FakeBoard:
             self.led_asked = False
             self.type_keys(self.led_answers.pop(0))
 
+    def _held_after_release(self) -> bool:
+        """faults["kr_release_stuck"]: under Kernal Replace a hold ended without CloseDMA stays on."""
+        return bool(self.faults.get("kr_release_stuck")) and self.special_io == "Kernal Replace"
+
+    def _pause(self, end: PipeEnd) -> None:
+        if self.krhold is not None:
+            self.krhold.hold()
+        self._reply(end, ACK)
+
+    def _resume(self, end: PipeEnd) -> None:
+        if self.krhold is not None and not self._held_after_release():
+            self.krhold.go()
+        self._reply(end, ACK)
+
     def _write_spans(self, end: PipeEnd) -> None:
         """WriteC64Spans with WriteC64SpansCommand()'s refusals; every slice lands at once."""
         if not self.dma:
@@ -1642,6 +1686,9 @@ class FakeBoard:
         self._reply(end, ACK)
         for address, length in spans:
             self.memory[address:address + length] = end.read(length, WAIT_S)
+        if locked and self.krhold is not None and self._held_after_release():
+            self._refuse(end, "DMA timed out")
+            return
         if self.reghammer is not None:          # faults["reg_wrong_per_job"]: what each job costs the C64's reads
             self.reghammer.late[0] += self.faults.get("reg_wrong_per_job", 0)
         self._reply(end, ACK)

@@ -1178,6 +1178,33 @@ def test_the_kernal_file_is_chosen_with_k_and_put_back(fake_station):
         settings.set_kernal_file(menu, "TR:/whatever.bin")
 
 
+def test_the_kernal_file_is_chosen_by_dma_when_video_leaves_letters_unread(fake_station):
+    """C64 #14, 2026-12-26: video read the legend as "F7 ?elp", which is no menu listing."""
+    fake, board, _ = fake_station
+    from treadmill.c64.menu import MenuDriver, MenuError
+
+    class Misread(ScreenChannel):
+        def read(self, exact: bool = False, xcheck_now: bool = False):
+            read = super().read(exact=True)
+            if not exact:
+                for i, row in enumerate(read.rows()):
+                    for word in ("Help", "krdma"):
+                        if word in row:
+                            read.confidence[i * 40 + row.index(word)] = 0.0
+            return read
+
+    screen = Misread(board.link, None, None, None, dma_allowed=lambda: True)
+    keys = KernalKeys(board)
+    menu = MenuDriver(screen, keys, board)
+    fake.files["/treadmill/krdma.bin"] = bytes(0x2000)
+    fake.directories += ["/treadmill"]
+    with pytest.raises(MenuError):
+        menu.read()
+    Settings(screen, keys, timeout=10.0, log=lambda line: None).set_kernal_file(menu, "SD:/treadmill/krdma.bin")
+    assert fake.kernal_file == "SD://treadmill/krdma.bin"
+    assert not menu.exact, "the caller's driver keeps reading video"
+
+
 @functools.lru_cache(maxsize=1)
 def _video_kit():
     from selftest.synth import calibrated, harvested_bank

@@ -439,12 +439,16 @@ class Settings:
 
     def set_kernal_file(self, menu: MenuDriver, path: str) -> str | None:
         """``path`` (``SD:/treadmill/krprobe.bin``) made the Kernal Replace
-        file with the main menu's K key on it; returns the file it was."""
+        file with the main menu's K key on it; returns the file it was. The
+        listing is read by DMA where the board has it, as the page is: on the
+        C64 #14 video left a letter of the legend unread, and the listing was
+        not taken for the menu's (2026-12-26)."""
         was = self.kernal_file_now()
         prefix = next((p for p in DRIVE_PREFIXES if path.startswith(p)), None)
         if prefix is None:
             raise SettingsError(f"Kernal file {path!r}: SD: or USB: and a path (Teensy Mem files are not taken)")
         *dirs, name = [part for part in path[len(prefix):].split("/") if part]
+        menu = MenuDriver(menu.screen, menu.keys, menu.board, menu.timeout, exact=True)
         menu.ensure_root(DRIVE_PREFIXES[prefix])
         for d in dirs:
             menu.open("/" + d)

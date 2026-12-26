@@ -189,14 +189,16 @@ def render_listing(source: str, path: str, entries, page: tuple[int, int] = (1, 
 class MenuDriver:
     """The menu through a screen channel, moved with keys when the station
     can press any: F1/F3/F5 for the sources, HOME, cursor and page keys to
-    reach an item, RETURN to open it, the up arrow for the parent."""
+    reach an item, RETURN to open it, the up arrow for the parent. ``exact``
+    takes every read by DMA where the board allows it."""
 
     def __init__(self, screen: ScreenChannel, keys: Keys | None = None, board=None,
-                 timeout: float = DEFAULT_TIMEOUT):
+                 timeout: float = DEFAULT_TIMEOUT, exact: bool = False):
         self.screen = screen
         self.keys = keys
         self.board = board
         self.timeout = timeout
+        self.exact = exact
 
     @property
     def can_navigate(self) -> bool:
@@ -215,7 +217,7 @@ class MenuDriver:
         deadline = time.monotonic() + SETTLE_S
         previous = None
         while True:
-            rows = self.screen.read(exact).rows()
+            rows = self.screen.read(exact or self.exact).rows()
             listing = parse_listing(rows)
             if listing is None:
                 raise MenuError("the screen is not the menu listing:\n" + "\n".join(rows))
@@ -235,7 +237,7 @@ class MenuDriver:
             agreed = listing is not None and bool(found) and listing == found[-1]
             found.append(listing)
             return agreed and predicate(listing)
-        self.screen.wait(accept, self.timeout if timeout is None else timeout, exact, what=what)
+        self.screen.wait(accept, self.timeout if timeout is None else timeout, exact or self.exact, what=what)
         return found[-1]
 
     def select_source(self, drive: str) -> Listing:

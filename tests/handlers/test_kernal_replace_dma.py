@@ -35,12 +35,17 @@ BA stays high and the C64 stayed held. Each also runs with Special IO None, the
 control: what stops the C64 there too is not Kernal Replace's doing.
 
 The Kernal Replace file is the machine's own KERNAL, with the loop over its
-longest run of filler for the first test. That file and Special IO are put
+longest run of filler for the first test. A read that Kernal Replace misses then
+gets the same byte from the machine's ROM, and only that loop shows it: name
+another 8 KB image, such as JiffyDOS, in TREADMILL_KR_IMAGE to run them all on it. That file and Special IO are put
 back after. Needs a TR+; a C64 uses the Skoe HIRAM sense and a C128 the DMA
 sense, and neither program writes $01 while the host's DMA runs."""
 
+import hashlib
 import json
+import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -53,6 +58,7 @@ from treadmill.session import fake_requested
 pytestmark = [pytest.mark.needs("dma"), pytest.mark.destructive]
 
 IMAGE = f"{FIXTURE_ROOT}/krdma.bin"
+IMAGE_ENV = "TREADMILL_KR_IMAGE"
 TARGET = 0xCF00                          # one byte neither program uses
 READY, RUNNING, UNSERVED = 0xC104, 0x5A, 0xEE
 COUNTERS = 0xC110
@@ -80,6 +86,17 @@ def _own_kernal(link) -> bytes:
             return image
         time.sleep(0.05)
     pytest.fail("no read of $E000-$FFFF at the menu had a KERNAL's vectors")
+
+
+def _kernal(link) -> bytes:
+    """The image to serve: the file IMAGE_ENV names, else the machine's own KERNAL."""
+    named = os.environ.get(IMAGE_ENV)
+    if not named:
+        return _own_kernal(link)
+    image = Path(named).read_bytes()
+    assert len(image) == KERNAL_SIZE, f"{IMAGE_ENV}: {named} is {len(image)} bytes, not {KERNAL_SIZE}"
+    print(f"[kernal] {Path(named).name}, SHA-256 {hashlib.sha256(image).hexdigest()[:16]}")
+    return image
 
 
 def _host_dma(link, accesses: int) -> int:
@@ -173,7 +190,7 @@ def _loops(board, prgs: dict, homes, artifacts, report: str) -> list[str]:
 def test_host_dma_costs_the_cpu_no_write_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
                                                               artifacts):
     board = at_menu
-    own = _own_kernal(board.link)
+    own = _kernal(board.link)
     _, marked = probe_kernal(own)
     mark = marked["MARK"]
     prgs = {home: programs("krwrites", MARK=mark, HOME=home).read_bytes() for home, _ in HOMES}
@@ -232,7 +249,7 @@ def _scroll(board, prg: bytes, artifacts, report: str) -> str | None:
 def test_the_kernal_s_scroll_survives_host_dma_under_kernal_replace(at_menu, sd_card, screen, keys, menu, programs,
                                                                     artifacts):
     board = at_menu
-    board.link.push_file(_own_kernal(board.link), IMAGE, "sd")
+    board.link.push_file(_kernal(board.link), IMAGE, "sd")
     settings = Settings(screen, keys, log=print)
     with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(KERNAL_REPLACE):
         fault = _scroll(board, programs("krscroll").read_bytes(), artifacts, "krscroll.json")
@@ -243,7 +260,7 @@ def test_the_kernal_s_scroll_survives_host_dma_under_kernal_replace(at_menu, sd_
 def test_host_dma_changes_nothing_with_kernal_replace_off(at_menu, sd_card, screen, keys, programs, artifacts):
     """The control: the same loops, but for the served KERNAL's, and the scroll."""
     board = at_menu
-    _, marked = probe_kernal(_own_kernal(board.link))
+    _, marked = probe_kernal(_kernal(board.link))
     homes = [(home, name) for home, name in HOMES if home]
     prgs = {home: programs("krwrites", MARK=marked["MARK"], HOME=home).read_bytes() for home, _ in homes}
     with Settings(screen, keys, log=print).special_io(SPECIAL_IO[0]):
@@ -283,7 +300,7 @@ def _start_hold(board, prg: bytes) -> float:
 def test_a_paused_c64_runs_on_after_the_resume(io, at_menu, sd_card, screen, keys, menu, programs, artifacts):
     board = at_menu
     link = board.link
-    link.push_file(_own_kernal(link), IMAGE, "sd")
+    link.push_file(_kernal(link), IMAGE, "sd")
     settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
     row = {"ran_s": [], "code_changed": [], "refused": None}
     run_s = 0.2 if fake_requested() else RUN_S
@@ -316,7 +333,7 @@ def test_slices_locked_to_a_sample_store_leave_the_c64_running(io, at_menu, sd_c
                                                                artifacts):
     board = at_menu
     link = board.link
-    link.push_file(_own_kernal(link), IMAGE, "sd")
+    link.push_file(_kernal(link), IMAGE, "sd")
     settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
     row = {"jobs": 0, "wrong_bytes": 0, "ran_share": [], "stopped_by_job": None, "wrong_reads": None,
            "last_wrong": None, "code_changed": [], "refused": None}

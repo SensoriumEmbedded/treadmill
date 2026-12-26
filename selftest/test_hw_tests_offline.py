@@ -165,3 +165,18 @@ def test_the_kernal_replace_release_tests_fail_when_a_hold_stays_on(pytester: py
     outcomes = result.parseoutcomes()
     assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 2 and not outcomes.get("errors"), \
         result.stdout.str()                          # the two with Kernal Replace off pass
+
+
+def test_the_kernal_replace_dma_loop_runs_in_a_named_image(pytester: pytest.Pytester, lab: Path,  # noqa: F811
+                                                           monkeypatch):
+    """An image with JiffyDOS's one run of filler, 17 bytes: just the loop's length."""
+    image = bytearray(range(1, 256)) * 33
+    image = image[:0x2000]
+    image[0x0CB9:0x0CB9 + 17] = bytes(17)
+    named = lab / "named.bin"
+    named.write_bytes(image)
+    monkeypatch.setenv("TREADMILL_KR_IMAGE", str(named))
+    result = _run(pytester, lab, "-k", "costs_the_cpu_no_write_under_kernal_replace")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("passed", 0) == 1 and not outcomes.get("failed") and not outcomes.get("errors"), \
+        result.stdout.str()

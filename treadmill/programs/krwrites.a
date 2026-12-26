@@ -1,0 +1,103 @@
+; krwrites.a: does a host DMA start cost the CPU a write under Kernal Replace?
+; IRQs off. The loop between body and body_end adds one to LEFT, then to RIGHT, and
+; compares them: a write that is lost, or lands wrong, leaves the pair unequal. HOME
+; says where the loop runs, copied there from this file:
+;   0  the served KERNAL: the test puts the same bytes in its image at MARK
+;   1  the RAM under the KERNAL at MARK, with the KERNAL banked out ($01 = $35)
+;   2  $C000, which Kernal Replace leaves alone: the control
+; In 0 and 1 the TeensyROM's KernalCheck takes every opcode and operand read, and only
+; the zero page accesses reach the rest of isrPHI2. A DMA start that misses the KERNAL
+; reads takes RIGHT's read for the first one after LEFT's write, and asserts /DMA onto
+; RIGHT's own write (TeensyROM issue #160).
+; The loop uses no stack and calls nothing, so a lost write costs a count, not the
+; program. Every 256 rounds, and when the pair differs, it leaves for the code here.
+; At $C110, 16 bits each: passes (of 256 rounds), and rounds that left the pair
+; unequal; then the last unequal LEFT and RIGHT. $C104: $5A once running, $EE when the
+; loop at MARK is not the one in this file (Kernal Replace is not serving the image).
+
+LEFT   = $fb
+RIGHT  = $fc
+ready  = $c104
+passes = $c110
+wrong  = $c112
+badl   = $c114
+badr   = $c115
+!if HOME = 2 { ENTRY = $c000 } else { ENTRY = MARK }
+
+* = $0801
+!word next, 10
+!byte $9e
+!text "2064"
+!byte 0
+next !word 0
+
+* = $0810
+        jmp start
+        !byte body_end - body   ; $0813: the loop's length, then the loop, for the test's image
+body    inc LEFT
+        inc RIGHT
+        lda LEFT
+        cmp RIGHT
+        bne +
+        cmp #0
+        bne body
++       jmp leave
+body_end
+
+start   sei
+        lda #$7f
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #0
+        sta ready
+        sta $d01a
+        sta $d015               ; no sprites
+        sta LEFT
+        sta RIGHT
+        ldx #5
+-       sta passes,x
+        dex
+        bpl -
+!if HOME = 1 {
+        lda #$35
+        sta $01
+}
+        ldx #body_end - body - 1
+!if HOME = 0 {
+-       lda ENTRY,x
+        cmp body,x
+        bne unserved
+        dex
+        bpl -
+} else {
+-       lda body,x
+        sta ENTRY,x
+        dex
+        bpl -
+}
+        lda #$5a
+        sta ready
+        jmp ENTRY
+
+unserved
+        lda #$ee
+        sta ready
+-       jmp -
+
+leave   lda LEFT
+        cmp RIGHT
+        bne +
+        inc passes
+        bne out
+        inc passes + 1
+out     jmp ENTRY
++       sta badl
+        ldx RIGHT
+        stx badr
+        sta RIGHT               ; level again
+        inc wrong
+        bne out
+        inc wrong + 1
+        jmp ENTRY

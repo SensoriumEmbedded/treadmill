@@ -175,6 +175,32 @@ class KrLoop:
                         for v in (self.passes, self.rom, self.ram, self.rom_first, self.ram_first))
 
 
+@dataclass
+class KrWrites:
+    """krwrites.a's counters at $C110 (passes of 256 rounds, wrong rounds, the
+    last unequal pair), or krscroll.a's rounds there. ``losing``: each host
+    access costs one, a wrong round for krwrites and the program for krscroll,
+    as firmware whose DMA start misses the KERNAL reads does."""
+    began: float
+    losing: bool
+    scroll: bool = False
+    wrong: int = 0
+    stopped: float | None = None
+
+    def access(self) -> None:
+        if self.losing:
+            self.wrong += 1
+            if self.scroll and self.stopped is None:
+                self.stopped = time.monotonic()
+
+    def bytes(self) -> bytes:
+        count = int(((self.stopped or time.monotonic()) - self.began) * REU_ROUNDS_PER_S) & 0xFFFF
+        if self.scroll:
+            return count.to_bytes(2, "little")
+        return count.to_bytes(2, "little") + (self.wrong & 0xFFFF).to_bytes(2, "little") + bytes(
+            [1, 0] if self.wrong else [0, 0])
+
+
 class ReuStream:
     """reustream.a: its parameter page at $0E00, a run started by its go byte
     and done ``seconds`` later. A command that arrives during the run is
@@ -509,6 +535,7 @@ class FakeBoard:
     # Its /VMS package rows from row 12 (VMPackageList.h's layout), last launch included.
     extension_packages: tuple[str, ...] = FAKE_PACKAGES
     krloop: KrLoop | None = field(default=None, repr=False)
+    krwrites: KrWrites | None = field(default=None, repr=False)
     # Kernal Replace's HIRAM sense: the knob each method times, and its window.
     sense_windows: dict = field(default_factory=lambda: {"k": (20, 60), "n": (150, 330)})
     # The manufacturing test's side: the program running and what breaks it (fake_programs.py), the
@@ -528,6 +555,7 @@ class FakeBoard:
         # A C64 at the TeensyROM menu: screen at $0400, lower/upper charset, VIC bank 0, no key waiting.
         self.memory[0xD018] = 0x17
         self.memory[0xDD00] = 0x97
+        self.memory[0xFFFA:0x10000] = bytes.fromhex("43fee2fc48ff")    # the KERNAL's vectors
         self.cold_start()
         self.unblocked.set()
         self.menu = FakeMenu(self)       # draws the Teensy Mem root into screen RAM
@@ -601,6 +629,8 @@ class FakeBoard:
             self.krloop = KrLoop(time.monotonic(), self.special_io == "Kernal Replace" and self.kernal_file is not None,
                                  first_miss=bool(self.faults.get("kr_first_read_miss")))
             self.memory[0xC104] = 0x5A
+        if name.startswith(("krwrites", "krscroll")):
+            self._krwrites(name, self.files.get(path, b""))
         self.lander = name == "jupiter lander"
         self.game = name.startswith("game") or self.lander
         self.viccol = None
@@ -715,6 +745,24 @@ class FakeBoard:
             self.memory[at:at + len(codes)] = codes
         self.heartbeat = True
 
+    def _krwrites(self, name: str, prg: bytes) -> None:
+        """krwrites0 to 2.prg, by the home its loop runs in, or krscroll.prg.
+        faults["kr_lost_writes"]: what the host's DMA costs a program whose
+        reads Kernal Replace takes."""
+        self.memory[0x0801:0x0801 + len(prg) - 2] = prg[2:]
+        scroll, losing = name.startswith("krscroll"), bool(self.faults.get("kr_lost_writes"))
+        if scroll:
+            self.memory[SCREEN_RAM_DEFAULT:SCREEN_RAM_DEFAULT + SCREEN_BYTES] = bytes(range(SCREEN_COLUMNS)) * 25
+        else:
+            at = 2 + 0x0813 - 0x0801
+            loop, home = prg[at + 1:at + 1 + prg[at]], name[len("krwrites")]
+            if home == "0" and loop not in self._served_kernal():
+                self.memory[0xC104] = 0xEE
+                return
+            losing = losing and home != "2"
+        self.memory[0xC104] = 0x5A
+        self.krwrites = KrWrites(time.monotonic(), losing, scroll)
+
     def say(self, text: str) -> None:
         """Unprompted serial text, from any thread."""
         if self.end is not None:
@@ -793,6 +841,7 @@ class FakeBoard:
             self.reustream = None
             self.menuread = None
             self.krloop = None
+            self.krwrites = None
             self.ultimax_since = None
             self.booting_for = self.boot_polls
             self.cold_start()
@@ -1462,6 +1511,7 @@ class FakeBoard:
         self.reghammer = None
         self.menuread = None
         self.krloop = None
+        self.krwrites = None
         self.ultimax_since = None
         with self.lock:
             self.program = None
@@ -1498,6 +1548,10 @@ class FakeBoard:
             self.memory[0xC000:0xC008] = self.menuread.bytes()
         if self.krloop is not None:
             self.memory[0xC110:0xC11A] = self.krloop.bytes()
+        if self.krwrites is not None:
+            counts = self.krwrites.bytes()
+            self.memory[0xC110:0xC110 + len(counts)] = counts
+            self.krwrites.access()
         if self.ultimax_since is not None and not self.vic_outside() > self.faults.get("vic_hang_ns", 10 ** 6):
             frames = int((self.until(self, "vic_stops") - self.ultimax_since) * 60) & 0xFFFF
             self.memory[0x0F00:0x0F02] = frames.to_bytes(2, "little")
@@ -1532,6 +1586,8 @@ class FakeBoard:
         length = self._number(end, 2)
         data = end.read(length, WAIT_S)
         self.memory[address:address + len(data)] = data
+        if self.krwrites is not None:
+            self.krwrites.access()
         self._reply(end, ACK)
         if self.reustream is not None and address == ReuStream.PAR + 1 and data == b"\x01":
             self.reustream.go()

@@ -39,6 +39,8 @@ PROGRAMS = {
     "fkeyvec": ("fkeyvec.a", {}),
     # The stock KERNAL's filler run; the probe gives the machine's own (treadmill.probes.krread).
     "krread": ("krread.a", {"MARK": 0xE4B7, "LEN": 28, "FILL": 0xAA, "PAT": 0x0F}),
+    "krwrites": ("krwrites.a", {"MARK": 0xE4B7, "HOME": 0}),
+    "krscroll": ("krscroll.a", {}),
 }
 # Code with no load address, written into a running machine by DMA: the source
 # sets its own origin, and ``origin`` is where the test writes it.

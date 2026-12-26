@@ -1,0 +1,33 @@
+; krscroll.a: the KERNAL's own scroll ($E8EA) in a loop, IRQs on, as TeensyROM issue
+; #160 runs it. It writes zero page, the stack, the screen and color RAM from KERNAL
+; code, so a CPU write lost to a host DMA start sends it astray within thousands of
+; starts. After each scroll it fills the bottom row with screen codes 0-39, so from
+; the 25th round on every row above it holds them too. Rounds at $C110, 16 bits; $5A
+; at $C104 once running.
+
+ready  = $c104
+rounds = $c110
+
+* = $0801
+!word next, 10
+!byte $9e
+!text "2064"
+!byte 0
+next !word 0
+
+* = $0810
+        lda #0
+        sta rounds
+        sta rounds + 1
+        lda #$5a
+        sta ready
+loop    jsr $e8ea
+        ldx #39
+-       txa
+        sta $07c0,x
+        dex
+        bpl -
+        inc rounds
+        bne loop
+        inc rounds + 1
+        jmp loop

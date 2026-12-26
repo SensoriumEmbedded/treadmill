@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from selftest.fake_board import FakeBoard
 from selftest.test_plugin import lab  # noqa: F401  (the fake station and environment)
 
 REPO = Path(__file__).resolve().parents[1]
@@ -117,3 +118,34 @@ def test_the_host_install_test_runs_the_round_trip(pytester: pytest.Pytester, la
     outcomes = result.parseoutcomes()
     assert outcomes.get("passed", 0) == 1 and outcomes.get("failed", 0) == 0 and not outcomes.get("errors"), \
         result.stdout.str()
+
+
+def _reports(lab: Path, name: str) -> dict:  # noqa: F811
+    return json.loads(next((lab / "reports").rglob(name)).read_text(encoding="utf-8"))
+
+
+def test_the_kernal_replace_dma_tests_pass_when_no_write_is_lost(pytester: pytest.Pytester, lab: Path):  # noqa: F811
+    result = _run(pytester, lab, "-k", "kernal_replace_dma")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("passed", 0) == 2 and not outcomes.get("failed") and not outcomes.get("errors"), \
+        result.stdout.str()
+    rows = _reports(lab, "krwrites.json")
+    assert len(rows) == 3 and all(r["running"] and r["rounds"] and not r["wrong_rounds"] for r in rows.values()), rows
+
+
+def test_the_kernal_replace_dma_tests_fail_on_firmware_that_loses_writes(
+        pytester: pytest.Pytester, lab: Path, monkeypatch):  # noqa: F811
+    """TeensyROM issue #160's firmware: the loops whose reads Kernal Replace
+    takes go wrong, the control at $C000 does not, and the scroll stops."""
+    was = FakeBoard._krwrites
+
+    def losing(self, name, prg):
+        self.faults["kr_lost_writes"] = True
+        was(self, name, prg)
+    monkeypatch.setattr(FakeBoard, "_krwrites", losing)
+    result = _run(pytester, lab, "-k", "kernal_replace_dma")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("failed", 0) == 2 and not outcomes.get("errors"), result.stdout.str()
+    rows = _reports(lab, "krwrites.json")
+    assert [bool(r["wrong_rounds"]) for r in rows.values()] == [False, True, True], rows
+    assert _reports(lab, "krscroll.json")["stopped"]

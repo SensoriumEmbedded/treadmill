@@ -180,3 +180,4 @@ def test_the_kernal_replace_dma_loop_runs_in_a_named_image(pytester: pytest.Pyte
     outcomes = result.parseoutcomes()
     assert outcomes.get("passed", 0) == 1 and not outcomes.get("failed") and not outcomes.get("errors"), \
         result.stdout.str()
+    assert _reports(lab, "kernal.json")["image"] == "named.bin"

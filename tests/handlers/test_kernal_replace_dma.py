@@ -275,7 +275,13 @@ HOLD_IO = pytest.mark.parametrize("io", [KERNAL_REPLACE, SPECIAL_IO[0]],
 
 
 def _rounds(link) -> int:
-    return int.from_bytes(link.read_memory(COUNTERS, 3), "little")
+    """krhold's rounds. A low byte of 0 is read again: the C64 may have been
+    halted between it and the carry into the next."""
+    for _ in range(3):
+        rounds = int.from_bytes(link.read_memory(COUNTERS, 3), "little")
+        if rounds & 0xFF:
+            break
+    return rounds
 
 
 def _wrong_reads(link) -> tuple[int, str]:

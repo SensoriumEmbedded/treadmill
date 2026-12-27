@@ -1583,7 +1583,7 @@ class FakeBoard:
             self.krwrites.access()
         if self.krhold is not None:
             self.memory[0xC110:0xC113] = self.krhold.bytes()
-            self.krhold.go()                     # the transfer's own CloseDMA lets the C64 go
+            self._access_while_held()            # the transfer's own CloseDMA lets the C64 go
         if self.ultimax_since is not None and not self.vic_outside() > self.faults.get("vic_hang_ns", 10 ** 6):
             frames = int((self.until(self, "vic_stops") - self.ultimax_since) * 60) & 0xFFFF
             self.memory[0x0F00:0x0F02] = frames.to_bytes(2, "little")
@@ -1620,6 +1620,7 @@ class FakeBoard:
         self.memory[address:address + len(data)] = data
         if self.krwrites is not None:
             self.krwrites.access()
+        self._access_while_held()
         self._reply(end, ACK)
         if self.reustream is not None and address == ReuStream.PAR + 1 and data == b"\x01":
             self.reustream.go()
@@ -1654,6 +1655,15 @@ class FakeBoard:
     def _held_after_release(self) -> bool:
         """faults["kr_release_stuck"]: under Kernal Replace a hold ended without CloseDMA stays on."""
         return bool(self.faults.get("kr_release_stuck")) and self.special_io == "Kernal Replace"
+
+    def _access_while_held(self) -> None:
+        """A host access lets a paused C64 go. faults["kr_paused_bits"]: under Kernal Replace it costs RAM a bit."""
+        if self.krhold is None:
+            return
+        if self.krhold.since is None and self.faults.get("kr_paused_bits") and self.special_io == "Kernal Replace":
+            self.memory[0x2345] ^= 0x10
+            self.faults["kr_paused_bits"] = False
+        self.krhold.go()
 
     def _pause(self, end: PipeEnd) -> None:
         if self.krhold is not None:

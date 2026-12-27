@@ -127,7 +127,7 @@ def _reports(lab: Path, name: str) -> dict:  # noqa: F811
 def test_the_kernal_replace_dma_tests_pass_when_no_write_is_lost(pytester: pytest.Pytester, lab: Path):  # noqa: F811
     result = _run(pytester, lab, "-k", "kernal_replace_dma")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("passed", 0) == 7 and not outcomes.get("failed") and not outcomes.get("errors"), \
+    assert outcomes.get("passed", 0) == 9 and not outcomes.get("failed") and not outcomes.get("errors"), \
         result.stdout.str()
     rows = _reports(lab, "krwrites.json")
     assert len(rows) == 3 and all(r["running"] and r["rounds"] and not r["wrong_rounds"] for r in rows.values()), rows
@@ -146,7 +146,7 @@ def test_the_kernal_replace_dma_tests_fail_on_firmware_that_loses_writes(
     monkeypatch.setattr(FakeBoard, "_krwrites", losing)
     result = _run(pytester, lab, "-k", "kernal_replace_dma")
     outcomes = result.parseoutcomes()
-    assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 5 and not outcomes.get("errors"), \
+    assert outcomes.get("failed", 0) == 2 and outcomes.get("passed", 0) == 7 and not outcomes.get("errors"), \
         result.stdout.str()
     rows = _reports(lab, "krwrites.json")
     assert [bool(r["wrong_rounds"]) for r in rows.values()] == [False, True, True], rows
@@ -181,3 +181,18 @@ def test_the_kernal_replace_dma_loop_runs_in_a_named_image(pytester: pytest.Pyte
     assert outcomes.get("passed", 0) == 1 and not outcomes.get("failed") and not outcomes.get("errors"), \
         result.stdout.str()
     assert _reports(lab, "kernal.json")["image"] == "named.bin"
+
+
+def test_the_paused_access_test_fails_when_kernal_replace_costs_ram_a_bit(pytester: pytest.Pytester,
+                                                                          lab: Path, monkeypatch):  # noqa: F811
+    was = FakeBoard.run
+
+    def costly(self, path):
+        self.faults["kr_paused_bits"] = True
+        was(self, path)
+    monkeypatch.setattr(FakeBoard, "run", costly)
+    result = _run(pytester, lab, "-k", "access_to_a_paused_c64")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("failed", 0) == 1 and outcomes.get("passed", 0) == 1 and not outcomes.get("errors"), \
+        result.stdout.str()                          # the one with Kernal Replace off passes
+    assert "$2345" in result.stdout.str()

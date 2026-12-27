@@ -261,8 +261,9 @@ class Link:
             self._send(to_board(RESET_C64))
         return self._s.read_idle(*TEXT_REPLY).decode("latin-1").strip()
 
-    def pause(self, on: bool) -> None:
-        self._send(to_board(C64_PAUSE_ON if on else C64_PAUSE_OFF))
+    def pause(self, on: bool, *, drain: float = DRAIN_S) -> None:
+        """``drain`` as for ``read_memory``."""
+        self._send(to_board(C64_PAUSE_ON if on else C64_PAUSE_OFF), drain)
         self._ack("pause" if on else "resume")
 
     def launch(self, path: str, drive: str | int = "sd") -> None:

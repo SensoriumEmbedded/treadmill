@@ -34,6 +34,12 @@ BA went low, and isrPHI2 never reached the release. krhold.a blanks the screen, 
 BA stays high and the C64 stayed held. Each also runs with Special IO None, the
 control: what stops the C64 there too is not Kernal Replace's doing.
 
+One more reads and writes a C64 that a pause already holds. The access waits for a
+safe start all over again, up to 5,000 cycles with the screen blanked, and /DMA is
+low all the while: Kernal Replace drove the bus through every one of them. It
+compares 4 KB of a pattern, since nothing says which bytes change; a C64 whose RAM
+stands up to it passes on any firmware.
+
 The Kernal Replace file is the machine's own KERNAL, with the loop over its
 longest run of filler for the first test. A read that Kernal Replace misses then
 gets the same byte from the machine's ROM, and only that loop shows it: name
@@ -74,6 +80,7 @@ SCREEN, COLUMNS, SCROLLED_ROWS = 0x0400, 40, 24
 PAUSES, RUN_S = 5, 2.0                   # after each resume the C64 runs RUN_S with no DMA, which could free it
 SAMPLE_STORE = 0xD418                    # krhold's, once a round of about 20 cycles
 SLICED, SLICE, STORE_WAIT_US, SLICED_JOBS = 256, 32, 200, 200
+PATTERN_AT, PAUSED_PAIRS = 0x2000, 200    # 4 KB krhold leaves alone; a write and a read, each of a paused C64
 MIN_ROUNDS, STOPPED_SHARE = 20, 0.05     # judge a write once this many rounds were due; under this share it stopped
 
 
@@ -380,3 +387,46 @@ def test_slices_locked_to_a_sample_store_leave_the_c64_running(io, at_menu, sd_c
         f"last as {row['last_wrong']}")
     assert not (row["wrong_bytes"] or row["code_changed"]), (
         f"{row['wrong_bytes']} bytes written wrong, code changed: {', '.join(row['code_changed'][:4]) or 'none'}")
+
+
+@pytest.mark.duration(2)
+@HOLD_IO
+def test_host_access_to_a_paused_c64_changes_no_ram(io, at_menu, sd_card, screen, keys, menu, programs, artifacts):
+    board = at_menu
+    link = board.link
+    link.push_file(_kernal(link, artifacts), IMAGE, "sd")
+    settings, prg = Settings(screen, keys, log=print), programs("krhold").read_bytes()
+    pattern = bytes((at ^ at >> 8) & 0xFF for at in range(PATTERN_AT, PATTERN_AT + 0x1000))
+    row = {"pairs": 0, "readback_wrong": 0, "pattern_changed": [], "code_changed": [], "ran_on": False, "refused": None}
+    with settings.kernal_file(menu, "SD:" + IMAGE), settings.special_io(io):
+        try:
+            _start_hold(board, prg)
+            link.write_memory(PATTERN_AT, pattern)
+            assert link.read_memory(PATTERN_AT, len(pattern)) == pattern, "the pattern did not go in whole"
+            for n in range(5 if fake_requested() else PAUSED_PAIRS):
+                value = bytes([n & 0xFF])
+                link.pause(True, drain=0.0)
+                link.write_memory(TARGET, value, drain=0.0)      # each access lets the C64 go
+                link.pause(True, drain=0.0)
+                row["readback_wrong"] += link.read_memory(TARGET, 1, drain=0.0) != value
+                row["pairs"] += 1
+            link.pause(False)
+            now = link.read_memory(PATTERN_AT, len(pattern))
+            row["pattern_changed"] = [f"${PATTERN_AT + i:04X} {a:02X}->{b:02X}"
+                                      for i, (a, b) in enumerate(zip(pattern, now)) if a != b]
+            row["code_changed"] = _code_changed(link, prg)
+            before = _rounds(link)
+            time.sleep(MOVE_S)
+            row["ran_on"] = _rounds(link) != before
+        except LinkError as e:
+            row["refused"] = str(e)
+        finally:
+            print(f"[krhold] paused accesses, Special IO {io}: {row}")
+            (artifacts / "krpaused.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
+            board.reset()
+            board.wait_for_menu()
+    assert not row["refused"], f"after {row['pairs']} pairs the board said {row['refused']}"
+    changed = row["pattern_changed"] + row["code_changed"]
+    assert not changed, f"{len(changed)} bytes of the C64's RAM changed: {', '.join(changed[:4])}"
+    assert row["ran_on"] and not row["readback_wrong"], (
+        f"the C64 {'ran on' if row['ran_on'] else 'stopped'}, {row['readback_wrong']} reads came back wrong")

@@ -38,7 +38,10 @@ One more reads and writes a C64 that a pause already holds. The access waits for
 safe start all over again, up to 5,000 cycles with the screen blanked, and /DMA is
 low all the while: Kernal Replace drove the bus through every one of them. It
 compares 4 KB of a pattern, since nothing says which bytes change; a C64 whose RAM
-stands up to it passes on any firmware.
+stands up to it passes on any firmware. The accesses add up to about 20 s of /DMA
+held low with the address lines floating, so run it on a machine that keeps its RAM
+through a long hold. The C64 with a Kawari 002b does not in NTSC: with Kernal Replace
+off, one row of its RAM was copied over another, a byte in every 128 (2026-12-26).
 
 The Kernal Replace file is the machine's own KERNAL, with the loop over its
 longest run of filler for the first test. A read that Kernal Replace misses then
@@ -80,7 +83,7 @@ SCREEN, COLUMNS, SCROLLED_ROWS = 0x0400, 40, 24
 PAUSES, RUN_S = 5, 2.0                   # after each resume the C64 runs RUN_S with no DMA, which could free it
 SAMPLE_STORE = 0xD418                    # krhold's, once a round of about 20 cycles
 SLICED, SLICE, STORE_WAIT_US, SLICED_JOBS = 256, 32, 200, 200
-PATTERN_AT, PAUSED_PAIRS = 0x2000, 200    # 4 KB krhold leaves alone; a write and a read, each of a paused C64
+PATTERN_AT, PAUSED_PAIRS = 0x2000, 2000   # 4 KB krhold leaves alone; a write and a read, each of a paused C64
 MIN_ROUNDS, STOPPED_SHARE = 20, 0.05     # judge a write once this many rounds were due; under this share it stopped
 
 

@@ -14,6 +14,9 @@ The telnet menu draws as Commodore's C64U firmware 1.1.0 does
 (``fixtures/u64_telnet_1.1.0.json`` holds the real bytes): F1 opens the
 tasks menu, an item is selected by drawing it bold white then
 ``ESC[27m``, the others dim red, each box's corner bold white.
+``firmware="3.14d"`` is an Ultimate 64 Elite II (``fixtures/u64_telnet_3.14d.json``):
+its title, F5 for the tasks menu, "C64 Machine" for Power & Reset, bold
+green for the selected item and dim white for the others.
 ``f1_opens=False`` is a build whose tasks menu is on another key,
 ``power_items`` a Power & Reset menu without Power Cycle, and
 ``telnet=False`` an Ultimate whose Telnet Service is off.
@@ -61,7 +64,9 @@ TASKS = ["Power & Reset", "Built-in Drive A", "Built-in Drive B", "Software IEC"
          "Streams", "Developer", "Return to Main Menu"]
 POWER = ["Reset C64", "Reboot C64", "Reboot (Clr Mem)", "Power OFF", "Power Cycle", "Save C64 Memory",
          "Save REU Memory"]
-SUBMENUS = {"Power & Reset": "power"}
+SUBMENUS = {"Power & Reset": "power", "C64 Machine": "power"}
+TASKS_U64 = ["Assembly 64", "C64 Machine", "Built-in Drive A", "Built-in Drive B", "Software IEC", "Printer",
+             "Configuration", "Streams", "Developer"]
 
 # From Enter on Power Cycle, on a C64 Ultimate with firmware 1.1.0: the TR+ left USB at 1.1 s and was back at
 # 4.5 s, REST was gone by 2.1 s and back at 10.8 s.
@@ -71,6 +76,7 @@ OFF_AT, TR_BACK_AT, REST_BACK_AT = 1.0, 4.5, 10.8
 REST_DOWN_MIN_S = 2 * inspect.signature(U64.wait).parameters["poll"].default
 
 SELECTED, OTHER = b"\x1b[0;37;1m\x1b[27m", b"\x1b[27m\x1b[0;31;2m"
+SELECTED_U64, OTHER_U64 = b"\x1b[0;32;1m\x1b[27m", b"\x1b[27m\x1b[0;37;2m"
 INFO = {"product": "C64 Ultimate", "firmware_version": "1.1.0", "fpga_version": "122", "core_version": "1.49",
         "hostname": "C64-Ultimate-FAKE", "unique_id": "000000", "errors": []}
 CATEGORIES = ["Audio Mixer", "SID Addressing", "U64 Specific Settings", "C64 and Cartridge Settings",
@@ -81,6 +87,8 @@ KERNALS = ["", "JiffyDOS_C64.bin"]
 FIRMWARES = {
     "1.1.0": ({"firmware_version": "1.1.0", "fpga_version": "122", "core_version": "1.49"}, KERNALS, False),
     "1.2.1": ({"firmware_version": "1.2.1", "fpga_version": "126", "core_version": "1.50"}, KERNALS[1:], True),
+    "3.14d": ({"product": "Ultimate 64-II", "firmware_version": "3.14d", "fpga_version": "122",
+               "core_version": "1.49", "hostname": "Ultimate-64-II-FAKE"}, KERNALS[1:], False),
 }
 # machine:input's key names by matrix position (CIA1 port A bit x 8 + port B bit), and what the KERNAL's decode
 # tables at $EB81 (plain) and $EBC2 (SHIFT) give GETIN for each; 01, 02 and 04 are SHIFT, C= and CTRL.
@@ -129,13 +137,15 @@ def _box(x: int, y: int, w: int, h: int) -> bytes:
 
 
 class _Menu:
-    def __init__(self, items: list[str], x: int, y: int, width: int):
+    def __init__(self, items: list[str], x: int, y: int, width: int,
+                 colors: tuple[bytes, bytes] = (SELECTED, OTHER)):
         self.items, self.x, self.y, self.width, self.sel = items, x, y, width, 0
+        self.selected, self.other = colors
 
     def draw(self) -> bytes:
         out = b""
         for i, item in enumerate(self.items):
-            out += _at(self.y + i, self.x) + (SELECTED if i == self.sel else OTHER) + item.ljust(self.width).encode()
+            out += _at(self.y + i, self.x) + (self.selected if i == self.sel else self.other) + item.ljust(self.width).encode()
         return out
 
 
@@ -145,6 +155,7 @@ class FakeUltimate:
                  info: dict | None = None, telnet: bool = True, system_mode: str = "NTSC", ignores_mode: bool = False,
                  configs: bool = True, firmware: str = "1.1.0"):
         self.tr = tr
+        self.firmware = firmware
         versions, self.kernal_presets, self.input_route = FIRMWARES[firmware]
         self.system_mode = system_mode              # System Mode as the machine runs it
         self.saved_mode = system_mode               # the one in flash: back after a power cycle
@@ -576,7 +587,9 @@ class _Telnet(socketserver.BaseRequestHandler):
         self.ult: FakeUltimate = self.server.ult  # type: ignore[attr-defined]
         with self.ult._lock:
             self.ult._conns.append(self.request)
-        self.stack = [_Menu(ROOT, 2, 4, 58)]
+        self.elite2 = self.ult.firmware == "3.14d"
+        self.colors = (SELECTED_U64, OTHER_U64) if self.elite2 else (SELECTED, OTHER)
+        self.stack = [_Menu(ROOT, 2, 4, 58, self.colors)]
 
     def send(self, data: bytes) -> None:
         self.request.sendall(data)
@@ -601,8 +614,9 @@ class _Telnet(socketserver.BaseRequestHandler):
             if line.strip().decode("latin-1") != self.ult.password:
                 self.send(b"\r\nIncorrect password!\r\n")
                 return
+        title = b"Ultimate 64-II (V1.49) 3.14d" if self.elite2 else b"C64 Ultimate (V1.49) 1.1.0"
         self.send(b"\xff\xfe\x22\xff\xfb\x01\x1bc\x1b[0;37;2m\x1b[1;1H" + _at(1, 6)
-                  + b"\x1b[0;37;1m*** C64 Ultimate (V1.49) 1.1.0 *** Remote ***\x1b[0;37;2m"
+                  + b"\x1b[0;37;1m*** " + title + b" *** Remote ***\x1b[0;37;2m"
                   + _box(1, 3, 60, 21) + self.stack[0].draw()
                   + _at(24, 53) + b"\x1b[0;37;1mF7=HELP\x1b[0;37;2m")
         buf = b""
@@ -615,7 +629,7 @@ class _Telnet(socketserver.BaseRequestHandler):
                 return
             buf += chunk
             while buf:
-                for name, seq in (("F1", b"\x1b[11~"), ("UP", b"\x1b[A"), ("DOWN", b"\x1b[B"),
+                for name, seq in (("F1", b"\x1b[11~"), ("F5", b"\x1b[15~"), ("UP", b"\x1b[A"), ("DOWN", b"\x1b[B"),
                                   ("RIGHT", b"\x1b[C"), ("LEFT", b"\x1b[D"), ("ENTER", b"\r")):
                     if buf.startswith(seq):
                         buf = buf[len(seq):]
@@ -629,18 +643,18 @@ class _Telnet(socketserver.BaseRequestHandler):
 
     def key(self, name: str) -> None:
         top = self.stack[-1]
-        if name == "F1":
-            if self.ult.f1_opens and len(self.stack) == 1:
-                menu = _Menu(TASKS, 17, 8, 28)
+        if name in ("F1", "F5"):
+            if name == ("F5" if self.elite2 else "F1") and self.ult.f1_opens and len(self.stack) == 1:
+                menu = _Menu(TASKS_U64 if self.elite2 else TASKS, 17, 8, 28, self.colors)
                 self.stack.append(menu)
-                self.send(_box(16, 7, 30, len(TASKS) + 2) + menu.draw())
+                self.send(_box(16, 7, 30, len(menu.items) + 2) + menu.draw())
         elif name in ("UP", "DOWN"):
             top.sel = max(0, top.sel - 1) if name == "UP" else min(len(top.items) - 1, top.sel + 1)
             self.send(top.draw())
         elif name == "RIGHT":
             item = top.items[top.sel]
             if len(self.stack) > 1 and SUBMENUS.get(item) == "power":
-                menu = _Menu(self.ult.power_items, 28, 9, 16)
+                menu = _Menu(self.ult.power_items, 28, 9, 16, self.colors)
                 self.stack.append(menu)
                 self.send(_box(27, 8, 18, len(menu.items) + 2) + menu.draw())
         elif name == "LEFT":

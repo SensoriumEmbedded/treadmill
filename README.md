@@ -301,7 +301,8 @@ capability away with the others.
   no such call. The driver reads the highlighted item after every key and
   refuses, with the screen it saw, rather than press Enter on anything
   else. It knows the menu of Commodore's C64U firmware 1.1.0, whose tasks
-  menu opens with F1. The Ultimate times its own off period, so
+  menu opens with F1, and of an Ultimate 64 Elite II's 3.14d, which uses
+  F5 and "C64 Machine" instead. The Ultimate times its own off period, so
   `off_seconds` doesn't apply. On a C64 Ultimate with 1.1.0 the TR+ left
   USB 1.1 s after Power Cycle was chosen and was back on USB at 4.5 s and
   at its menu by 14 s; the Ultimate's REST was back at 11 s. A station

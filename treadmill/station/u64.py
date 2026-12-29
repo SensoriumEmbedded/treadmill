@@ -10,9 +10,11 @@ Ultimate) has the ESP32 that owns the power rail switch the machine off and
 on again. REST has no such call, and its ``machine:poweroff`` has no
 counterpart that switches the machine back on. The menu is driven by
 reading the highlight after every key and refusing, with the screen it saw,
-as soon as the menu is not what the path names: Commodore's C64U firmware
-1.1.0 opens the tasks menu with F1 where other builds use F5, and a build
-without Power Cycle must not get an Enter on whatever sits in its place.
+as soon as the menu is not what the path names: a build without Power
+Cycle must not get an Enter on whatever sits in its place. Commodore's C64U
+firmware opens the tasks menu with F1 and files Power Cycle under
+"Power & Reset"; the Ultimate 64's own firmware (seen on an Elite II, 3.14d)
+uses F5 and "C64 Machine". The menu's title line says which it is.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ QUIET_S = 0.4               # the menu draws a key's reply in one burst; this lo
 KEY_S = 5.0                 # the longest a key's reply may take
 MAX_ITEMS = 40              # more Downs than any menu has items: the walk has gone round
 POWER_CYCLE = ("Power & Reset", "Power Cycle")
+U64_TITLE = "*** Ultimate 64"       # the title line's start on the Ultimate 64's own firmware
+U64_NAMES = {"Power & Reset": "C64 Machine"}    # its name for a C64U menu item, where they differ
 # The video standard, in the configs API: category and item (``/v1/configs/U64 Specific Settings/System Mode``).
 SYSTEM_MODE = ("U64 Specific Settings", "System Mode")
 # The Kernal ROM setting: a file name, "" for the built-in Kernal. Firmware 1.1.0 lists both as presets;
@@ -56,7 +60,7 @@ MATRIX_KEYS = (
 RESTORE = "restore"
 INPUT_EVENTS = 64           # events in one machine:input request, the route's own limit
 
-KEYS = {"F1": b"\x1b[11~", "UP": b"\x1b[A", "DOWN": b"\x1b[B", "RIGHT": b"\x1b[C", "LEFT": b"\x1b[D",
+KEYS = {"F1": b"\x1b[11~", "F5": b"\x1b[15~", "UP": b"\x1b[A", "DOWN": b"\x1b[B", "RIGHT": b"\x1b[C", "LEFT": b"\x1b[D",
         "ENTER": b"\r"}
 
 
@@ -330,27 +334,29 @@ class VtScreen:
     """The Ultimate's telnet screen, as far as its own VT100 writer
     (``Screen_VT100``) draws it: ``ESC c``, cursor moves, SGR colors, the
     line-drawing set, CR and LF; telnet's IAC commands are skipped. Colors
-    accumulate as a terminal's do: the menu selects an item with bold white
-    and then ``ESC[27m``, which turns reverse off and leaves the white.
-    ``selection`` is the last bold-white text of two or more characters
-    drawn: each box's corner is also drawn bold white, one character. A run
+    accumulate as a terminal's do: the menu selects an item with a bold
+    color (white on a C64U, green on an Elite II with firmware 3.14d) and
+    then ``ESC[27m``, which turns reverse off and leaves the color; it draws
+    every other item with ``ESC[27m`` first, or dim. ``selection`` is the
+    last text of two or more characters drawn the first way. A run
     of text ends at an escape sequence or a line end, never at the end of
     what one read brought, since the network can split an item's text
     across two reads."""
 
     def __init__(self, rows: int = 25, cols: int = 80):
         self.rows, self.cols = rows, cols
-        self._fg, self._bold, self._dim, self._rev = 37, False, False, False
+        self._bold, self._dim, self._rev = False, False, False
+        self._rev_last = False              # ESC[27m came after the color, not before it
         self._pending = b""
         self._run: list[str] = []
-        self._run_bold = False
-        self._last: str | None = None       # the last bold-white run that has ended
+        self._run_selected = False
+        self._last: str | None = None       # the last selected run that has ended
         self.clear()
 
     @property
     def selection(self) -> str | None:
         text = "".join(self._run).strip()
-        if self._run_bold and len(text) >= 2:
+        if self._run_selected and len(text) >= 2:
             return text
         return self._last
 
@@ -360,13 +366,14 @@ class VtScreen:
 
     @property
     def _selected(self) -> bool:
-        return self._fg == 37 and self._bold and not self._dim and not self._rev
+        return self._bold and not self._dim and not self._rev and self._rev_last
 
     def _sgr(self, params: str) -> None:
         for p in params.split(";") if params else ["0"]:
             n = int(p) if p.isdigit() else 0
+            self._rev_last = n == 27
             if n == 0:
-                self._fg, self._bold, self._dim, self._rev = 37, False, False, False
+                self._bold, self._dim, self._rev = False, False, False
             elif n == 1:
                 self._bold = True
             elif n == 2:
@@ -375,8 +382,6 @@ class VtScreen:
                 self._rev = True
             elif n == 27:
                 self._rev = False
-            elif 30 <= n <= 37:
-                self._fg = n
 
     def _end_run(self) -> None:
         self._last = self.selection
@@ -420,9 +425,9 @@ class VtScreen:
                 self._end_run()
                 self.y = min(self.rows - 1, self.y + 1)
             elif b >= 0x20:
-                if self._run and self._run_bold != self._selected:
+                if self._run and self._run_selected != self._selected:
                     self._end_run()
-                self._run_bold = self._selected
+                self._run_selected = self._selected
                 self._run.append(chr(b))
                 if self.x < self.cols:
                     self.text[self.y][self.x] = chr(b)
@@ -513,10 +518,13 @@ class TelnetMenu:
 
     def select(self, path: tuple[str, ...] | list[str]) -> None:
         """Open the tasks menu and walk to ``path``'s last item, highlighted,
-        without choosing it."""
+        without choosing it. ``path`` has the C64U's names."""
+        key = "F1"
+        if U64_TITLE in self.screen.lines()[0]:
+            key, path = "F5", [U64_NAMES.get(item, item) for item in path]
         root = self.screen.selection
-        if self.press("F1") == root:
-            self._refuse("F1 opened no menu")
+        if self.press(key) == root:
+            self._refuse(f"{key} opened no menu")
         self.depth = 1
         for i, item in enumerate(path):
             self._walk_to(item)

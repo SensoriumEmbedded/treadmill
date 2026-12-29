@@ -31,6 +31,7 @@ from treadmill.station.region import RegionError, set_standard
 from treadmill.station.u64 import POWER_CYCLE, SYSTEM_MODE, U64, MenuError, U64Error, VtScreen
 
 FIXTURE = Path(__file__).parent / "fixtures" / "u64_telnet_1.1.0.json"
+FIXTURE_U64 = FIXTURE.with_name("u64_telnet_3.14d.json")
 
 
 @pytest.fixture
@@ -54,6 +55,22 @@ def test_the_screen_reads_the_selection_from_the_real_menu_bytes():
     assert seen == {"connect": "SD      SD Card", "F1": "Power & Reset", "Right": "Reset C64",
                     "Down": "Reboot C64", "Left1": "Power & Reset", "Left2": "SD      SD Card"}
     assert "*** C64 Ultimate (V1.49) 1.1.0 *** Remote ***" in screen.lines()[0]
+
+
+def test_the_screen_reads_the_selection_from_an_elite_2_s_menu_bytes():
+    """An Ultimate 64 Elite II, firmware 3.14d, selects with bold green, and
+    draws its key hint bold white and a drive's status bold green."""
+    steps = json.loads(FIXTURE_U64.read_text(encoding="utf-8"))["keys"]
+    screen = VtScreen()
+    seen = {}
+    for key, data in steps:
+        screen.feed(base64.b64decode(data))
+        seen[key] = screen.selection
+    assert seen["connect"].startswith("SD      SD Card")
+    assert [seen[k] for k in ("F5", "Down1", "Right")] == ["Assembly 64", "C64 Machine", "Reset C64"]
+    assert [seen[f"SubDown{n}"] for n in range(1, 5)] == ["Reboot C64", "Reboot (Clr Mem)", "Power OFF", "Power Cycle"]
+    assert seen["Left1"] == "C64 Machine" and seen["Left2"] == seen["connect"]
+    assert "*** Ultimate 64-II (V1.49) 3.14d *** Remote ***" in screen.lines()[0]
 
 
 def test_the_screen_keeps_a_sequence_cut_between_reads():
@@ -81,6 +98,17 @@ def test_choose_walks_to_power_cycle_by_the_highlight(ult):
         menu.choose(POWER_CYCLE)
     assert ult.keys == ["F1", "RIGHT", "DOWN", "DOWN", "DOWN", "DOWN", "ENTER"]
     assert ult.chosen == ["Power Cycle"]
+
+
+def test_choose_walks_an_elite_2_s_own_menu_to_power_cycle():
+    u = FakeUltimate(firmware="3.14d").start()
+    try:
+        with u.client().menu() as menu:
+            menu.choose(POWER_CYCLE)
+        assert u.keys == ["F5", "DOWN", "RIGHT", "DOWN", "DOWN", "DOWN", "DOWN", "ENTER"]
+        assert u.chosen == ["Power Cycle"]
+    finally:
+        u.stop()
 
 
 @pytest.mark.parametrize("fake, why", [

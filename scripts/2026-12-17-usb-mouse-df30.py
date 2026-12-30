@@ -5,7 +5,9 @@ under each Special IO that carries it, and does the divider setting stick?
         [-- --divider N | --read-divider] [--skip-regs]
 
 Firmware: TeensyROM whose USB mouse answers at $DF30 and has the USB Mouse
-Divider setting on the Settings page's TeensyROM General screen.
+Divider setting: on the Settings page's TeensyROM General screen, or, since
+the User Interface settings got a screen of their own (TeensyROM ccb3a084),
+on that one, reached with +.
 Station: any TR with a screen and keys for the Settings driver. A TR+
 running its main image reads the results back by DMA; a plain TR reads
 the hex the PRG prints from video, and skips REU+USB Mouse/Disk (TR+ only).
@@ -23,9 +25,9 @@ features $00. An address another device or nothing answers is not judged
 by value (the C64 Ultimate's open bus is its own), only by not showing the
 mouse's or the block device's ID.
 
-``--divider N`` sets the USB mouse divider on the Settings page's
-TeensyROM General screen (h/H) and reads it back; ``--read-divider`` only
-reads it. Run one, power-cycle the machine, run the other to see the value
+``--divider N`` sets the USB mouse divider on whichever of those screens
+has it (h/H on TeensyROM General, f/F on the + screen) and reads it back;
+``--read-divider`` only reads it. Run one, power-cycle the machine, run the other to see the value
 survive. Puts back Special IO and leaves the board at the menu.
 ``result`` holds each Special IO's reads and verdicts, and the divider.
 """
@@ -48,7 +50,9 @@ MOUSE_IDLE = bytes([0x00, 0x00, 0x80]) + b"TRM" + bytes([0x00, 0x00])
 TRM, TRB = b"TRM", b"TRB"
 REMOTE = "/treadmill/mousedf30.prg"
 DIVIDER_LABEL = "USB Mouse Divider:"
-H_UP, H_DOWN = 0x48, 0xC8           # PETSCII 'h' and 'H'
+UI_PAGE = b"+"                      # the User Interface/Other screen; firmware before it takes no notice of the key
+UI_TITLE, TR_TITLE = "User Interface/Other", "TeensyROM General"     # on row 2
+DIVIDER_UP = {TR_TITLE: 0x48, UI_TITLE: 0x46}                        # PETSCII 'h' and 'f'
 SETTLE_S = 15.0
 
 
@@ -214,25 +218,44 @@ def read_block(io: str) -> dict:
 
 
 def divider_shown() -> int:
-    read = screen.wait(lambda r: any(DIVIDER_LABEL in row for row in r.rows()), settings.timeout, exact=True,
-                       what="the USB Mouse Divider row")
-    for row in read.rows():
-        if DIVIDER_LABEL in row:
-            return int(row.split(DIVIDER_LABEL, 1)[1].split()[0])
-    raise SystemExit("no USB Mouse Divider row on the TeensyROM page")
+    """The divider once two reads in a row show the same number: a screen
+    prints its labels before its values, and the + screen is drawn while this waits."""
+    last: list[str | None] = [None]
+
+    def number(rows: list[str]) -> str | None:
+        shown = next((row.split(DIVIDER_LABEL, 1)[1].split()[:1] for row in rows if DIVIDER_LABEL in row), None)
+        return shown[0] if shown and shown[0].isdigit() else None
+
+    def settled(read) -> bool:
+        now = number(read.rows())
+        agreed = now is not None and now == last[0]
+        last[0] = now
+        return agreed
+
+    read = screen.wait(settled, settings.timeout, exact=True, what="the USB Mouse Divider row")
+    return int(number(read.rows()))
+
+
+def divider_screen() -> str:
+    """The title of the screen the divider's row is on, that row being drawn."""
+    read = screen.wait(lambda r: any(t in r.rows()[2] for t in DIVIDER_UP), settings.timeout, exact=True,
+                       what="the Settings screen's title")
+    return next(t for t in DIVIDER_UP if t in read.rows()[2])
 
 
 def divider(want: int | None) -> dict:
     board.ensure_menu()
     settings.open()
     try:
+        keys.press(UI_PAGE)
         was = divider_shown()
+        up = DIVIDER_UP[divider_screen()]
         now = was
         if want is not None:
             for _ in range(31):
                 if now == want:
                     break
-                keys.press(bytes([H_UP]))
+                keys.press(bytes([up]))
                 before = now
                 screen.wait(lambda r: any(DIVIDER_LABEL in row and row.split(DIVIDER_LABEL, 1)[1].split()[:1] != [str(before)]
                                           for row in r.rows()), settings.timeout, exact=True,

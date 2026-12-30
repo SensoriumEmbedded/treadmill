@@ -7,8 +7,9 @@ catalog (TeensyROM PR #143), and does USB receive hold up on its build?
 
 The stages run in the order given, and one that fails does not stop the rest:
 
-- change: sets values away from the defaults on five Settings pages and reads
-  them back. Run on the last release, it leaves something for the update to reset.
+- change: sets values away from the defaults on five Settings pages (six,
+  where the User Interface settings have their own) and reads them back. Run
+  on the last release, it leaves something for the update to reset.
 - defaults: reads every Settings page and compares it with the defaults of
   the firmware before the catalog.
 - keep: change, then the Teensy restarted, then the pages read again: the
@@ -25,6 +26,12 @@ The stages run in the order given, and one that fails does not stop the rest:
 
 change, keep and color leave the settings they moved; reset, last, puts the
 defaults in, not what the board had. The other stages leave the board at the menu.
+
+Firmware up to TeensyROM 7c77d15b keeps the User Interface settings on page
+2 of ten; from ccb3a084 they are on an eleventh page, reached with +, and page
+2's TR+ REU Size and freezer REU have other rows and keys. The index says
+which, by listing that page, and each stage reads and steps the fields where
+that firmware has them.
 
 Any TR with keys for the Settings pages and a screen. A plain TR's pages are
 read from video, where up to two characters of a value may go unread (?). The
@@ -53,8 +60,10 @@ from treadmill.session import fake_requested
 SET_COLOR = 0x6422
 CLOCK = re.compile(r"[\dO?]?[\dO?]:[\dO?][\dO?]:[\dO?][\dO?]")      # as video may read it
 PAGE_S = 20.0
+UI = 11                           # the User Interface/Other page, on +
 TITLES = {1: "Page Index", 2: "TeensyROM General", 3: "Startup Options", 4: "Menu Colors",
-          5: "MIDI Message Filters", 6: "Time Format", 8: "Info: Ethernet", 9: "Info: HotKeys"}
+          5: "MIDI Message Filters", 6: "Time Format", 8: "Info: Ethernet", 9: "Info: HotKeys",
+          UI: "User Interface/Other"}
 MIDI_ROWS = ("note_on_off", "poly_aftertouch", "control_change", "program_change", "aftertouch", "pitch_bend",
              "sysex", "time_code", "song_position", "song_select", "tune_request", "real_time")
 COLOR_ROWS = ("background", "border", "banner", "time", "option", "text", "name")
@@ -72,7 +81,12 @@ FIELDS = {
     8: {"mac": (5, 19, 20), "dhcp": (6, 19, 20), "dhcp_timeout": (9, 19, 20), "dhcp_response_timeout": (10, 19, 20),
         "ip": (13, 19, 20), "dns_ip": (14, 19, 20), "gateway_ip": (15, 19, 20), "subnet_mask": (16, 19, 20)},
     9: {f"hot_key_{n + 1}": (6 + 3 * n, 2, 38) for n in range(5)},
+    UI: {"host_serial": (4, 29, 6), "alt_button": (5, 29, 10), "joystick2_speed": (6, 29, 3),
+         "show_extensions": (7, 29, 3), "reset_detect": (8, 29, 3), "usb_mouse_divider": (9, 29, 3)},
 }
+# Page 2 where the User Interface settings have their own page: what stayed, and where
+PAGE2_OF_11 = {"special_io": (5, 19, 19), "kernal_file": (8, 2, 38), "reu_file": (11, 2, 38), "reu_size": (13, 29, 10),
+               "freezer_reu": (14, 29, 3)}
 PLUS = "TeensyROM+" in board.banner.version
 
 
@@ -117,6 +131,12 @@ CHANGES = [(2, b"A", "special_io"), (2, b"A", "special_io"), (2, b"C", "alt_butt
            (3, b"A", "background_sid"), (4, b"B", "color_border"), (4, b"E", "color_option"),
            (5, b"A", "midi_note_on_off"), (5, b"L", "midi_real_time"),
            (6, b"A", "clock_24h"), (6, b"B", "timezone"), (6, b"B", "timezone"), (6, b"B", "timezone")]
+# The same moves where the User Interface settings have their own page: on page 2 the freezer REU is c and
+# TR+ REU Size b, and the + page's keys start again at a.
+CHANGES_OF_11 = [(2, b"A", "special_io"), (2, b"A", "special_io"), (2, b"C", "freezer_reu"),
+                 (2, b"B", "reu_size"), (2, b"B", "reu_size"), *(c for c in CHANGES if c[0] != 2),
+                 (UI, b"B", "alt_button"), (UI, b"C", "joystick2_speed"), (UI, b"D", "show_extensions"),
+                 (UI, b"F", "usb_mouse_divider")]
 MB = 1024 * 1024
 TEXT_PAGES, TEXT_LINES, TEXT_WIDTH, FRAMES_BETWEEN = 25, 8, 30, 5
 TEXT_CHARS = "".join(c for c in string.ascii_uppercase + string.digits if c not in "O0Q8B9I1HG6")    # not the look-alikes
@@ -158,19 +178,25 @@ def settled(what, ready):
     raise AssertionError(f"{what} did not settle in {PAGE_S:g} s; the screen is in unsettled.screen.txt")
 
 
+PAGES = 10                        # this firmware's pages, as the index showed when the Settings program last opened
+
+
 def on_page(page):
     def ready(rows):
         clock = rows[1][29:]
-        return holds(rows[2], TITLES[page]) and holds(rows[22], f"({page}/10)") and "Waiting" not in clock and bool(CLOCK.search(clock))
+        return (holds(rows[2], TITLES[page]) and holds(rows[22], "(1/1" if page == 1 else f"({page}/{PAGES})")
+                and "Waiting" not in clock and bool(CLOCK.search(clock)))
     return ready
 
 
 def go(page):
-    keys.press(str(page).encode())
+    keys.press(b"+" if page == UI else str(page).encode())
     return settled(f"Settings page {page}", on_page(page))
 
 
 def fields(page, rows):
+    if page == 2 and PAGES == 11:
+        return {n: rows[r][c:c + w].strip() for n, (r, c, w) in PAGE2_OF_11.items()}
     out = {n: rows[r][c:c + w].strip() for n, (r, c, w) in FIELDS[page].items()}
     if page == 2 and not holds(rows[20], "Divider"):
         del out["usb_mouse_divider"]                 # firmware before the USB mouse divider
@@ -181,9 +207,11 @@ def fields(page, rows):
 
 class SettingsProgram:
     def __enter__(self):
+        global PAGES
         board.ensure_menu()
         keys.press(bytes([F8]))
-        settled("the Settings index", on_page(1))
+        index = settled("the Settings index", on_page(1))
+        PAGES = 11 if any(holds(row, TITLES[UI]) for row in index) else 10
 
     def __exit__(self, *exc):
         keys.press(bytes([SPACE]))
@@ -201,6 +229,8 @@ def read_all(name):
     values, text = {}, []
     with SettingsProgram():
         for page in FIELDS:
+            if page > PAGES:
+                continue                             # firmware before the + page
             rows = go(page)
             values.update(fields(page, rows))
             text += [f"--- page {page}", *rows]
@@ -232,7 +262,7 @@ def change(name="changed"):
     problems, moved = [], {}
     with SettingsProgram():
         now, page = {}, None
-        for p, code, field in CHANGES:
+        for p, code, field in (CHANGES_OF_11 if PAGES == 11 else CHANGES):
             if p != page:
                 if page == 4:
                     keys.press(bytes([RETURN]))              # the color page keeps nothing until RETURN

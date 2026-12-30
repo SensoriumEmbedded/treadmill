@@ -92,7 +92,7 @@ _SOURCE_BY_KEY = {F1: "teensy", F3: "sd", F5: "usb"}
 # both assemble under ``!convtab pet``, so MainMenu.asm's 'K' is Shift+K and Pg_TRSettings.asm's 'a' is A.
 KERNAL_KEY = 0xCB
 SPECIAL_IO_KEY = 0x41
-REU_SIZE_KEY = 0x49
+REU_SIZE_KEY = {True: 0x42, False: 0x49}          # 'b' since the User Interface settings left page 2, 'i' before
 CLOCK = "12:00:00am"
 HOT_KEY_FIRST, HOT_KEY_LAST = 0x31, 0x35          # '1'-'5' (NumHotKeys in Menu_Regs.h)
 # The Multi IO page's labels (Pg_TRSettings.asm's MsgTRSettings on the combined Special IO prototype),
@@ -190,9 +190,11 @@ class FakeMenu:
                 rows += [f" a/A {SPECIAL_IO_LABEL}".ljust(19) + self.board.special_io, "",
                          f"  {KERNAL_FILE_LABEL} ('K' to sel)", "  " + (self.board.kernal_file or "")]
                 if self.board.reu_on_sd:
-                    # The REU's image on row 11, TR+ REU Size on row 12 from column 29; the clock is on row 1.
-                    rows += ["", f"  {REU_FILE_LABEL} ('R' to sel)", "  " + self.board.reu_image,
-                             f"  i/I         {REU_SIZE_LABEL}".ljust(29) + self.board.reu_size]
+                    # The REU's image on row 11, TR+ REU Size from column 29: b/B on row 13 since the User
+                    # Interface settings left this page, i/I on row 12 before; the clock is on row 1.
+                    keys, blank = ("b/B", [""]) if self.board.ui_page else ("i/I", [])
+                    rows += ["", f"  {REU_FILE_LABEL} ('R' to sel)", "  " + self.board.reu_image, *blank,
+                             f"  {keys}         {REU_SIZE_LABEL}".ljust(29) + self.board.reu_size]
                     rows[1] = " " * 30 + CLOCK
             rows += [""] * (24 - len(rows)) + [" Space: back to the main menu"]
             return [r.ljust(SCREEN_COLUMNS)[:SCREEN_COLUMNS] for r in rows[:25]]
@@ -361,7 +363,7 @@ class FakeMenu:
                 was_special_io = self.board.special_io
                 i = SPECIAL_IO.index(was_special_io)
                 self.board.special_io = SPECIAL_IO[(i + 1) % len(SPECIAL_IO)]
-            elif code == REU_SIZE_KEY and self.settings_page == 2 and self.board.reu_on_sd:
+            elif code == REU_SIZE_KEY[self.board.ui_page] and self.settings_page == 2 and self.board.reu_on_sd:
                 was_reu_size = self.board.reu_size
                 self.board.reu_size = REU_SIZES[(REU_SIZES.index(was_reu_size) + 1) % len(REU_SIZES)]
             self.render(was_special_io, page_opened, multi_io_before, was_reu_size)

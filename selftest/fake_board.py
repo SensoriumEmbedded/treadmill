@@ -544,6 +544,7 @@ class FakeBoard:
     reu_interrupted: int = 0                             # commands that arrived during one
     reu_on_sd: bool = True               # firmware with TR+ REU Size, which can keep the REU on the card
     reu_size: str = "Auto (RAM)"         # that setting
+    ui_page: bool = True                 # firmware whose User Interface settings have their own page, on +
     reu_image: str = "SD:/reu.reu"       # the REU image setting
     isr_since: float | None = None       # Dbg_SerIsrWait: when W1 started the timing
     menuread: MenuRead | None = field(default=None, repr=False)   # menuread.a in the menu's place

@@ -10,7 +10,9 @@ survives a power cycle, so a test that changes it restores it in a finally
 ``K`` on a file of the SD card or the USB drive, and the TeensyROM page
 shows it on the row after its label (``kernal_file``); the REU's image file
 has a row like it. Firmware with the TR+ REU Size setting draws it under that
-one, from column 29, and ``i`` steps it (``reu_size_now``, ``set_reu_size``);
+one, from column 29, and the key drawn before its label steps it: ``b`` since
+the User Interface settings left this page for one of their own on ``+``
+(TeensyROM ccb3a084), ``i`` before (``reu_size_now``, ``set_reu_size``);
 it applies the next time the REU starts. ``0`` opens the
 Installed Extension page, whose row 5 from column 3 names the extension host
 in the slot and whose rows 12-20 list the packages in the SD card's /VMS
@@ -44,7 +46,7 @@ KERNAL_FILE_LABEL = "Kernal replace file:"   # the file's path is drawn on the r
 REU_FILE_LABEL = "REU Pre-load/save file:"   # and the REU's image on the row after this one
 REU_SIZE_LABEL = "TR+ REU Size:"
 REU_SIZE_COL = 29                 # SetValColumn
-NEXT_REU_SIZE = 0x49              # PETSCII 'i' (unshifted): TR+ REU Size increment, wrapping
+REU_SIZE_KEYS = re.compile(r"([a-z])/[A-Z]")   # the keys drawn before the label, "b/B": the first steps it on, wrapping
 # TblMsgREUSize's names in the order the key steps through them. An (SD) one is kept in a file on the card.
 REU_SIZES = ("Auto (RAM)", "128K (RAM)", "256K (RAM)", "512K (RAM)", "1MB (SD)", "2MB (SD)", "4MB (SD)", "8MB (SD)",
              "16MB (SD)")
@@ -374,6 +376,15 @@ class Settings:
                 return shown if shown in REU_SIZES and WAITING not in rows[1] else None
         return None
 
+    @staticmethod
+    def _reu_size_key(rows: list[str]) -> int:
+        """The key that steps TR+ REU Size on, as the page names it on the
+        setting's row: PETSCII, a letter unshifted."""
+        for row in rows:
+            if REU_SIZE_LABEL in row and (keys := REU_SIZE_KEYS.search(row.split(REU_SIZE_LABEL, 1)[0])):
+                return ord(keys.group(1)) - 0x20
+        raise SettingsError("the TeensyROM page names no key for TR+ REU Size")
+
     def _settled_reu_size(self, other_than: str | None, what: str) -> str:
         last: list[str | None] = [None]
 
@@ -414,10 +425,11 @@ class Settings:
             was = now = self._open_reu_size()[0]
             if was is None:
                 raise SettingsError("this firmware's TeensyROM page has no TR+ REU Size")
+            key = self._reu_size_key(self.screen.read(exact=True).rows())
             for _ in range(len(REU_SIZES)):
                 if now == want:
                     break
-                self._press(bytes([NEXT_REU_SIZE]))
+                self._press(bytes([key]))
                 now = self._settled_reu_size(now, f"TR+ REU Size to move on from {now!r}")
             if now != want:
                 raise SettingsError(f"TR+ REU Size never showed {want!r}; last {now!r}")

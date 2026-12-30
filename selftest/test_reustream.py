@@ -183,8 +183,9 @@ def test_a_size_that_will_not_go_back_is_said_and_the_file_still_goes(bench):
     assert "/reu.reu" not in fake.files
 
 
-def test_every_reu_size_is_reached_past_a_half_printed_one(bench):
-    fake, board, _ = bench()
+@pytest.mark.parametrize("ui_page", [True, False], ids=["b_on_row_13", "i_on_row_12"])
+def test_every_reu_size_is_reached_past_a_half_printed_one(bench, ui_page):
+    fake, board, _ = bench(ui_page=ui_page)       # the key is the page's own: i before the + page, b since
     settings = page(board)
     for want in (*REU_SIZES[::-1], "Auto (RAM)"):
         settings.set_reu_size(want)

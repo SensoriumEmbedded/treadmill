@@ -145,8 +145,12 @@ def command_line(step: Step) -> str:
 
 def teensy_loader_open() -> bool:
     """The Teensy Loader running: it programs a board the recovery leaves in
-    the bootloader with whatever hex it holds (backlog 64). Windows only."""
+    the bootloader with whatever hex it holds (backlog 64). Windows only, and
+    never with the self-tests' fake board, which no loader can program."""
     if sys.platform != "win32":
+        return False
+    from treadmill.session import fake_requested
+    if fake_requested():
         return False
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq teensy.exe"], stdin=subprocess.DEVNULL,
                          capture_output=True, text=True).stdout

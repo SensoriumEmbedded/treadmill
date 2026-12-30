@@ -9,12 +9,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from treadmill import compare
 from treadmill.cli import EXIT_OK, main
 from treadmill.errors import EXIT_FAILED, EXIT_NO_STATION, EXIT_USAGE
+from treadmill.session import FAKE_ENV
 
 
 def _plan(**kw):
@@ -86,6 +88,16 @@ def test_an_open_teensy_loader_stops_the_station_s_steps(tmp_path: Path):
                              log=lambda m: None)
     assert code == EXIT_FAILED and seen == ["now-base-margins", "margins-csv", "power-off"]
     assert "Teensy Loader" in steps[1].note
+
+
+def test_a_teensy_loader_counts_on_windows_but_never_with_the_fake_board(monkeypatch):
+    listed = SimpleNamespace(stdout="Image Name    PID Session Name\nteensy.exe  4242 Console\n")
+    monkeypatch.setattr(compare, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(compare, "subprocess", SimpleNamespace(run=lambda *a, **kw: listed, DEVNULL=None))
+    monkeypatch.delenv(FAKE_ENV, raising=False)
+    assert compare.teensy_loader_open()
+    monkeypatch.setenv(FAKE_ENV, "1")
+    assert not compare.teensy_loader_open(), "the fake board is one no loader can program"
 
 
 def test_the_dry_run_prints_the_steps_and_runs_nothing(capsys):

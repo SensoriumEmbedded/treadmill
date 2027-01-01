@@ -29,6 +29,7 @@ from treadmill.link.trlink import (  # noqa: F401
     NotAllowed,
     Probe,
     Refused,
+    SNOOP_AGAIN,
     SNOOP_ARM,
     SNOOP_STOP,
     SNOOP_TAKE,

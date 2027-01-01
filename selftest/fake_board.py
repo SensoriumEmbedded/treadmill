@@ -1706,20 +1706,23 @@ class FakeBoard:
         self._reply(end, ACK)
 
     def _snoop_tap(self, end: PipeEnd) -> None:
-        """SnoopTapToken in a DbgSnoopTap build: the ring the test put in ``snoop_ring``, sent once."""
+        """SnoopTapToken in a DbgSnoopTap build: the ring the test put in ``snoop_ring``, sent once;
+        mode 3 sends it and keeps it, and 0x80 added to a mode sends the counts alone."""
         if "DbgSnoopTap" not in self.debug_defines:
             end.write(b"Unk cmd\n")
             return
-        mode = end.read(1, WAIT_S)[0]
+        asked = end.read(1, WAIT_S)[0]
+        mode, sent = asked & 0x7F, [] if asked & 0x80 else self.snoop_ring
+        if mode > 3:
+            self._refuse(end, "Mode must be 0 to 3")
+            return
         if mode == 1:
             self.snoop_pages = end.read(256, WAIT_S)
-        elif mode > 2:
-            self._refuse(end, "Mode must be 0, 1 or 2")
-            return
-        ring, self.snoop_ring = self.snoop_ring, []
         self._reply(end, ACK)
-        end.write(struct.pack("<IIIIBH", 816_000_000, len(ring), 0, 0, 0, len(ring)))
-        end.write(b"".join(struct.pack("<IHBB", *entry) for entry in ring))
+        end.write(struct.pack("<IIIIBH", 816_000_000, len(self.snoop_ring), 0, 0, 0, len(sent)))
+        end.write(b"".join(struct.pack("<IHBB", *entry) for entry in sent))
+        if mode != 3:
+            self.snoop_ring = []
 
     def _launch(self, end: PipeEnd) -> None:
         self._reply(end, ACK)

@@ -142,7 +142,8 @@ class SnoopTake:
 
 SNOOP_HEADER = struct.Struct("<IIIIBH")
 SNOOP_ENTRY = struct.Struct("<IHBB")
-SNOOP_TAKE, SNOOP_ARM, SNOOP_STOP = 0, 1, 2
+SNOOP_TAKE, SNOOP_ARM, SNOOP_STOP, SNOOP_AGAIN = 0, 1, 2, 3
+SNOOP_NO_ENTRIES = 0x80     # added to a mode: the reply is its counts alone
 # A Remote Launch loads the file, then resets the C64 and releases it; a C128 whose bus sees DMA
 # in the first ~80 ms after that release can hang its boot (Constraints.md), and the load comes
 # first, so the hold runs from the launch's ack. Board.reset's own hold covers a plain reset.
@@ -334,14 +335,20 @@ class Link:
         self._s.write(payload)
         self._ack(f"spans write data to ${spans[0][0]:04X}", SPANS_DATA_S)
 
-    def snoop_tap(self, mode: int, pages: bytes = b"", *, drain: float = DRAIN_S) -> SnoopTake:
+    def snoop_tap(self, mode: int, pages: bytes = b"", *, entries: bool = True,
+                  drain: float = DRAIN_S) -> SnoopTake:
         """SnoopTapToken, in a build with DbgSnoopTap: the ring and its counts. ``SNOOP_TAKE``
         keeps recording, ``SNOOP_ARM`` then records ``pages`` (256 flag bytes, one per page),
-        ``SNOOP_STOP`` stops."""
-        if mode not in (SNOOP_TAKE, SNOOP_ARM, SNOOP_STOP) or len(pages) != (256 if mode == SNOOP_ARM else 0):
+        ``SNOOP_STOP`` stops. ``SNOOP_AGAIN`` changes nothing in the board, so it is the one
+        to repeat when a reply came short: any other mode starts the ring anew as it answers.
+        ``entries=False`` asks for the counts alone. Firmware from before the tap's bus detail
+        refuses both."""
+        if (mode not in (SNOOP_TAKE, SNOOP_ARM, SNOOP_STOP, SNOOP_AGAIN)
+                or len(pages) != (256 if mode == SNOOP_ARM else 0)):
             raise ProtocolError(f"snoop tap: mode {mode} with {len(pages)} page bytes")
         self._require_dma("snoop tap")
-        self._send(to_board(SNOOP_TAP) + bytes([mode]) + bytes(pages), drain)
+        asked = mode if entries else mode | SNOOP_NO_ENTRIES
+        self._send(to_board(SNOOP_TAP) + bytes([asked]) + bytes(pages), drain)
         self._ack("snoop tap")
         head = self._s.read(SNOOP_HEADER.size, REPLY_S)
         if len(head) != SNOOP_HEADER.size:

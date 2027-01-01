@@ -5,3 +5,4 @@
 *.sqlite binary
 *.prg binary
 *.crt binary
+*.gz binary

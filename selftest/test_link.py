@@ -111,6 +111,31 @@ def test_a_snoop_tap_take_returns_the_ring_oldest_first(board_and_link):
         link.snoop_tap(trlink.SNOOP_ARM)
 
 
+def test_a_snoop_tap_ring_can_be_asked_for_again_until_it_is_taken(board_and_link):
+    board, link, _ = board_and_link
+    board.debug_defines = {"DbgSnoopTap"}
+    link.probe()
+    ring = [(1000, 0x0842, 0x00, 0x7F), (2000, 0, 5, 0xC8)]
+    board.snoop_ring = list(ring)
+    assert link.snoop_tap(trlink.SNOOP_AGAIN).entries == ring
+    assert link.snoop_tap(trlink.SNOOP_AGAIN).entries == ring
+    assert link.snoop_tap(trlink.SNOOP_STOP).entries == ring
+    assert link.snoop_tap(trlink.SNOOP_AGAIN).entries == []
+    with pytest.raises(ProtocolError):
+        link.snoop_tap(4)
+
+
+def test_a_snoop_tap_reply_can_be_its_counts_alone(board_and_link):
+    board, link, _ = board_and_link
+    board.debug_defines = {"DbgSnoopTap"}
+    link.probe()
+    board.snoop_ring = [(1000, 0x0842, 0x00, 0x7F)]
+    pages = bytes([1 | 2 | 64]) * 256
+    take = link.snoop_tap(trlink.SNOOP_ARM, pages, entries=False)
+    assert take.recorded == 1 and take.entries == []
+    assert board.snoop_pages == pages and board.snoop_ring == []
+
+
 def test_keys_go_into_the_kernal_buffer(board_and_link):
     board, link, _ = board_and_link
     link.probe()

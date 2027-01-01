@@ -1,5 +1,6 @@
 """The suite's C64 programs and cartridges assemble (when ACME is reachable)."""
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -107,6 +108,23 @@ def test_menuread_enters_where_the_probe_points_the_interrupt(tmp_path: Path):
     assert bytes([0xA9, 0x03, 0x8D, 0x17, 0xDE]) in code                    # lda #3, sta $DE17: its only IO1 write
     io1_stores = [code[i + 1] for i in range(len(code) - 2) if code[i] == 0x8D and code[i + 2] == 0xDE]
     assert io1_stores == [0x17, 0x17], "sta $DExx: the select, on the first pass and in the loop"
+
+
+@pytest.mark.skipif(_acme() is None, reason="no ACME: set TREADMILL_ACME or TREADMILL_FW_REPO")
+def test_the_reset_loops_are_the_programs_the_recorded_rings_came_from(tmp_path: Path):
+    # fixtures/resetring was recorded out of these bytes: a change here is another program.
+    recorded = {
+        "rstloop_brk": "0638063aede2835bc42e5511a3f162a33bc16bb2a15ffb47ac557b5327d34c7e",
+        "rstloop_brk_kernal": "209773bf1eee7fa00a56e27ce3e9d0d99172216648dcf47e6b07ac32d59b281e",
+        "rstloop_jmp": "a7598f01ff97cd76ef29c9a81872c9213bb2feff17e56533939875438bd25c83",
+        "rstloop_irq": "67234c51a3e86296f326b5d1c30bc90504f7d2ad91b1177e706d2722d535ad9e",
+        "rstloop_nmi": "afb63938f66a5b3d63e5d9c08431e9de64321dbc96831c685ea2ce34fcf83f29",
+    }
+    for name, digest in recorded.items():
+        data = assemble(name, tmp_path, acme=_acme()).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == digest, name
+    brk = (tmp_path / "rstloop_brk.prg").read_bytes()
+    assert bytes([0xA9, 0x35, 0x85, 0x01, 0x00, 0xEA, 0x40]) in brk, "KERNAL out, then BRK, its skipped byte, RTI"
 
 
 def test_crt_image_lays_out_the_header_and_chips():

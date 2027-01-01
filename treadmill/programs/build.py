@@ -42,6 +42,13 @@ PROGRAMS = {
     "krwrites": ("krwrites.a", {"MARK": 0xE4B7, "HOME": 0}),
     "krscroll": ("krscroll.a", {}),
     "krhold": ("krhold.a", {}),
+    # Loops to reset a C64 out of (treadmill.observe.resetring): a BRK through RAM and through
+    # the KERNAL, a JMP, and that JMP under a timer IRQ or NMI every 27 cycles.
+    "rstloop_brk": ("rstloop.a", {"BRKLOOP": 1}),
+    "rstloop_brk_kernal": ("rstloop.a", {"BRKLOOP": 1, "KERNAL": 1}),
+    "rstloop_jmp": ("rstloop.a", {}),
+    "rstloop_irq": ("rstloop.a", {"IRQ": 1}),
+    "rstloop_nmi": ("rstloop.a", {"NMI": 1}),
 }
 # Code with no load address, written into a running machine by DMA: the source
 # sets its own origin, and ``origin`` is where the test writes it.

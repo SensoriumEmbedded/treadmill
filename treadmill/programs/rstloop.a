@@ -1,0 +1,128 @@
+; rstloop.a: a loop to reset a C64 out of, for reading where /RESET lands in
+; an interrupt's entry (treadmill.observe.resetring). Each variant masks
+; interrupts, points the RAM under the KERNAL's vectors at itself, turns the
+; border white and the background black, and runs one loop until the reset:
+;
+;   -DBRKLOOP=1         BRK forever through the RAM vector at $FFFE, with the
+;                       KERNAL banked out ($01 = $35)
+;   -DBRKLOOP=1 -DKERNAL=1
+;                       LDX #$FF : TXS : BRK forever through the KERNAL's
+;                       handler and $0316, with the KERNAL banked in
+;   (neither)           JMP to itself forever, with the KERNAL banked out
+;   -DIRQ=1             that JMP, with a CIA 1 timer IRQ every 27 cycles
+;   -DNMI=1             that JMP, with a CIA 2 timer NMI every 27 cycles
+;
+; The RAM reset vector ($FFFC) points at a marker routine. A reset that reads
+; its vector from RAM instead of the KERNAL runs it: $C0FF = $A5, $C0FE
+; counts up, the border turns red, and it stops there.
+
+!ifndef BRKLOOP { BRKLOOP = 0 }
+!ifndef KERNAL { KERNAL = 0 }
+!ifndef IRQ { IRQ = 0 }
+!ifndef NMI { NMI = 0 }
+!if IRQ { CIA = $dc00 }
+!if NMI { CIA = $dd00 }
+LATCH = 26                    ; the timer runs out every 27 cycles: 7 to enter, 10 in the handler, the rest in the JMP
+
+* = $0801
+!byte $0b,$08,$0a,$00,$9e,$32,$30,$36,$31,$00,$00,$00   ; 10 SYS2061
+
+start:
+    sei
+    lda #$00
+    sta $c0ff                 ; no marker yet
+    sta $c0fe
+    lda #<marker
+    sta $fffc
+    lda #>marker
+    sta $fffd
+!if NMI {
+    lda #<tick
+    sta $fffa
+    lda #>tick
+    sta $fffb
+} else {
+    lda #<back
+    sta $fffa
+    lda #>back
+    sta $fffb
+}
+!if BRKLOOP {
+    lda #<spin
+    sta $fffe
+    lda #>spin
+    sta $ffff
+} else {
+  !if IRQ {
+    lda #<tick
+    sta $fffe
+    lda #>tick
+    sta $ffff
+  } else {
+    lda #<back
+    sta $fffe
+    lda #>back
+    sta $ffff
+  }
+}
+    lda #$01
+    sta $d020                 ; white border
+    lda #$00
+    sta $d021                 ; black background
+!if KERNAL {
+    lda #<spin
+    sta $0316                 ; the KERNAL's BRK vector
+    lda #>spin
+    sta $0317
+} else {
+    lda #$35
+    sta $01
+}
+!if IRQ | NMI {
+    lda #$7f
+    sta CIA + $0d             ; no interrupt from this CIA,
+    lda CIA + $0d             ; and none pending
+    lda #$00
+    sta $d01a                 ; none from the VIC
+    lda #LATCH
+    sta CIA + $04
+    lda #$00
+    sta CIA + $05
+    lda #$81
+    sta CIA + $0d             ; timer A interrupts
+    lda #$11
+    sta CIA + $0e             ; load the latch, run, start again at zero
+  !if IRQ {
+    cli                       ; the NMI variant keeps IRQs masked
+  }
+}
+
+spin:
+!if BRKLOOP {
+  !if KERNAL {
+    ; The KERNAL's handler finds the pushed status at $0104,X, which leaves the stack page once
+    ; the stack has wrapped to the top: it then takes the BRK for an IRQ. Each pass starts at $FF.
+    ldx #$ff
+    txs
+  }
+    brk
+    nop                       ; the byte a BRK skips
+} else {
+    jmp spin
+}
+!if IRQ | NMI {
+tick:
+    bit CIA + $0d             ; acknowledges the timer
+    rti
+}
+back:
+    rti
+
+marker:
+    sei
+    lda #$a5
+    sta $c0ff
+    inc $c0fe
+    lda #$02
+    sta $d020                 ; red border
+-   jmp -
